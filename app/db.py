@@ -1,0 +1,72 @@
+import contextlib, os, pathlib, time
+from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
+from psycopg_pool import ConnectionPool
+from . import config
+
+pool: ConnectionPool | None = None
+J = Jsonb
+
+
+def connect(retries: int = 30):
+    global pool
+    max_sz = max(20, int(os.getenv("DB_POOL_MAX", "40")))
+    pool = ConnectionPool(config.DATABASE_URL, min_size=4, max_size=max_sz, kwargs={"row_factory": dict_row}, open=False)
+    for i in range(retries):
+        try:
+            pool.open(wait=True, timeout=5)
+            return
+        except Exception as e:  # database may still be starting
+            config.log.warning("waiting for database (%s)", e)
+            time.sleep(2)
+    raise RuntimeError("database not reachable")
+
+
+def migrate():
+    sql = (pathlib.Path(__file__).parent / "schema.sql").read_text(encoding="utf-8")
+    with pool.connection() as c:
+        c.execute(sql)
+
+
+@contextlib.contextmanager
+def tx():
+    """Run multiple statements in one atomic PostgreSQL transaction."""
+    with pool.connection() as c, c.transaction():
+        yield c
+
+
+def q(sql, args=None):
+    with pool.connection() as c:
+        return c.execute(sql, args).fetchall()
+
+
+def q1(sql, args=None):
+    with pool.connection() as c:
+        return c.execute(sql, args).fetchone()
+
+
+def ex(sql, args=None):
+    with pool.connection() as c:
+        cur = c.execute(sql, args)
+        return cur.fetchone() if cur.description else None
+
+
+def copy_rows(table_cols: str, rows):
+    with pool.connection() as c, c.cursor() as cur:
+        with cur.copy(f"COPY {table_cols} FROM STDIN") as cp:
+            for r in rows:
+                cp.write_row(r)
+
+
+def purge_batched(table: str, where_sql: str, args=None, batch: int = 50000) -> int:
+    """Delete rows in bounded ctid batches to avoid long table locks on large time-series tables."""
+    total = 0
+    sql = f"DELETE FROM {table} WHERE ctid IN (SELECT ctid FROM {table} WHERE {where_sql} LIMIT %s)"
+    params = tuple(args or ()) + (batch,)
+    while True:
+        with pool.connection() as c:
+            cur = c.execute(sql, params)
+            n = cur.rowcount or 0
+            total += n
+            if n < batch:
+                return total

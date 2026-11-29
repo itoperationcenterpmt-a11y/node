@@ -1,0 +1,170 @@
+"""Backup and restore of NODE itself: every table as CSV inside one zip (excluding SECRET_KEY / data/secret.key for security).
+Scheduled (settings: db_backup_interval_hours, db_backup_keep) and on demand. Restore replaces the data, and takes a safety backup first.
+shortcut: logical backup through COPY, fine up to a few GB. For a very large metrics table switch to pg_dump and WAL archiving."""
+import datetime as dt, io, re, time, zipfile
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import FileResponse
+from . import config, db, settings
+from .security import audit, need
+
+router = APIRouter()
+DIR = lambda: (config.DATA_DIR / "backups")
+LAST = {"at": 0.0}
+
+
+def tables():
+    return [r["tablename"] for r in db.q("SELECT tablename FROM pg_tables WHERE schemaname='public' ORDER BY 1")]
+
+
+def make(label: str = "manual", with_metrics: bool = False) -> dict:
+    DIR().mkdir(parents=True, exist_ok=True)
+    name = f"node-{dt.datetime.now().strftime('%Y%m%d-%H%M%S')}-{re.sub(r'[^a-z]', '', label.lower())[:14] or 'manual'}.zip"
+    skip = set() if with_metrics else {"metrics"}
+    with zipfile.ZipFile(DIR() / name, "w", zipfile.ZIP_DEFLATED) as z, db.pool.connection() as c:
+        z.writestr("manifest.txt", f"NODE backup\ncreated={dt.datetime.now(dt.timezone.utc).isoformat()}\nmetrics={'yes' if with_metrics else 'no'}\ntables={','.join(t for t in tables() if t not in skip)}\n")
+        for t in tables():
+            if t in skip:
+                continue
+            buf = io.BytesIO()
+            with c.cursor() as cur, cur.copy(f'COPY "{t}" TO STDOUT WITH (FORMAT csv, HEADER)') as cp:
+                for chunk in cp:
+                    buf.write(bytes(chunk))
+            z.writestr(f"{t}.csv", buf.getvalue())
+        # The encryption key is deliberately NOT in the zip. Credentials, configuration snapshots and channel secrets inside are encrypted with it,
+        # so a stolen backup is useless alone. Keep SECRET_KEY (or data/secret.key) somewhere safe and separate: restoring needs the same key.
+    _private(DIR() / name)
+    prune()
+    return info(DIR() / name)
+
+
+def _private(p):
+    try:
+        p.chmod(0o600)
+    except OSError:
+        pass
+
+
+def info(p):
+    return {"name": p.name, "size": p.stat().st_size, "at": dt.datetime.fromtimestamp(p.stat().st_mtime, dt.timezone.utc).isoformat(timespec="seconds")}
+
+
+def prune():
+    keep = int(settings.get("db_backup_keep"))
+    files = sorted(DIR().glob("node-*.zip"), key=lambda p: p.stat().st_mtime, reverse=True)
+    for p in [p for p in files if not p.name.endswith("-beforerestore.zip")][keep:]:
+        p.unlink(missing_ok=True)
+
+
+MAX_DECOMPRESSED = 8_000_000_000
+
+
+def restore(path):
+    """Replace all data with the backup atomically, streaming CSVs with a real decompressed byte cap."""
+    with zipfile.ZipFile(path) as z:
+        if sum(i.file_size for i in z.infolist()) > MAX_DECOMPRESSED:
+            raise ValueError("This zip expands to an unreasonable size")
+        names = {n[:-4] for n in z.namelist() if n.endswith(".csv")}
+        have = set(tables())
+        if not names or not names <= have:
+            raise ValueError("This zip is not a NODE backup for this version")
+        total_read = 0
+        with db.tx() as c:
+            c.execute("SET LOCAL session_replication_role = replica")
+            for t in names:
+                c.execute(f'TRUNCATE "{t}" RESTART IDENTITY CASCADE')
+            for t in names:
+                with z.open(f"{t}.csv") as zf, c.cursor() as cur, cur.copy(f'COPY "{t}" FROM STDIN WITH (FORMAT csv, HEADER)') as cp:
+                    while chunk := zf.read(65536):
+                        total_read += len(chunk)
+                        if total_read > MAX_DECOMPRESSED:
+                            raise ValueError("Decompressed backup exceeded maximum allowed size")
+                        cp.write(chunk)
+            for r in c.execute("SELECT s.relname seq, t.relname tbl, a.attname col FROM pg_class s JOIN pg_depend d ON d.objid=s.oid JOIN pg_class t ON d.refobjid=t.oid JOIN pg_attribute a ON a.attrelid=t.oid AND a.attnum=d.refobjsubid WHERE s.relkind='S'").fetchall():
+                c.execute(f"SELECT setval('\"{r['seq']}\"', coalesce((SELECT max(\"{r['col']}\") FROM \"{r['tbl']}\"),0)+1, false)")
+    settings._at = 0
+
+
+def scheduled():
+    """Called by the poller loop. The newest file on disk decides, so a restart does not skip or repeat a backup."""
+    DIR().mkdir(parents=True, exist_ok=True)
+    newest = max((p.stat().st_mtime for p in DIR().glob("node-*.zip")), default=0)
+    if time.time() - newest > float(settings.get("db_backup_interval_hours")) * 3600:
+        make("scheduled")
+
+
+@router.get("/admin/backups")
+def listing(u=Depends(need("admin"))):
+    DIR().mkdir(parents=True, exist_ok=True)
+    return {"files": [info(p) for p in sorted(DIR().glob("node-*.zip"), key=lambda p: p.stat().st_mtime, reverse=True)], "keep": settings.get("db_backup_keep"), "every_hours": settings.get("db_backup_interval_hours")}
+
+
+@router.post("/admin/backups")
+def create(request: Request, with_metrics: bool = False, u=Depends(need("admin"))):
+    r = make("manual", with_metrics)
+    audit(request, "backup.create", r["name"], f"{r['size']} bytes, metrics={with_metrics}")
+    return r
+
+
+def _file(name):
+    p = DIR() / name
+    if not re.fullmatch(r"node-[\w-]+\.zip", name) or not p.is_file():
+        raise HTTPException(404, "Backup not found")
+    return p
+
+
+@router.get("/admin/backups/{name}")
+def download(name: str, request: Request, u=Depends(need("admin"))):
+    audit(request, "backup.download", name)
+    return FileResponse(_file(name), filename=name, media_type="application/zip")
+
+
+@router.delete("/admin/backups/{name}")
+def delete(name: str, request: Request, u=Depends(need("admin"))):
+    _file(name).unlink()
+    audit(request, "backup.delete", name)
+    return {"ok": True}
+
+
+@router.post("/admin/backups/upload")
+async def upload(request: Request, u=Depends(need("admin"))):
+    DIR().mkdir(parents=True, exist_ok=True)
+    p = DIR() / f"node-{dt.datetime.now().strftime('%Y%m%d-%H%M%S')}-uploaded.zip"
+    size = 0
+    first = True
+    try:
+        with open(p, "wb") as f:
+            async for chunk in request.stream():
+                if not chunk:
+                    continue
+                if first:
+                    first = False
+                    if not chunk.startswith(b"PK"):
+                        raise HTTPException(400, "Send a NODE backup .zip (max 500 MB)")
+                size += len(chunk)
+                if size > 500_000_000:
+                    raise HTTPException(400, "Send a NODE backup .zip (max 500 MB)")
+                f.write(chunk)
+        if size == 0:
+            raise HTTPException(400, "Send a NODE backup .zip (max 500 MB)")
+    except Exception:
+        p.unlink(missing_ok=True)
+        raise
+    _private(p)
+    audit(request, "backup.upload", p.name, f"{size} bytes")
+    return info(p)
+
+
+@router.post("/admin/backups/{name}/restore")
+def do_restore(name: str, body: dict, request: Request, u=Depends(need("admin"))):
+    if body.get("confirm") != "RESTORE":
+        raise HTTPException(400, 'Type RESTORE to confirm')
+    p = _file(name)
+    safety = make("beforerestore")
+    audit(request, "backup.restore.start", name, f"safety backup {safety['name']}")
+    try:
+        restore(p)
+    except Exception as e:
+        audit(request, "backup.restore.failed", name, str(e)[:300])
+        raise HTTPException(400, f"Restore failed: {str(e)[:200]}. Your data was backed up first as {safety['name']}.")
+    audit(request, "backup.restore.done", name)
+    return {"ok": True, "safety": safety["name"]}

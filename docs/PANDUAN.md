@@ -1,0 +1,64 @@
+# Panduan pemakaian
+
+Panduan ini mengikuti urutan menu. Tiga peran menentukan apa yang bisa dilakukan. Viewer hanya melihat. Operator juga boleh membuka terminal, menjalankan alat Remote, membuat backup, mengirim konfigurasi, dan mengakui alert. Admin mengelola perangkat, pengguna, kredensial, dan pengaturan.
+
+Di bagian atas ada pemilih site, tombol bahasa, tombol tema, dan tombol keluar. Pemilih site menyaring hampir semua halaman. Di ponsel, pemilih site ada di menu Lainnya.
+
+## Overview
+
+Empat ubin di atas menunjukkan perangkat aktif, alert aktif, skor kesehatan jaringan, dan ketersediaan 24 jam. Skor kesehatan per perangkat dihitung dari ketersediaan, status, CPU, memori, dan alert terbuka, lalu dirata-ratakan. Di bawahnya ada grafik trafik 24 jam, ukuran CPU dan memori, lima perangkat dengan CPU tertinggi, daftar hal yang perlu diperhatikan dari mesin Insight, dan alert yang masih terbuka. Halaman menyegarkan diri tiap 20 detik.
+
+## Topology
+
+Peta dibuat otomatis dari LLDP dan CDP. Garis berwarna teal berarti utilisasi normal, kuning di atas 80 persen, merah di atas 95 persen atau putus. Lingkaran putus-putus kuning di sekeliling sebuah node menandai titik tunggal kegagalan. Angka merah di pojok node adalah jumlah alert aktifnya. Node berlabel tanda tanya adalah tetangga yang terlihat lewat LLDP tetapi belum menjadi perangkat terpantau.
+
+Geser latar untuk menggeser peta, gulir atau cubit untuk zoom, dan tarik sebuah node untuk memindahkannya. Ketuk node untuk membuka panel samping dengan status, skor, tetangga, dan jalan pintas ke detail, SSH, dan Tools. Re-layout menghitung ulang tata letak. Rediscover links membaca ulang tabel tetangga dari semua perangkat SNMP.
+
+Akar pohon ditentukan dari perangkat berperan core. Bila tidak ada, dipakai perangkat dengan koneksi terbanyak. Anda bisa memaksa akar lewat pengaturan `topology_root_hint` dengan nama perangkat.
+
+## Insights
+
+Daftar temuan yang dihitung ulang tiap lima menit. Setiap temuan membawa keyakinan, bukti, tindakan, dan dampak. Jenisnya adalah anomali (nilai jauh di luar kebiasaan), kapasitas (perkiraan hari sampai link melewati ambang), titik tunggal kegagalan, link naik-turun, alert berisik, tetangga tak terkelola, dan perangkat tanpa backup baru. Tombol Analyze now menjalankan analisis seketika.
+
+## Alerts
+
+Setiap alert punya bagian Analysis: dugaan penyebab dengan persentase keyakinan, bukti yang mendukungnya, tindakan yang disarankan, dan dampak. Saat sebuah perangkat induk mati, alert perangkat di bawahnya tidak membanjiri daftar. Alert itu dikelompokkan di bawah alert induk dan bisa dibuka dari sana. Operator dapat mengakui (Acknowledge) atau menyelesaikan (Resolve) alert. Alert yang kondisinya sudah pulih ditutup sendiri.
+
+Alert yang dihasilkan: perangkat tidak terjangkau, latensi tinggi, packet loss, CPU dan memori melewati ambang, port naik turun, dan utilisasi port tinggi. Semua ambang ada di Admin > Settings.
+
+## Devices
+
+Tabel semua perangkat dengan status, skor, CPU dan memori. Admin dapat menambah perangkat manual atau lewat Discover. Halaman detail menampilkan ukuran CPU dan memori, grafik metrik apa pun yang tersedia untuk rentang satu jam sampai 14 hari, alert dan insight perangkat itu, tetangga, kejadian terbaru, dan tabel interface. Dari sini Anda membuka SSH, Telnet, berkas RDP, atau antarmuka web perangkat.
+
+
+## Remote
+
+Tab Ping, Traceroute, TCP port, DNS, dan SNMP bekerja terhadap perangkat terdaftar atau host bebas. Pada SNMP, isi OID numerik, mis. `1.3.6.1.2.1.1.1.0`, dan pilih GET atau WALK. Tab Multi-device commands menjalankan perintah baca-saja ke banyak perangkat sekaligus. Perintah yang tidak diawali salah satu awalan baca-saja pada profil OS ditolak di sini, termasuk yang mengandung `;`, `&`, atau backtick.
+
+Traceroute dan ping butuh programnya di server. Docker image sudah membawanya.
+
+## SSH
+
+Pilih perangkat, pilih SSH atau Telnet, lalu Connect. Tombol perintah cepat di atas terminal berasal dari profil OS perangkat dan mengirim perintahnya ke sesi yang aktif. Untuk perangkat simulasi, terminal menjawab beberapa perintah `show` sederhana supaya fitur ini bisa dicoba tanpa perangkat. Setiap sesi dicatat di audit log, tetapi isi sesi tidak direkam.
+
+SSH memakai kredensial yang dipasang pada perangkat, berupa kata sandi atau kunci privat. Pengguna tidak perlu mengetik kata sandi perangkat. Karena itu siapa pun yang berperan operator bisa masuk ke perangkat itu. Atur peran dengan hati-hati.
+
+## Configure
+
+Tab Backups menyimpan snapshot konfigurasi. Backup berjalan otomatis tiap 24 jam, atau manual dari tombol Back up. Snapshot hanya disimpan kalau isinya berubah setelah baris yang berubah-ubah (jam, nomor build) dibuang. Pilih dua snapshot dan tekan Compare selected untuk melihat diff. Perubahan yang terdeteksi juga tercatat sebagai kejadian, dan mesin analisis memakainya untuk mengaitkan lonjakan CPU dengan perubahan konfigurasi.
+
+Tab Push mengirim perintah ke banyak perangkat. Tulis perintah atau pilih template, dengan variabel seperti `{{ntp_ip}}`. Variabel `name`, `ip`, `site`, `vendor`, dan `model` terisi otomatis dari perangkat, sisanya diminta sebagai isian. Tekan Preview untuk melihat perintah persis per perangkat, termasuk baris masuk dan keluar mode konfigurasi dari profil OS. Pengiriman nyata meminta Anda mengetik jumlah perangkat. Tiap perangkat di-backup sebelum dan sesudah, dan hasilnya beserta diff tersimpan di tab Jobs. Perintah seperti `reload`, `erase`, dan `format` ditolak di sini; jalankan lewat terminal bila memang perlu.
+
+Tab Compliance menjalankan aturan regex pada backup terbaru tiap perangkat. Aturan bisa berupa teks yang harus ada atau yang tidak boleh ada, dan bisa dibatasi pada satu profil OS. Dua aturan awal memeriksa community SNMP `public` dan Telnet yang menyala.
+
+Tab Templates (admin) mengelola template.
+
+## Admin
+
+Users: peran dan status akun. Credentials: kredensial SNMP dan SSH, tersimpan terenkripsi dan tidak pernah ditampilkan lagi. Settings: semua ambang dan jadwal. OS profiles: perintah backup, paging, masuk dan keluar mode konfigurasi, perintah simpan, awalan baca-saja, perintah cepat, serta OID CPU dan memori opsional per keluarga OS. Sesuaikan di sini bila vendor Anda memakai sintaks lain, tanpa mengubah kode. Notifications: kanal webhook dan email. Integration: token API. Audit log: siapa melakukan apa. Demo data: reset atau hapus data simulasi.
+
+CPU dan memori dibaca dari HOST-RESOURCES-MIB. Bila perangkat memakai MIB vendor untuk CPU, isi OID CPU di profilnya dan metrik itu dipakai sebagai gantinya.
+
+## Notifikasi
+
+Kanal webhook mengirim JSON ke URL Anda, lengkap dengan analisis. Kanal email memakai SMTP. Setiap kanal punya tingkat minimum (info, warning, critical). Bahasa isi notifikasi mengikuti pengaturan `notify_lang`, terlepas dari bahasa yang sedang Anda pakai di layar. Tombol Send test mengirim pesan uji.

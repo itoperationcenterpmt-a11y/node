@@ -1,0 +1,15 @@
+# secrets and local state
+.env
+*.key
+/data/
+# python / test caches
+__pycache__/
+*.pyc
+.pytest_cache/
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+# local archives
+*.zip

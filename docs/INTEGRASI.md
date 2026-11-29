@@ -1,0 +1,96 @@
+# Integrasi dan API
+
+## Token
+
+Buka Admin > Integration dan buat token. Token diawali `node_` dan hanya ditampilkan sekali. Di database hanya hash-nya yang disimpan. Ada tiga cakupan. Token read setara peran viewer. Token write setara operator. Token agent hanya untuk `/agent/report` dan `/siem/ingest`, dan dipakai oleh agen di server yang dipantau (token yang bocor dari server tidak bisa menjalankan perintah ke perangkat). Tidak ada token yang setara admin; pengelolaan pengguna, kredensial, dan pengaturan hanya lewat sesi admin.
+
+Kirim token di header:
+
+```bash
+curl -H "Authorization: Bearer node_xxxxxxxx" http://localhost:8989/api/v1/overview
+```
+
+Setiap endpoint di `/api/...` juga tersedia di `/api/v1/...`. Awalan v1 dipakai untuk integrasi supaya kita bisa menjaga kontraknya stabil. Referensi lengkap dan formulir percobaan ada di `/api/docs`.
+
+Permintaan dengan token tidak memerlukan header `X-NODE`. Permintaan dengan cookie sesi yang mengubah data wajib membawa `X-NODE: 1`, sebagai pertahanan terhadap permintaan lintas situs.
+
+## Endpoint yang paling sering dipakai
+
+| Metode | Path | Isi |
+| --- | --- | --- |
+| GET | `/api/v1/overview?site=` | Ringkasan: hitungan status, alert, skor, trafik 24 jam |
+| GET | `/api/v1/devices` | Semua perangkat dengan skor, CPU, memori, jumlah alert |
+| GET | `/api/v1/devices/{id}` | Detail, interface, alert, insight, link |
+| GET | `/api/v1/devices/{id}/metrics?key=cpu&hours=24` | Deret waktu |
+| GET | `/api/v1/alerts?state=active` | Alert dengan analisis. `state` bisa `active`, `resolved`, `all` |
+| POST | `/api/v1/alerts/{id}/ack` | Mengakui alert (token write) |
+| GET | `/api/v1/insights` | Temuan mesin analisis |
+| GET | `/api/v1/topology` | Node, link, tetangga tak terkelola, titik tunggal kegagalan |
+| GET | `/api/v1/config/compliance` | Hasil kepatuhan per perangkat dan aturan |
+| POST | `/api/v1/config/backup` | Backup sekarang, body `{"device_ids":[1,2]}` (token write) |
+
+Analisis alert dan insight berisi kode, bukan kalimat. Ambil tabel terjemahan dari `/api/i18n`, yang berbentuk `{"en": {"cause.upstream_down": "..."}, "id": {...}}`, lalu ganti `{param}` dengan nilai dari `p`. Contoh kecil:
+
+```js
+const t = await (await fetch("/api/i18n")).json();
+const say = (it, lang = "id") => t[lang][it.code].replace(/\{(\w+)\}/g, (_, k) => it.p[k]);
+say(alert.analysis.cause);
+```
+
+## Webhook keluar
+
+Buat kanal webhook di Admin > Notifications. Setiap alert baru, dan setiap alert yang pulih, dikirim sebagai POST JSON. Isi:
+
+```json
+{
+  "event": "opened",
+  "alert_id": 42,
+  "severity": "critical",
+  "title": "S03-FW is unreachable",
+  "device": "S03-FW",
+  "kind": "device_down",
+  "opened_at": "2026-11-08T09:14:00+00:00",
+  "cause": "Upstream device HUB-N-FW is down",
+  "confidence": 0.93,
+  "evidence": ["..."],
+  "actions": ["..."],
+  "impact": {"devices": 1, "names": ["S03-FW"], "sites": ["Site 03"]},
+  "analysis": {}
+}
+```
+
+Teks `cause`, `evidence`, dan `actions` sudah dirender dalam bahasa `notify_lang`. Objek `analysis` membawa versi berkode untuk penerima yang ingin merendernya sendiri. Header `Authorization` tambahan bisa diisi di kanal. Pengiriman gagal dicatat di audit log dengan aksi `notify.failed`.
+
+## Menyatukan ke ITOC Dashboard
+
+Ada dua jalur, dan keduanya bisa dipakai bersamaan.
+
+Jalur data. ITOC Dashboard memanggil `/api/v1/overview`, `/devices`, `/alerts`, dan `/insights` dengan token read, lalu menampilkannya di widgetnya sendiri. Ini cara yang disarankan untuk kartu ringkasan, karena Dashboard mengendalikan tampilan dan NODE hanya menyediakan data. Webhook cocok untuk mendorong alert ke Dashboard tanpa polling.
+
+Jalur halaman. Buka NODE di dalam Dashboard sebagai iframe atau tab baru. Cookie sesi bersifat `SameSite=Lax`, jadi iframe lintas situs tidak akan membawanya. Kalau Dashboard dan NODE berada di domain induk yang sama (misalnya `dashboard.contoh.id` dan `core.contoh.id`), login di iframe tetap bekerja bila Anda mengubah atribut cookie di `main.py` sesuai kebutuhan. Untuk single sign-on penuh, langkah berikutnya adalah menambah login lewat token yang diterbitkan Dashboard; itu belum ada di versi 1.0.
+
+Gaya visual sengaja dibedakan dari ITOC Dashboard (grafit dengan aksen teal dan amber, bukan biru navy) supaya dua aplikasi ini tidak tertukar di layar yang sama. Warna ada sebagai variabel CSS di baris pertama `app/static/app.css`, jadi menyamakannya kelak cukup mengganti satu blok.
+
+## CORS
+
+Bila halaman Dashboard memanggil API ini langsung dari browser, isi `CORS_ORIGINS` dengan asalnya, misalnya `https://dashboard.contoh.id`. Dengan token, cookie tidak diperlukan.
+
+
+## Feed untuk ITOC Dashboard
+
+Satu panggilan baca, `GET /api/v1/dashboard/feed` (token baca, parameter `site` opsional). Bidang `schema` naik bila arti sebuah bidang berubah.
+
+| Bidang | Isi | Cocok untuk halaman Dashboard |
+| --- | --- | --- |
+| `totals`, `by_category`, `by_site` | jumlah, up, down, warn, availability 24 jam per jenis (network, pc, cctv, iot) dan per lokasi | Devices, Ringkasan |
+| `by_shift` | availability 24 jam per shift (P, S, M) | filter shift Dashboard |
+| `down_devices` | perangkat yang sedang down: nama, IP, lokasi, jenis | Devices (CCTV, Gate, PC) |
+| `alerts.open`, `alerts.opened_24h` | alert terbuka, dan jumlah alert 24 jam per tim, shift, severity | Insight, serah terima |
+| `insights` | 10 temuan teratas: titik tunggal kegagalan, anomali, kapasitas | Insight |
+| `ipam.subnets`, `ipam.unregistered_hosts` | pemakaian per subnet; host hidup yang belum terdaftar | Network, keamanan |
+| `config.devices_without_recent_backup` | perangkat jaringan tanpa backup konfigurasi baru | Kelengkapan |
+| `duty`, `people` | tim dan shift bertugas; jumlah personel per tim | Jadwal, Personel |
+
+Yang sengaja tidak dikirim: kredensial, isi konfigurasi, dan riwayat sesi. Peta kolom ke Dashboard: `cctv` ke kategori CCTV, `pc` dan `iot` ke kategori baru, `site` ke nama lokasi (cocokkan dengan alias lokasi di Dashboard). Tim, shift, dan pola rotasi bawaan sama dengan Dashboard, jadi `duty.team` dan `duty.shift` bisa dibandingkan langsung.
+
+Peran: model peran sama dengan Dashboard (kunci, label, menu, cakupan). Yang berbeda: NODE memakai tiga tingkat izin (viewer, operator, admin) yang ditegakkan server, sedangkan Dashboard memakai `can_write`, `is_admin`, dan unggahan per sumber data.

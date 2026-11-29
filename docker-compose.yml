@@ -1,0 +1,56 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: node
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-node}
+      POSTGRES_DB: node
+    volumes:
+      - node_db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U node -d node"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # guacd (Apache Guacamole daemon): the RDP/VNC engine behind the Desktop menu. Not published, only the app can reach it.
+  guacd:
+    image: guacamole/guacd:1.5.5
+    restart: unless-stopped
+
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      guacd:
+        condition: service_started
+    ports:
+      - "${PORT:-8989}:8989"
+      # log and flow intake: syslog 514 (udp+tcp), SNMP traps 162, NetFlow/IPFIX 2055 and 4739. Change the left side if the host already uses them.
+      - "${SYSLOG_HOST_PORT:-514}:5514/udp"
+      - "${SYSLOG_HOST_PORT:-514}:5514/tcp"
+      - "${TRAP_HOST_PORT:-162}:5162/udp"
+      - "2055:2055/udp"
+      - "4739:4739/udp"
+    environment:
+      DATABASE_URL: postgresql://node:${DB_PASSWORD:-node}@db:5432/node
+      PORT: 8989
+      DATA_DIR: /data
+      GUACD_HOST: guacd
+      ADMIN_USER: ${ADMIN_USER:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      SECRET_KEY: ${SECRET_KEY:-}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
+      ENABLE_API_DOCS: ${ENABLE_API_DOCS:-false}
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1}
+      DB_POOL_MAX: ${DB_POOL_MAX:-40}
+    volumes:
+      - node_data:/data
+
+volumes:
+  node_db:
+  node_data:

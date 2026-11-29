@@ -1,0 +1,21 @@
+# Production HTTPS Reverse Proxy for NODE (Caddy)
+# Replace node.example.com with your real domain.
+# Also set COOKIE_SECURE=true and FORWARDED_ALLOW_IPS=127.0.0.1 (or Caddy container IP) in .env.
+
+node.example.com {
+    encode zstd gzip
+
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "strict-origin-when-cross-origin"
+    }
+
+    reverse_proxy 127.0.0.1:8989 {
+        header_up Host {host}
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-For {remote_host}
+        header_up X-Forwarded-Proto {scheme}
+    }
+}

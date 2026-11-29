@@ -1,0 +1,149 @@
+"""Interactive ChatOps Engine for NODE (Telegram Bot polling + Webhook command runner).
+Supports: /status [device], /alerts, /ack <id>, /trace <ip|mac>, /sla [days], /help.
+"""
+import json, threading, time, urllib.parse, urllib.request
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel
+from . import analyzer, config, db, netutil, reports, security, settings
+from .security import audit, need
+
+router = APIRouter()
+O, A = Depends(need("operator")), Depends(need("admin"))
+log = config.log
+_tg_offset = 0
+_started = False
+
+
+def execute_command(text: str, actor: str = "chatops") -> str:
+    """Parse and run a ChatOps command, returning concise plain text suitable for Telegram/Teams/WhatsApp."""
+    parts = (text or "").strip().split()
+    if not parts:
+        return "Send /help for available NODE commands."
+    cmd = parts[0].lower().split("@")[0]
+    arg = " ".join(parts[1:]).strip()
+
+    if cmd in ("/help", "help", "/start"):
+        return (
+            "NODE ChatOps Commands:\n"
+            "/status [device] - Overall health or 1 device detail\n"
+            "/alerts - Active critical/warning alerts\n"
+            "/ack <id> - Acknowledge an alert\n"
+            "/trace <ip|mac> - Locate IP/MAC on switch/port/AP\n"
+            "/sla [days] - Overall & worst-site SLA summary"
+        )
+
+    if cmd == "/status":
+        if arg:
+            d = db.q1("SELECT * FROM devices WHERE name ILIKE %s OR ip=%s LIMIT 1", (f"%{arg}%", arg))
+            if not d:
+                return f"Device not found: {arg}"
+            al = db.q1("SELECT count(*) n FROM alerts WHERE device_id=%s AND state<>'resolved'", (d["id"],))["n"]
+            return f"{d['name']} ({d['ip']})\nStatus: {d['status'].upper()} | Site: {d['site']} | Role: {d['role']}\nOpen alerts: {al} | Vendor: {d.get('vendor','')} {d.get('model','')}"
+        st = db.q("SELECT status, count(*) n FROM devices WHERE enabled GROUP BY 1")
+        m = {r["status"]: r["n"] for r in st}
+        al = db.q1("SELECT count(*) FILTER (WHERE severity='critical') c, count(*) FILTER (WHERE severity='warning') w FROM alerts WHERE state<>'resolved'")
+        return f"NODE Status Summary\nDevices: {m.get('up',0)} UP | {m.get('down',0)} DOWN | {m.get('warn',0)} WARN\nActive Alerts: {al['c']} Critical | {al['w']} Warning"
+
+    if cmd == "/alerts":
+        rows = db.q("""SELECT a.id, a.severity, a.state, a.title, d.name dev FROM alerts a
+                       LEFT JOIN devices d ON d.id=a.device_id
+                       WHERE a.state<>'resolved' ORDER BY CASE a.severity WHEN 'critical' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END, a.opened_at DESC LIMIT 10""")
+        if not rows:
+            return "All clear: 0 active alerts."
+        lines = [f"Active Alerts ({len(rows)}):"]
+        for r in rows:
+            lines.append(f"#{r['id']} [{r['severity'].upper()}/{r['state']}] {r['dev'] or '-'}: {r['title'][:80]}")
+        return "\n".join(lines)
+
+    if cmd == "/ack":
+        if not arg.isdigit():
+            return "Usage: /ack <alert_id>"
+        aid = int(arg)
+        a = db.q1("SELECT id, state, title FROM alerts WHERE id=%s", (aid,))
+        if not a:
+            return f"Alert #{aid} not found."
+        db.ex("UPDATE alerts SET state='ack', ack_by=%s WHERE id=%s AND state='open'", (actor[:60], aid))
+        db.ex("INSERT INTO audit(username,action,target,detail) VALUES (%s,'alert.ack',%s,'via chatops')", (actor[:60], str(aid)))
+        return f"Alert #{aid} acknowledged by {actor}: {a['title'][:80]}"
+
+    if cmd == "/trace":
+        if len(arg) < 2:
+            return "Usage: /trace <ip_or_mac>"
+        res = analyzer.global_trace(arg, {"scope": "all"})
+        out = [f"Trace results for '{arg}':"]
+        for d in res["devices"][:5]:
+            out.append(f"[Device] {d['name']} ({d['ip']}) · {d['site']} · {d['status']}")
+        for c in res["clients"][:5]:
+            out.append(f"[Wired] {c['ip']} ({c['mac']}) on {c['device']} · {c['iface']} ({c['site']})")
+        for w in res["wifi"][:5]:
+            out.append(f"[Wi-Fi] {w['ip'] or '-'} ({w['mac']}) on AP {w['ap_name']} · SSID {w['ssid']}")
+        return "\n".join(out) if len(out) > 1 else f"No matches found for '{arg}'."
+
+    if cmd == "/sla":
+        days = int(arg) if arg.isdigit() else 30
+        b = reports.sla_board(days=days, site="", target=99.9, u={"scope": "all"})
+        lines = [f"NODE SLA Summary ({b['days']}d, target {b['target']}%):"]
+        lines.append(f"Overall: {b['overall_sla'] if b['overall_sla'] is not None else '-'}% | Meeting: {b['meeting_sla']}/{b['total_devices']} | Below: {b['below_sla']}")
+        for s in b["sites"][:5]:
+            lines.append(f"- {s['site']}: {s['avg_sla']}% ({s['devices']} devs)")
+        return "\n".join(lines)
+
+    return f"Unknown command '{cmd}'. Send /help for available commands."
+
+
+class ChatOpsIn(BaseModel):
+    command: str
+
+
+@router.post("/chatops/command")
+def chatops_command(b: ChatOpsIn, request: Request, u=O):
+    """Run an interactive ChatOps command (also used by the Admin ChatOps Console & webhooks)."""
+    reply = execute_command(b.command, actor=u["username"])
+    audit(request, "chatops.cmd", b.command[:80])
+    return {"ok": True, "reply": reply}
+
+
+def _tg_call(token: str, method: str, payload: dict | None = None, timeout: int = 12):
+    url = f"https://api.telegram.org/bot{token}/{method}"
+    data = json.dumps(payload).encode() if payload else None
+    req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"} if data else {})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read(131072).decode("utf-8", "ignore"))
+
+
+def _tg_loop():
+    global _tg_offset
+    while True:
+        time.sleep(3)
+        try:
+            s = settings.all_()
+            if str(s.get("chatops_enabled", "false")).lower() != "true":
+                time.sleep(10)
+                continue
+            tok = security.dec_text(str(s.get("telegram_bot_token") or "").strip())
+            allowed = {x.strip() for x in str(s.get("telegram_allowed_chats") or "").split(",") if x.strip()}
+            if not tok or not allowed:
+                time.sleep(10)
+                continue
+            res = _tg_call(tok, f"getUpdates?timeout=10&offset={_tg_offset}", timeout=16)
+            for upd in res.get("result") or []:
+                _tg_offset = max(_tg_offset, int(upd["update_id"]) + 1)
+                msg = upd.get("message") or {}
+                cid = str((msg.get("chat") or {}).get("id", ""))
+                txt = str(msg.get("text") or "").strip()
+                if not txt or cid not in allowed:
+                    continue
+                who = (msg.get("from") or {}).get("username") or f"tg:{cid}"
+                reply = execute_command(txt, actor=f"tg:{who}")
+                _tg_call(tok, "sendMessage", {"chat_id": cid, "text": reply[:4000]})
+        except Exception as e:
+            log.debug("Telegram ChatOps poll: %s", e)
+            time.sleep(10)
+
+
+def start():
+    global _started
+    if _started:
+        return
+    _started = True
+    threading.Thread(target=_tg_loop, name="chatops-tg", daemon=True).start()
