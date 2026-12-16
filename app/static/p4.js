@@ -5,13 +5,15 @@ const fld = (n, label, v = "", type = "text", extra = "") => html`<label class="
 const canOp = () => S.user.role !== "viewer";
 
 /* ================= IPAM ================= */
-function subnetForm(s, vlans, done) {
+async function subnetForm(s, vlans, done, siteList) {
   s = s || {};
+  const sites = siteList || await loadSites();
   const m = modal(html`<h3>${s.id ? t("Edit subnet") : t("Add subnet")}</h3><form id="sf" class="grid g2" style="margin-top:12px">${fld("cidr", t("Network"), s.cidr, "text", 'required placeholder="10.20.30.0/24"')}${fld("name", t("Name"), s.name, "text", "required")}
-    <label class="f"><span>VLAN</span><input name="vlan_id" type="number" min="1" max="4094" list="vl" value="${s.vlan_id ?? ""}"><datalist id="vl">${vlans.map(x => html`<option value="${x.vlan_id}">${x.name}</option>`)}</datalist></label>${fld("gateway", t("Gateway"), s.gateway)}${fld("site", t("Site"), s.site)}${fld("purpose", t("Purpose"), s.purpose, "text", 'placeholder="CCTV / PC / IOT / NETWORK"')}
+    <label class="f"><span>VLAN</span><input name="vlan_id" type="number" min="1" max="4094" list="vl" value="${s.vlan_id ?? ""}"><datalist id="vl">${vlans.map(x => html`<option value="${x.vlan_id}">${x.name}</option>`)}</datalist></label>${fld("gateway", t("Gateway"), s.gateway)}${siteField(s.id ? s.site : (s.site || S.site || ""), { list: sites, optional: true })}${fld("purpose", t("Purpose"), s.purpose, "text", 'placeholder="CCTV / PC / IOT / NETWORK"')}
     <div class="row" style="grid-column:1/-1;justify-content:flex-end">${s.id && S.user.role === "admin" ? html`<button type="button" class="btn dng" id="sdl" style="margin-right:auto">${t("Delete")}</button>` : ""}<button type="button" class="btn" data-act="closeModal">${t("Cancel")}</button><button class="btn pri">${t("Save")}</button></div></form>`);
+  bindSiteField(m);
   $("#sdl", m)?.addEventListener("click", () => confirmBox(t("Delete this subnet record? Devices and IP records stay."), async () => { await api("/ipam/subnets/" + s.id, { method: "DELETE" }).catch(fail); m.remove(); done() }));
-  $("#sf", m).onsubmit = async e => { e.preventDefault(); const b = Object.fromEntries(new FormData(e.target)); b.vlan_id = b.vlan_id ? +b.vlan_id : null; b.note = s.note || ""; try { s.id ? await api("/ipam/subnets/" + s.id, { method: "PUT", body: b }) : await post("/ipam/subnets", b); m.remove(); toast(t("Saved")); done() } catch (er) { fail(er) } };
+  $("#sf", m).onsubmit = async e => { e.preventDefault(); const b = Object.fromEntries(new FormData(e.target)); b.site = (b.site || "").trim(); b.vlan_id = b.vlan_id ? +b.vlan_id : null; b.note = s.note || ""; try { s.id ? await api("/ipam/subnets/" + s.id, { method: "PUT", body: b }) : await post("/ipam/subnets", b); S.metaAt = 0; m.remove(); toast(t("Saved")); done() } catch (er) { fail(er) } };
 }
 function ipForm(r, done, preset) {
   r = r || preset || {};
@@ -31,7 +33,7 @@ async function subnetMap(id, done) {
 
 /* ================= Discovery ================= */
 /* give a discovered address to a device that already exists (for example an asset record with no IP) */
-NODE.assignIp = async f => {
+NODE.assignIp = async (f, onDone) => {
   const devs = (await api("/devices")).sort((a, b) => !a.ip - !b.ip || a.name.localeCompare(b.name));
   const m = modal(html`<h3>${t("Assign address to a device")}</h3><p class="mute sm">${t("Sets the IP of an existing device. Devices without an address are listed first.")}</p><form id="as" style="margin-top:12px"><label class="f"><span>IP</span><input value="${f.ip}" disabled style="width:100%"></label>
     <label class="f"><span>${t("Device")}</span><input id="asd" list="asl" autocomplete="off" required placeholder="${t("Type a name, IP or site")}" style="width:100%">${devList("asl", devs)}</label>
@@ -40,56 +42,94 @@ NODE.assignIp = async f => {
     e.preventDefault(); const r = devFind($("#asd", m).value, devs);
     if (!r || !r.dev) return toast(t(r ? "Several devices match, type more of the name" : "No such device"));
     const d = r.dev; if (d.ip && d.ip !== f.ip && !confirm(`${d.name}: ${d.ip} → ${f.ip}?`)) return;
-    try { await api("/devices/" + d.id, { method: "PATCH", body: { ip: f.ip, ...(f.mac && !d.mac ? { mac: f.mac } : {}) } }); m.remove(); toast(t("Saved")); NODE.route() } catch (er) { fail(er) }
+    try { await api("/devices/" + d.id, { method: "PATCH", body: { ip: f.ip, ...(f.mac && !d.mac ? { mac: f.mac } : {}) } }); m.remove(); toast(t("Saved")); onDone ? onDone(d) : NODE.route() } catch (er) { fail(er) }
   };
 };
-NODE.addDeviceFrom = async f => {
-  const [cr, vl] = await Promise.all([api("/admin/credentials").catch(() => []), api("/ipam/vlans").catch(() => [])]);
+NODE.addDeviceFrom = async (f, onDone) => {
+  const [cr, vl, sites] = await Promise.all([api("/admin/credentials").catch(() => []), api("/ipam/vlans").catch(() => []), loadSites()]);
   const cat = f.category || "other", role = f.role || NODE.CATS[cat][0];
   const m = modal(html`<h3>${t("Add device")}</h3><form id="af" class="grid g2" style="margin-top:12px">${fld("name", t("Name"), f.sys_name || f.hostname || f.ip, "text", "required")}${fld("ip", "IP", f.ip, "text", "required")}
     <label class="f"><span>${t("Device type")}</span><select name="category" id="acat" style="width:100%">${Object.keys(NODE.CATS).map(c => html`<option value="${c}" ${c === cat ? "selected" : ""}>${t("cat_" + c)}</option>`)}</select></label>
-    <label class="f"><span>${t("Role")}</span><select name="role" id="arole" style="width:100%"></select></label>${fld("site", t("Site"), S.site || "Default")}${fld("vendor", t("Vendor"), f.vendor)}${fld("check_port", t("Alive check port"), f.check_port ?? NODE.CAT_PORT[cat] ?? "", "number")}${fld("mac", "MAC", f.mac)}
+    <label class="f"><span>${t("Role")}</span><select name="role" id="arole" style="width:100%"></select></label>${siteField(f.site || S.site || "", { list: sites })}${fld("vendor", t("Vendor"), f.vendor)}${fld("check_port", t("Alive check port"), f.check_port ?? NODE.CAT_PORT[cat] ?? "", "number")}${fld("mac", "MAC", f.mac)}
     <div class="row" style="grid-column:1/-1;justify-content:flex-end"><button type="button" class="btn" data-act="closeModal">${t("Cancel")}</button><button class="btn pri">${t("Add")}</button></div></form>`);
+  bindSiteField(m);
   const roles = () => { const c = $("#acat", m).value; $("#arole", m).innerHTML = NODE.CATS[c].map(x => `<option value="${x}" ${x === role ? "selected" : ""}>${esc(t("role_" + x))}</option>`).join("") };
   $("#acat", m).onchange = e => { roles(); $("[name=check_port]", m).value = NODE.CAT_PORT[e.target.value] ?? "" }; roles();
   $("#af", m).onsubmit = async e => {
-    e.preventDefault(); const b = Object.fromEntries(new FormData(e.target)); b.check_port = b.check_port ? +b.check_port : null;
+    e.preventDefault(); const b = Object.fromEntries(new FormData(e.target)); b.site = (b.site || "").trim(); b.check_port = b.check_port ? +b.check_port : null;
     if (f.cred_id) { b.snmp_cred = f.cred_id; b.os_profile = f.os_profile || "generic"; b.model = f.model || "" }
     const sn = (await api("/ipam/subnets")).find(s => s.cidr && ipIn(f.ip, s.cidr)); if (sn && sn.vlan_id) b.vlan = sn.vlan_id;
-    try { await post("/devices", b); m.remove(); toast(t("Added")); NODE.route() } catch (er) { fail(er) }
+    try { await post("/devices", b); S.metaAt = 0; loadSites().catch(() => { }); m.remove(); toast(t("Added")); onDone ? onDone(b) : NODE.route() } catch (er) { fail(er) }
   };
 };
 function ipIn(ip, cidr) { const [n, l] = cidr.split("/"), a = x => x.split(".").reduce((s, o) => s * 256 + +o, 0), mask = l == 0 ? 0 : (0xffffffff << (32 - l)) >>> 0; return ((a(ip) & mask) >>> 0) === ((a(n) & mask) >>> 0) }
 
 NODE.pages.discovery = async (v, r) => {
   if (!canOp()) { v.innerHTML = html`<div class="empty">${t("Requires the operator role")}</div>`.s; return }
+  const st = NODE.F.discovery ||= { job: null, data: null, added: new Set(), target: "", vlan: "", all: "", lastSite: "" };
   const [vl, nets] = await Promise.all([api("/ipam/vlans"), api("/ipam/subnets")]);
   const cr = S.user.role === "admin" ? (await api("/admin/credentials")).filter(c => c.kind === "snmp") : [];
   const vids = [...new Set(vl.map(x => x.vlan_id))];
+  const qTarget = r.q.get("target");
   v.innerHTML = html`<div class="card"><div class="hd"><h3>${t("Auto discovery")}</h3></div><p class="mute sm">${t("Finds live hosts by ping and by open services (PCs often drop ping), guesses the device type, and records unknown addresses in IPAM.")}</p>
-    <div class="grid g3"><label class="f"><span>${t("Network or range")}</span><input id="tg" placeholder="10.20.0.0/24  or  10.20.0.10-10.20.0.80" value="${r.q.get("target") || ""}"></label>
-    <label class="f"><span>${t("or a VLAN from IPAM")}</span><select id="vl" style="width:100%"><option value="">-</option>${vids.map(x => html`<option value="${x}">VLAN ${x} (${vl.find(y => y.vlan_id === x).name})</option>`)}</select></label>
-    <label class="f"><span>${t("or")}</span><select id="al" style="width:100%"><option value="">-</option><option value="1">${t("Every IPAM subnet")} (${nets.length})</option></select></label></div>
+    <div class="grid g3"><label class="f"><span>${t("Network or range")}</span><input id="tg" placeholder="10.20.0.0/24  or  10.20.0.10-10.20.0.80" value="${qTarget ?? st.target ?? ""}"></label>
+    <label class="f"><span>${t("or a VLAN from IPAM")}</span><select id="vl" style="width:100%"><option value="">-</option>${vids.map(x => html`<option value="${x}" ${String(x) === String(st.vlan) ? "selected" : ""}>VLAN ${x} (${vl.find(y => y.vlan_id === x).name})</option>`)}</select></label>
+    <label class="f"><span>${t("or")}</span><select id="al" style="width:100%"><option value="">-</option><option value="1" ${st.all === "1" ? "selected" : ""}>${t("Every IPAM subnet")} (${nets.length})</option></select></label></div>
     ${cr.length ? html`<label class="f"><span>${t("SNMP credentials to try (network devices)")}</span><select id="cr" multiple style="width:100%;height:70px">${cr.map(c => html`<option value="${c.id}" selected>${c.name}</option>`)}</select></label>` : ""}
     <label class="row sm"><input type="checkbox" id="rg" checked style="width:auto;min-height:auto"> ${t("Record unknown live addresses in IPAM")}</label>
     <div class="row" style="margin-top:12px"><button class="btn pri" id="go">${ic("radar")}${t("Start scan")}</button><span class="mute sm">${t("Max 2048 addresses per scan. In Docker, only the container network is visible unless the host network is used.")}</span></div><div id="res" style="margin-top:14px"></div></div>`.s;
   let tm;
   NODE.cleanup = () => clearInterval(tm);
+  const renderRes = j => {
+    if (!v.isConnected) return;
+    if (!j) { $("#res", v).innerHTML = ""; return }
+    $("#res", v).innerHTML = html`<div class="row sm"><div class="meter" style="flex:1"><i style="width:${j.total ? Math.round(j.done / j.total * 100) : 0}%"></i></div>${j.done}/${j.total} · ${j.found.length} ${t("alive")}${j.state === "done" ? " · " + t("added to IPAM") + ": " + j.registered : ""}${j.state !== "running" ? html`<button class="btn sm" id="dclr">${t("Clear")}</button>` : ""}</div>${j.error ? html`<div class="empty">${j.error}</div>` : ""}
+      ${j.found.length ? html`<div class="tw" style="margin-top:10px"><table><thead><tr><th>IP</th><th>${t("Type")}</th><th>${t("Host")}</th><th class="hide-sm">${t("Services")}</th><th class="hide-sm">MAC</th><th></th></tr></thead><tbody>${j.found.map(f => {
+        const known = f.known || st.added.has(f.ip);
+        return html`<tr><td class="mono">${f.ip}</td><td>${catChip(f.category)} ${t("role_" + f.role)}</td><td>${f.sys_name || f.hostname || "-"}<div class="mute sm">${f.vendor || ""}</div></td><td class="hide-sm sm">${f.services.join(", ")}${f.snmp ? " snmp" : ""}</td><td class="mono hide-sm">${f.mac || ""}</td>
+          <td>${known ? html`<span class="mute">${t("already added")}</span>` : html`<button class="btn sm" data-add='${JSON.stringify({ ip: f.ip, sys_name: f.sys_name, hostname: f.hostname, category: f.category, role: f.role, vendor: f.vendor, mac: f.mac, check_port: f.check_port, os_profile: f.os_profile, cred_id: f.cred_id, model: f.model })}'>${t("Add device")}</button>${S.user.role === "admin" ? html` <button class="btn sm" data-asg='${JSON.stringify({ ip: f.ip, mac: f.mac })}'>${t("Assign to device")}</button>` : ""}`}</td></tr>`;
+      })}</tbody></table></div>` : ""}`.s;
+    $("#dclr", v)?.addEventListener("click", () => { clearInterval(tm); st.job = null; st.data = null; st.added = new Set(); renderRes(null) });
+    $$("[data-add]", v).forEach(x => x.onclick = () => {
+      const item = JSON.parse(x.dataset.add);
+      NODE.addDeviceFrom({ ...item, site: st.lastSite || S.site || "" }, saved => {
+        st.added.add(item.ip);
+        if (saved?.site) st.lastSite = saved.site;
+        renderRes(st.data);
+      });
+    });
+    $$("[data-asg]", v).forEach(x => x.onclick = () => {
+      const item = JSON.parse(x.dataset.asg);
+      NODE.assignIp(item, () => {
+        st.added.add(item.ip);
+        renderRes(st.data);
+      });
+    });
+  };
+  const poll = job => {
+    const draw = async () => {
+      try {
+        const j = await api("/jobs/" + job);
+        st.data = j;
+        renderRes(j);
+        if (j.state !== "running") clearInterval(tm);
+      } catch {
+        clearInterval(tm);
+        if (st.data) renderRes(st.data);
+      }
+    };
+    clearInterval(tm); tm = setInterval(() => draw().catch(() => { }), 1500); draw();
+  };
+  if (st.data) renderRes(st.data);
+  if (st.job && (!st.data || st.data.state === "running")) poll(st.job);
   $("#go", v).onclick = async () => {
-    const b = { targets: $("#tg", v).value.split(/[,\s]+/).filter(Boolean), creds: $("#cr", v) ? [...$("#cr", v).selectedOptions].map(o => +o.value) : [], record: $("#rg", v).checked, all_subnets: !!$("#al", v).value };
-    if ($("#vl", v).value) b.vlan_id = +$("#vl", v).value;
+    st.target = $("#tg", v).value; st.vlan = $("#vl", v).value; st.all = $("#al", v).value;
+    const b = { targets: st.target.split(/[,\s]+/).filter(Boolean), creds: $("#cr", v) ? [...$("#cr", v).selectedOptions].map(o => +o.value) : [], record: $("#rg", v).checked, all_subnets: !!st.all };
+    if (st.vlan) b.vlan_id = +st.vlan;
     try {
       const { job, addresses } = await post("/discovery/scan", b); toast(t("Scanning") + " " + addresses + " " + t("addresses"));
-      const draw = async () => {
-        const j = await api("/jobs/" + job);
-        $("#res", v).innerHTML = html`<div class="row sm"><div class="meter" style="flex:1"><i style="width:${j.total ? Math.round(j.done / j.total * 100) : 0}%"></i></div>${j.done}/${j.total} · ${j.found.length} ${t("alive")}${j.state === "done" ? " · " + t("added to IPAM") + ": " + j.registered : ""}</div>${j.error ? html`<div class="empty">${j.error}</div>` : ""}
-          ${j.found.length ? html`<div class="tw" style="margin-top:10px"><table><thead><tr><th>IP</th><th>${t("Type")}</th><th>${t("Host")}</th><th class="hide-sm">${t("Services")}</th><th class="hide-sm">MAC</th><th></th></tr></thead><tbody>${j.found.map(f => html`<tr><td class="mono">${f.ip}</td><td>${catChip(f.category)} ${t("role_" + f.role)}</td><td>${f.sys_name || f.hostname || "-"}<div class="mute sm">${f.vendor || ""}</div></td><td class="hide-sm sm">${f.services.join(", ")}${f.snmp ? " snmp" : ""}</td><td class="mono hide-sm">${f.mac || ""}</td>
-            <td>${f.known ? html`<span class="mute">${t("already added")}</span>` : html`<button class="btn sm" data-add='${JSON.stringify({ ip: f.ip, sys_name: f.sys_name, hostname: f.hostname, category: f.category, role: f.role, vendor: f.vendor, mac: f.mac, check_port: f.check_port, os_profile: f.os_profile, cred_id: f.cred_id, model: f.model })}'>${t("Add device")}</button>${S.user.role === "admin" ? html` <button class="btn sm" data-asg='${JSON.stringify({ ip: f.ip, mac: f.mac })}'>${t("Assign to device")}</button>` : ""}`}</td></tr>`)}</tbody></table></div>` : ""}`.s;
-        $$("[data-add]", v).forEach(x => x.onclick = () => NODE.addDeviceFrom(JSON.parse(x.dataset.add)));
-        $$("[data-asg]", v).forEach(x => x.onclick = () => NODE.assignIp(JSON.parse(x.dataset.asg)));
-        if (j.state !== "running") clearInterval(tm);
-      };
-      clearInterval(tm); tm = setInterval(() => draw().catch(() => { }), 1500); draw();
+      st.job = job; st.data = null; st.added = new Set();
+      poll(job);
     } catch (e) { fail(e) }
   };
 };

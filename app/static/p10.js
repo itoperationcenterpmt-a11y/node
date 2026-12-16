@@ -37,7 +37,7 @@ NODE.pages.ipam = async (v, r) => {
         $("#ga", el).onclick = () => { l.forEach(r => open.add(r.site || "-")); draw() }; $("#gc", el).onclick = () => { open.clear(); draw() };
         $$("[data-map]", el).forEach(b => b.onclick = () => subnetMap(+b.dataset.map, () => reopen("subnets")));
         $$("[data-scan]", el).forEach(b => b.onclick = () => { location.hash = "#/discovery?target=" + encodeURIComponent(b.dataset.scan) });
-        $$("[data-sn]", el).forEach(b => b.onclick = () => subnetForm(b.dataset.sn ? rows.find(r => r.id == b.dataset.sn) : null, vl, () => reopen("subnets")));
+        $$("[data-sn]", el).forEach(b => b.onclick = () => subnetForm(b.dataset.sn ? rows.find(r => r.id == b.dataset.sn) : null, vl, () => reopen("subnets"), sites.map(x => x.name)));
       };
       draw();
     },
@@ -60,11 +60,11 @@ NODE.pages.ipam = async (v, r) => {
         el.innerHTML = html`<div class="bar"><span class="mute sm">${l.length} / ${rows.length} VLAN</span><span class="right row">${admin ? html`<a class="btn" href="#/import?kind=vlans">${t("Import CSV")}</a>` : ""}<button class="btn" id="ga">${t("Expand all")}</button><button class="btn" id="gc">${t("Collapse all")}</button></span></div>${fpanel(st, F)}
           <div class="tw"><table class="dtab"><thead><tr><th>VLAN</th><th>${t("Name")}</th><th>${t("Subnets")}</th><th>${t("Devices")}</th><th></th></tr></thead>
           ${groupedRows(l, { site: r => r.site, region, open, force: F.some(f => st[f.k]), cols: 5, unit: "VLAN", row: r => html`<tr><td>${r.vlan_id}</td><td>${r.name}</td><td>${r.subnets}</td><td>${r.devices}</td><td>${admin ? html`<button class="btn sm dng" data-vd="${r.id}">${t("Delete")}</button>` : ""}</td></tr>` })}</table></div>
-          ${op ? html`<form id="vf" class="card" style="margin-top:14px"><div class="hd"><h3>${t("Add or rename VLAN")}</h3></div><div class="grid g3">${fld("vlan_id", "VLAN ID", "", "number", 'min="1" max="4094" required')}${fld("name", t("Name"), "", "text", "required")}${fld("site", t("Site") + " (" + t("optional") + ")")}</div><button class="btn pri">${t("Save")}</button></form>` : ""}`.s;
-        fbind(el, st, F, draw); bindGroups(el, open, draw);
+          ${op ? html`<form id="vf" class="card" style="margin-top:14px"><div class="hd"><h3>${t("Add or rename VLAN")}</h3></div><div class="grid g3">${fld("vlan_id", "VLAN ID", "", "number", 'min="1" max="4094" required')}${fld("name", t("Name"), "", "text", "required")}${siteField(S.site || "", { list: sites.map(x => x.name), optional: true, label: t("Site") + " (" + t("optional") + ")" })}</div><button class="btn pri">${t("Save")}</button></form>` : ""}`.s;
+        fbind(el, st, F, draw); bindGroups(el, open, draw); bindSiteField(el);
         $("#ga", el).onclick = () => { l.forEach(r => open.add(r.site || "-")); draw() }; $("#gc", el).onclick = () => { open.clear(); draw() };
         $$("[data-vd]", el).forEach(b => b.onclick = () => confirmBox(t("Delete this VLAN?"), async () => { await api("/ipam/vlans/" + b.dataset.vd, { method: "DELETE" }).catch(fail); reopen("vlans") }));
-        $("#vf", el)?.addEventListener("submit", async e => { e.preventDefault(); const b = Object.fromEntries(new FormData(e.target)); b.vlan_id = +b.vlan_id; try { await post("/ipam/vlans", b); toast(t("Saved")); reopen("vlans") } catch (er) { fail(er) } });
+        $("#vf", el)?.addEventListener("submit", async e => { e.preventDefault(); const b = Object.fromEntries(new FormData(e.target)); b.site = (b.site || "").trim(); b.vlan_id = +b.vlan_id; try { await post("/ipam/vlans", b); S.metaAt = 0; toast(t("Saved")); reopen("vlans") } catch (er) { fail(er) } });
       };
       draw();
     },

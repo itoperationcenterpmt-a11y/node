@@ -112,7 +112,7 @@ NODE.pages.admin = async (v, r) => {
       $$("[name=urm]", el).forEach(r => r.onchange = () => open("users", true, r.value === "roles" ? "roles" : ""));
       const box = $("#urb", el);
       if (mode === "roles") return A.roles(box);
-      const [rows, roles] = await Promise.all([api("/admin/users"), api("/admin/roles")]);
+      const [rows, roles] = await Promise.all([api("/admin/users"), api("/admin/roles"), loadSites()]);
       box.innerHTML = html`<div class="tw"><table id="utab"><thead><tr><th>${t("User")}</th><th>${t("Name")}</th><th>${t("Role")}</th><th>${t("Site")}</th><th>${t("Last sign-in")}</th><th></th></tr></thead><tbody>${rows.map(u => html`<tr><td><b>${u.username}</b></td><td>${u.full_name}</td><td>${u.role_label || u.role}</td><td>${u.site || "-"}</td><td>${u.last_login ? ago(u.last_login) : "-"}</td><td class="nowrap">${u.active ? chip("up", t("active")) : chip("unknown", t("disabled"))} <button class="btn sm" data-ue="${u.id}">${t("Edit")}</button> <button class="btn sm dng" data-ud="${u.id}">${t("Delete")}</button></td></tr>`)}</tbody></table></div>
         <form id="uf" class="card" style="margin-top:14px"><div class="hd"><h3>${t("Add or update user")}</h3><button type="button" class="btn sm right" id="ureset">${t("Clear")}</button></div><div class="grid g3">${F("username", t("User"))}${F("full_name", t("Name"))}${F("password", t("Password (empty keeps existing)"), "", "password")}
         <label class="f"><span>${t("Role")}</span><select name="role_key" style="width:100%">${roles.map(r => html`<option value="${r.key}">${r.label}</option>`)}</select></label>

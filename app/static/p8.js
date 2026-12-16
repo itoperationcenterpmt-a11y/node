@@ -36,6 +36,16 @@ const pickCred = async (kind = "snmp") => {
   return pickOne(t("Set " + K + " credential"), K + " " + t("credential"), cr.map(c => [c.name, c.name]));
 };
 const pickProfile = async () => pickOne(t("Set OS profile"), t("OS profile"), (await api("/profiles")).map(p => [p.key, p.name]));
+const pickSite = async () => {
+  const sites = await loadSites();
+  return new Promise(res => {
+    const m = modal(html`<h3>${t("Set site")}</h3><form id="ps" style="margin-top:10px">${siteField(S.site || "", { list: sites })}<div class="row" style="justify-content:flex-end"><button type="button" class="btn" data-act="closeModal">${t("Cancel")}</button><button class="btn pri">OK</button></div></form>`);
+    bindSiteField(m);
+    let done = false;
+    $("#ps", m).onsubmit = e => { e.preventDefault(); done = true; const x = String(new FormData(e.target).get("site") || "").trim(); m.remove(); res(x || null) };
+    new MutationObserver((_, o) => { if (!m.isConnected) { o.disconnect(); if (!done) res(null) } }).observe(document.body, { childList: true });
+  });
+};
 
 /* ================= Devices ================= */
 NODE.pages.devices = async v => {
@@ -64,10 +74,11 @@ NODE.pages.devices = async v => {
     $$("[data-b]", v).forEach(b => b.onclick = async () => {
       const ids = ui.pick(), a = b.dataset.b; if (!ids.length) return;
       if (a === "maint") return NODE.maintForm({ device_ids: ids }, () => ui.clear());
-      let val = ""; if (["site", "tag_add", "tag_remove"].includes(a)) { val = await ask(t(a === "site" ? "New site name" : "Tag")); if (!val) return }
+      let val = ""; if (a === "site") { val = await pickSite(); if (!val) return }
+      if (["tag_add", "tag_remove"].includes(a)) { val = await ask(t("Tag")); if (!val) return }
       if (a === "snmp" || a === "ssh") { val = await pickCred(a); if (!val) return }
       if (a === "profile") { val = await pickProfile(); if (!val) return }
-      const run = async () => { try { const r = await post("/devices/bulk", { ids, action: a, value: val }); toast(r.changed + " " + t("devices changed")); load() } catch (e) { fail(e) } };
+      const run = async () => { try { const r = await post("/devices/bulk", { ids, action: a, value: val }); if (a === "site") S.metaAt = 0; toast(r.changed + " " + t("devices changed")); load() } catch (e) { fail(e) } };
       a === "delete" ? confirmBox(t("Delete the selected devices with their history? This cannot be undone.") + " (" + ids.length + ")", run) : run();
     });
   };
