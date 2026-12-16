@@ -28,7 +28,7 @@ NODE.pages.insights = async v => {
 };
 
 async function deviceForm(d) {
-  const [cr, pr] = await Promise.all([api("/admin/credentials"), api("/profiles")]); d = d || {};
+  const [cr, pr, sites] = await Promise.all([api("/admin/credentials"), api("/profiles"), loadSites()]); d = d || {};
   const opt = (arr, cur, f = x => x) => arr.map(x => html`<option value="${f(x)[0]}" ${String(f(x)[0]) === String(cur) ? "selected" : ""}>${f(x)[1]}</option>`);
   const m = modal(html`<h3>${d.id ? t("Edit device") : t("Add device")}</h3><form id="df" style="margin-top:12px" class="grid g2">
     <label class="f"><span>${t("Name")}</span><input name="name" required value="${d.name || ""}"></label><label class="f"><span>IP / ${t("host")}</span><input name="ip" required value="${d.ip || ""}"></label>
@@ -37,7 +37,7 @@ async function deviceForm(d) {
     <label class="f"><span>${t("Alive check port")} <small class="mute">(${t("for devices that drop ping")})</small></span><input name="check_port" type="number" value="${d.check_port ?? ""}" placeholder="3389 / 554 / 1883"></label>
     <label class="f"><span>RDP port</span><input name="rdp_port" type="number" value="${d.rdp_port || 3389}"></label>
     <label class="f"><span>VLAN</span><input name="vlan" type="number" min="1" max="4094" value="${d.vlan ?? ""}"></label><label class="f"><span>MAC</span><input name="mac" value="${d.mac || ""}"></label>
-    <label class="f"><span>${t("Site")}</span><input name="site" list="dsites" value="${d.site || "Default"}"><datalist id="dsites">${(S.sites || []).map(x => html`<option value="${x}"></option>`)}</datalist></label>
+    ${siteField(d.id ? d.site : (S.site || ""), { list: sites })}
     <label class="f"><span>${t("OS profile")}</span><select name="os_profile" style="width:100%">${opt(pr, d.os_profile || "generic", x => [x.key, x.name])}</select></label>
     <label class="f"><span>${t("Vendor")} / ${t("Model")}</span><input name="vendor" value="${d.vendor || ""}"></label>
     <label class="f"><span>SNMP</span><select name="snmp_cred" style="width:100%"><option value="">-</option>${opt(cr.filter(c => c.kind === "snmp"), d.snmp_cred, x => [x.id, x.name])}</select></label>
@@ -45,12 +45,14 @@ async function deviceForm(d) {
     <label class="f"><span>SSH port</span><input name="ssh_port" type="number" value="${d.ssh_port || 22}"></label><label class="f"><span>Telnet port</span><input name="telnet_port" type="number" value="${d.telnet_port || 23}"></label>
     <label class="f"><span>Web URL</span><input name="web_url" value="${d.web_url || ""}"></label><label class="f"><span>${t("Notes")}</span><input name="notes" value="${d.notes || ""}"></label>
     <div class="row" style="grid-column:1/-1;justify-content:flex-end"><button type="button" class="btn" data-act="closeModal">${t("Cancel")}</button><button class="btn pri">${t("Save")}</button></div></form>`);
+  bindSiteField(m);
   const roles = () => { const c = $("#dcat", m).value; $("#drole", m).innerHTML = NODE.CATS[c].map(x => `<option value="${x}" ${x === d.role ? "selected" : ""}>${esc(t("role_" + x))}</option>`).join("") };
   $("#dcat", m).onchange = roles; roles();
   $("#df", m).onsubmit = async e => {
     e.preventDefault(); const b = Object.fromEntries(new FormData(e.target));
+    b.site = (b.site || "").trim();
     ["snmp_cred", "ssh_cred", "check_port", "vlan"].forEach(k => b[k] = b[k] ? +b[k] : null); ["ssh_port", "telnet_port", "rdp_port"].forEach(k => b[k] = +b[k]);
-    try { d.id ? await api("/devices/" + d.id, { method: "PATCH", body: b }) : await post("/devices", b); m.remove(); toast(t("Saved")); NODE.route() } catch (er) { fail(er) }
+    try { d.id ? await api("/devices/" + d.id, { method: "PATCH", body: b }) : await post("/devices", b); S.metaAt = 0; m.remove(); toast(t("Saved")); NODE.route() } catch (er) { fail(er) }
   };
 }
 NODE.deviceForm = deviceForm;

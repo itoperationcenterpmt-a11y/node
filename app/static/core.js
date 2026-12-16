@@ -689,4 +689,68 @@ NODE.start = async function () {
   matchMedia("(prefers-color-scheme: light)").addEventListener?.("change", () => S.theme === "system" && setTheme("system"));
   try { await enter() } catch { showLogin() }
 };
-Object.assign(NODE, { CATS, CAT_PORT, html, raw, esc, safeHref, t, ic, api, post, toast, fail, modal, drawer, confirmBox, chip, score, scoreCls, gauge, dialGauge, enhanceTable, chartSvg, analysis, ax, ago, dt, num, bps, every, pctCls, $, $$, route, setTheme, setDensity, setAccent, setLang, applyBranding, brandUrl, render });
+async function loadSites() {
+  if (S.user?.scope === "own") {
+    const own = S.user.site ? [S.user.site] : [];
+    S.sites = own;
+    return own;
+  }
+  try {
+    const rows = await api("/sites");
+    const list = [...new Set(rows.map(r => (r.name || "").trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+    S.sites = list;
+    const sel = $("#site");
+    if (sel && !sel.disabled) {
+      sel.innerHTML = `<option value="">${esc(t("All sites (summary)"))}</option>` + list.map(x => `<option ${x === S.site ? "selected" : ""}>${esc(x)}</option>`).join("");
+    }
+    return list;
+  } catch {
+    return S.sites || [];
+  }
+}
+function siteField(cur = "", opt = {}) {
+  const own = S.user?.scope === "own";
+  const optional = !!opt.optional;
+  const label = opt.label || t("Site");
+  let curVal = own ? (S.user.site || "") : String(cur || "").trim();
+  const base = own ? (S.user.site ? [S.user.site] : []) : (opt.list || S.sites || []);
+  const list = [...new Set(base.map(x => String(x || "").trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  if (curVal && !list.includes(curVal)) list.unshift(curVal);
+  if (!optional && !list.length) { list.push("Default"); curVal = "Default"; }
+  const needPick = !optional && !curVal && list.length > 0;
+  return html`<label class="f" data-site-wrap><span>${label}</span><select name="site" style="width:100%" data-site-sel ${raw(optional ? "" : "required")}>
+    ${optional ? html`<option value="" ${!curVal ? "selected" : ""}>-</option>` : (needPick ? html`<option value="" disabled selected>${t("Select site…")}</option>` : "")}
+    ${list.map(x => html`<option value="${x}" ${x === curVal ? "selected" : ""}>${x}</option>`)}
+    ${own ? "" : html`<option value="__new__">${t("+ New site…")}</option>`}
+  </select>${own ? "" : html`<input type="text" data-site-new placeholder="${t("Type new site name")}" autocomplete="off" style="margin-top:6px" hidden>`}</label>`;
+}
+function bindSiteField(root) {
+  $$("[data-site-wrap]", root).forEach(w => {
+    const sel = $("[data-site-sel]", w), inp = $("[data-site-new]", w);
+    if (!sel || !inp) return;
+    const req = sel.hasAttribute("required");
+    const sync = () => {
+      const isNew = sel.value === "__new__";
+      inp.hidden = !isNew;
+      if (isNew) {
+        sel.removeAttribute("name");
+        sel.removeAttribute("required");
+        inp.setAttribute("name", "site");
+        if (req) { inp.setAttribute("required", ""); inp.setAttribute("pattern", ".*\\S.*"); }
+        inp.focus();
+      } else {
+        inp.removeAttribute("name");
+        inp.removeAttribute("required");
+        inp.removeAttribute("pattern");
+        inp.value = "";
+        sel.setAttribute("name", "site");
+        if (req) sel.setAttribute("required", "");
+      }
+    };
+    inp.addEventListener("blur", () => { inp.value = inp.value.trim() });
+    sel.addEventListener("change", sync);
+    sync();
+  });
+}
+
+Object.assign(NODE, { CATS, CAT_PORT, html, raw, esc, safeHref, t, ic, api, post, toast, fail, modal, drawer, confirmBox, chip, score, scoreCls, gauge, dialGauge, enhanceTable, chartSvg, analysis, ax, ago, dt, num, bps, every, pctCls, $, $$, route, setTheme, setDensity, setAccent, setLang, applyBranding, brandUrl, render, loadSites, siteField, bindSiteField });

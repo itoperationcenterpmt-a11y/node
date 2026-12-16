@@ -461,7 +461,7 @@ NODE.pages.ifaces = async v => {
 /* ---- site delete: an empty site goes at once, otherwise move its things or delete them too ---- */
 NODE.siteDelete = async (name, done) => {
   const [d, all] = await Promise.all([api("/sites/" + encodeURIComponent(name)), api("/sites")]), n = d.devices.length + d.subnets.length + d.vlans.length;
-  const run = async q => { try { await api("/sites?name=" + encodeURIComponent(name) + q, { method: "DELETE" }); toast(t("Deleted")); done() } catch (e) { fail(e) } };
+  const run = async q => { try { await api("/sites?name=" + encodeURIComponent(name) + q, { method: "DELETE" }); S.metaAt = 0; loadSites().catch(() => { }); toast(t("Deleted")); done() } catch (e) { fail(e) } };
   if (!n) return confirmBox(t("Delete this site?"), () => run(""));
   const m = modal(html`<h3>${t("Delete site")} ${name}</h3><p class="sm">${d.devices.length} ${t("devices")}, ${d.subnets.length} ${t("subnets")}, ${d.vlans.length} VLAN ${t("still use this site.")}</p>
     <form id="sd" class="grid" style="gap:10px"><label class="row"><input type="radio" name="mode" value="move" checked style="width:auto;min-height:auto"> ${t("Move them to another site")}</label>
