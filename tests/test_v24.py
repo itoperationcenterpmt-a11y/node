@@ -1,5 +1,5 @@
 import pytest
-from app import integrations, ipam, people
+from app import integrations, ipam, people, sites, topology
 
 
 def test_pan_get_retries_a_busy_device_then_names_the_answer(monkeypatch):
@@ -30,3 +30,19 @@ def test_site_limited_roles_are_pinned_to_their_site():
     assert ipam.mine(own) == "Badas" and ipam.mine(free) == ""
     assert ipam.mine({"scope": "own", "site": ""}) == "-none-"  # an account without a site sees nothing
     assert people._mine(own, "Badas") and not people._mine(own, "Dumai") and not people._mine(own, "") and people._mine(free, "Dumai")
+
+
+def test_topology_normalize_link_orders_endpoints_and_validates():
+    assert topology.normalize_link(5, 2, "Gi0/1", "eth1/2", "MGMT", "  MGMT  ") == (2, 5, "eth1/2", "Gi0/1", "mgmt", "MGMT")
+    assert topology.normalize_link(1, 3, "p1", "p2", "invalid_type", "Core") == (1, 3, "p1", "p2", "data", "Core")
+    with pytest.raises(ValueError):
+        topology.normalize_link(4, 4, "p1", "p2")
+
+
+def test_sites_normalize_site_link_orders_and_validates():
+    assert sites.normalize_site_link("Head Office", "Branch Belawan", "SDWAN", "  MPLS  ", "100M", "Main") == (
+        "Branch Belawan", "Head Office", "sdwan", "MPLS", "100M", "Main"
+    )
+    assert sites.normalize_site_link("A", "B", "unknown", "", "", "") == ("A", "B", "sdwan", "", "", "")
+    with pytest.raises(ValueError):
+        sites.normalize_site_link("Head Office", "Head Office")

@@ -4,17 +4,67 @@ const ROLE_ICON = {
   core: "M12 3l7 4v10l-7 4-7-4V7zM9 12h6", firewall: "M12 3l7 3v6c0 4-3 7-7 9-4-2-7-5-7-9V6zM9 12h6M12 9v6", router: "M12 5v14M5 12h14M9 8l3-3 3 3M9 16l3 3 3-3M8 9l-3 3 3 3M16 9l3 3-3 3",
   distribution: "M5 9h14v6H5zM8 12h.01M11 12h.01M14 12h.01", access: "M5 9h14v6H5zM8 12h.01M11 12h.01M14 12h.01M17 12h.01", ap: "M12 17v.01M8.5 13.5a5 5 0 0 1 7 0M5.5 10.5a9 9 0 0 1 13 0", server: "M6 5h12v5H6zM6 14h12v5H6zM9 7.5h.01M9 16.5h.01", other: "M12 12h.01M7 12a5 5 0 1 0 10 0 5 5 0 0 0-10 0",
 };
-const stCol = s => s === "down" ? "var(--red)" : s === "degraded" ? "var(--amber)" : s === "up" ? "var(--green)" : "var(--mute)";
-const utilCol = u => u >= 95 ? "var(--red)" : u >= 80 ? "var(--amber)" : u >= 1 ? "var(--teal)" : "var(--mute)";
+const stCol = s => s === "down" ? "#ef4444" : s === "degraded" ? "#f59e0b" : s === "up" ? "#10b981" : "#64748b";
+const utilCol = u => u >= 95 ? "#ef4444" : u >= 80 ? "#f59e0b" : u >= 1 ? "#10b981" : "#10b981";
+const LINK_TYPE_META = {
+  data: { color: "#10b981", pill: "", name: "Data / LAN" },
+  mgmt: { color: "#60a5fa", pill: "MGMT", name: "Management (MGMT)" },
+  uplink: { color: "#22d3ee", pill: "UPLINK", name: "Uplink / Trunk" },
+  sdwan: { color: "#a78bfa", pill: "SD-WAN", name: "SD-WAN / WAN" },
+  backup: { color: "#f59e0b", pill: "BACKUP", name: "Backup / Standby" },
+};
+const linkColor = l => {
+  if (!l.up) return "#ef4444";
+  if ((l.util || 0) >= 95) return "#ef4444";
+  if ((l.util || 0) >= 80) return "#f59e0b";
+  const lt = l.link_type || (l.proto === "sdwan" ? "sdwan" : "data");
+  return (LINK_TYPE_META[lt] || LINK_TYPE_META.data).color;
+};
+const linkBadgeText = l => {
+  if (l.label) return l.label;
+  const lt = l.link_type || (l.proto === "sdwan" ? "sdwan" : "data");
+  return (LINK_TYPE_META[lt] || LINK_TYPE_META.data).pill || "";
+};
+const topoLayer = n => {
+  const role = (n.role || "other").toLowerCase();
+  const txt = `${n.name || ""} ${n.model || ""} ${n.vendor || ""}`.toLowerCase();
+  const tags = (n.tags || []).map(x => String(x).toLowerCase());
+  if (["firewall", "router", "gateway", "controller"].includes(role) ||
+      /panorama|ngfw|firewall|sangfor|forti|palo|iag|waf|mgmt|manage|gateway|router|\bisp\b/.test(txt) ||
+      tags.some(x => ["security", "mgmt", "isp", "edge"].includes(x))) return 0;
+  if (["core", "distribution", "access", "ap"].includes(role) ||
+      /switch|ruijie|aruba|comware|h3c|catalyst|nexus|mikrotik|\bcore\b|\bdist\b/.test(txt) ||
+      tags.some(x => ["core", "dist", "switch", "access"].includes(x))) return 1;
+  return 2;
+};
+const topoLayerRank = n => {
+  const role = (n.role || "other").toLowerCase();
+  const txt = `${n.name || ""} ${n.model || ""}`.toLowerCase();
+  if (role === "firewall" || /ngfw|firewall|palo|forti/.test(txt)) return 0;
+  if (role === "router" || role === "gateway") return 1;
+  if (/panorama|mgmt|manage/.test(txt) || role === "controller") return 2;
+  if (/sangfor|iag|waf/.test(txt)) return 3;
+  if (role === "core") return 0;
+  if (role === "distribution") return 1;
+  if (role === "access") return 2;
+  if (role === "ap") return 3;
+  return 9;
+};
+const topoDeviceIcon = n => {
+  const txt = `${n.name || ""} ${n.model || ""}`.toLowerCase();
+  if (/panorama|mgmt|manage/.test(txt)) return "M4 5h16v11H4zM9 20h6M12 16v4M8 9h8M8 12h5";
+  if (/sangfor|iag|waf/.test(txt)) return "M12 3l7 3v5.5c0 4.2-3 7.3-7 9.5-4-2.2-7-5.3-7-9.5V6zM9 11h6M9 14h4";
+  return ROLE_ICON[n.role] || ROLE_ICON.other;
+};
 
 /* no links known: one box per site, boxes in order of region and name, devices inside ordered ISP/router, firewall, core, the rest */
 function clusterLayout(nodes, W) {
   const order = { router: 0, firewall: 1, core: 2 }, g = new Map(); nodes.forEach(n => (g.get(n.site) || g.set(n.site, []).get(n.site)).push(n));
-  const sites = [...g.keys()].sort(), per = 4, cw = n => Math.min(n, per) * 112 + 40; let x = 20, y = 50, rowH = 0; const boxes = [];
+  const sites = [...g.keys()].sort(), per = 4, cw = n => Math.min(n, per) * 140 + 48; let x = 20, y = 50, rowH = 0; const boxes = [];
   sites.forEach(s => {
-    const l = g.get(s).sort((a, b) => (order[a.role] ?? 9) - (order[b.role] ?? 9) || a.name.localeCompare(b.name)), w = cw(l.length), h = Math.ceil(l.length / per) * 90 + 46;
+    const l = g.get(s).sort((a, b) => (order[a.role] ?? 9) - (order[b.role] ?? 9) || a.name.localeCompare(b.name)), w = cw(l.length), h = Math.ceil(l.length / per) * 120 + 54;
     if (x + w > Math.max(W, 1100)) { x = 20; y += rowH + 30; rowH = 0 }
-    l.forEach((n, i) => { n.x = x + 56 + (i % per) * 112; n.y = y + 56 + Math.floor(i / per) * 90 });
+    l.forEach((n, i) => { n.x = x + 72 + (i % per) * 140; n.y = y + 66 + Math.floor(i / per) * 120 });
     boxes.push({ site: s, x, y, w, h }); x += w + 24; rowH = Math.max(rowH, h);
   });
   layout.boxes = boxes;
@@ -24,75 +74,636 @@ function layout(nodes, links, W, H) {
   if (!links.length && nodes.length) return clusterLayout(nodes, W);
   const by = Object.fromEntries(nodes.map(n => [n.id, n])); const sites = [...new Set(nodes.map(n => n.site))];
   const maxd = Math.max(0, ...nodes.map(n => n.depth ?? 0)), rows = {};
-  nodes.forEach((n, i) => { const d = n.depth ?? maxd + 1; (rows[d] = rows[d] || []).push(n) });
-  Object.entries(rows).forEach(([d, arr]) => { arr.sort((a, b) => a.site.localeCompare(b.site) || a.name.localeCompare(b.name)); arr.forEach((n, i) => { n.x = (i + 1) / (arr.length + 1) * W; n.y = 80 + (+d) * 130; n.vx = n.vy = 0; n.ty = n.y }) });
+  nodes.forEach(n => { const d = n.depth ?? maxd + 1; (rows[d] = rows[d] || []).push(n) });
+  Object.entries(rows).forEach(([d, arr]) => { arr.sort((a, b) => a.site.localeCompare(b.site) || a.name.localeCompare(b.name)); arr.forEach((n, i) => { n.x = (i + 1) / (arr.length + 1) * W; n.y = 90 + (+d) * 160; n.vx = n.vy = 0; n.ty = n.y }) });
   const cx = {}; sites.forEach((s, i) => cx[s] = (i + .5) / sites.length * W);
   for (let it = 0; it < 260; it++) {
     const cool = 1 - it / 260;
     for (let i = 0; i < nodes.length; i++) for (let j = i + 1; j < nodes.length; j++) {
-      const a = nodes[i], b = nodes[j]; let dx = a.x - b.x, dy = a.y - b.y, d2 = dx * dx + dy * dy + .01; if (d2 > 90000) continue;
-      const f = 9000 / d2, d = Math.sqrt(d2); a.vx += dx / d * f; a.vy += dy / d * f; b.vx -= dx / d * f; b.vy -= dy / d * f;
+      const a = nodes[i], b = nodes[j]; let dx = a.x - b.x, dy = a.y - b.y, d2 = dx * dx + dy * dy + .01; if (d2 > 120000) continue;
+      const f = 14000 / d2, d = Math.sqrt(d2); a.vx += dx / d * f; a.vy += dy / d * f; b.vx -= dx / d * f; b.vy -= dy / d * f;
     }
-    links.forEach(l => { const a = by[l.a], b = by[l.b]; if (!a || !b) return; const dx = b.x - a.x, dy = b.y - a.y, d = Math.sqrt(dx * dx + dy * dy) + .01, f = (d - 140) * .02; a.vx += dx / d * f; a.vy += dy / d * f; b.vx -= dx / d * f; b.vy -= dy / d * f });
+    links.forEach(l => { const a = by[l.a], b = by[l.b]; if (!a || !b) return; const dx = b.x - a.x, dy = b.y - a.y, d = Math.sqrt(dx * dx + dy * dy) + .01, f = (d - 180) * .02; a.vx += dx / d * f; a.vy += dy / d * f; b.vx -= dx / d * f; b.vy -= dy / d * f });
     nodes.forEach(n => { n.vy += (n.ty - n.y) * .06; n.vx += (cx[n.site] - n.x) * .004; n.x += Math.max(-30, Math.min(30, n.vx)) * cool * .6; n.y += Math.max(-30, Math.min(30, n.vy)) * cool * .6; n.vx *= .6; n.vy *= .6 });
   }
 }
 
+/* Compute curved quadratic Bezier path and its midpoint for layered architecture view */
+function topoCurve(a, b, idx = 0, total = 1) {
+  const spread = total > 1 ? (idx - (total - 1) / 2) * 26 : 0;
+  const sameRow = Math.abs(a.y - b.y) < 12;
+  let cx, cy;
+  if (sameRow) {
+    const colGap = Math.abs((b._col ?? 0) - (a._col ?? 0));
+    cx = (a.x + b.x) / 2;
+    if (colGap >= 2) {
+      cy = a.y - (88 + (colGap - 2) * 28) - Math.abs(spread);
+    } else {
+      cy = a.y + (spread || 0);
+    }
+  } else {
+    const top = a.y < b.y ? a : b, bot = a.y < b.y ? b : a;
+    const dx = bot.x - top.x, dy = bot.y - top.y;
+    if (Math.abs(dx) < 18) {
+      cx = top.x + spread;
+      cy = (top.y + bot.y) / 2;
+    } else {
+      cx = top.x + dx * 0.36 + spread;
+      cy = top.y + dy * 0.54;
+    }
+  }
+  const d = `M ${a.x.toFixed(1)} ${a.y.toFixed(1)} Q ${cx.toFixed(1)} ${cy.toFixed(1)} ${b.x.toFixed(1)} ${b.y.toFixed(1)}`;
+  const mx = 0.25 * a.x + 0.5 * cx + 0.25 * b.x;
+  const my = 0.25 * a.y + 0.5 * cy + 0.25 * b.y;
+  return { d, mx, my };
+}
+
 NODE.pages.topology = async v => {
-  let data, sel = null, vp = { x: 0, y: 0, k: 1 }; const pts = new Map(); let drag = null, pinch = 0;
+  let rawData, data, sel = null, mode = lsGet("node.topo.view") || "layered", vp = { x: 0, y: 0, k: 1 };
+  const pts = new Map(); let drag = null, pinch = 0;
+  const st = NODE.F.topology ||= {};
+  const ownScope = S.user?.scope === "own";
+  let topoSite = ownScope ? (S.user.site || "") : (st.site !== undefined ? st.site : (S.site || ""));
+  const canEdit = S.user && S.user.role !== "viewer";
+  const by = () => Object.fromEntries((data?.nodes || []).map(n => [n.id, n]));
+  const linkBy = () => Object.fromEntries((data?.links || []).map(l => [l.id, l]));
+
+  const syncSiteSelect = () => {
+    const selEl = $("#tpsite", v);
+    if (!selEl || !rawData) return;
+    const cnt = {};
+    (rawData.nodes || []).forEach(n => { const s = n.site || "Default"; cnt[s] = (cnt[s] || 0) + 1 });
+    const allNames = [...new Set([
+      ...Object.keys(cnt),
+      ...Object.keys(rawData.sites || {}),
+      ...(S.sites || []),
+      ...(topoSite ? [topoSite] : []),
+    ])].filter(Boolean).sort((a, b) => (cnt[b] ? 1 : 0) - (cnt[a] ? 1 : 0) || a.localeCompare(b));
+    selEl.innerHTML = `<option value="">${esc(t("All sites"))} (${rawData.nodes.length})</option>`
+      + allNames.map(s => `<option value="${esc(s)}" ${s === topoSite ? "selected" : ""}>${esc(s)} (${cnt[s] || 0})</option>`).join("");
+  };
+
+  const applySiteFilter = (refit = false) => {
+    if (!rawData) return;
+    const keepPos = data ? Object.fromEntries(data.nodes.map(n => [n.id, [n.x, n.y]])) : {};
+    const nodes = (rawData.nodes || []).filter(n => !topoSite || (n.site || "Default") === topoSite).map(n => ({ ...n }));
+    const keep = new Set(nodes.map(n => n.id));
+    const links = (rawData.links || []).filter(l => keep.has(l.a) && keep.has(l.b));
+    const unmanaged = (rawData.unmanaged || []).filter(u => keep.has(u.device_id)).map(u => ({ ...u }));
+    const spof = (rawData.spof || []).filter(s => keep.has(s.id ?? s));
+    const roots = (rawData.roots || []).filter(r => keep.has(r));
+    data = { nodes, links, unmanaged, spof, roots, sites: rawData.sites || {} };
+    if (sel != null && !keep.has(sel)) sel = null;
+    const box = $("#tp", v)?.getBoundingClientRect() || { width: 960, height: 600 };
+    layout(data.nodes, data.links, Math.max(760, box.width), Math.max(500, box.height));
+    if (!refit) data.nodes.forEach(n => { if (keepPos[n.id]) [n.x, n.y] = keepPos[n.id] });
+    data.unmanaged.forEach((u, i) => { const p = data.nodes.find(n => n.id === u.device_id); if (p) { u.x = p.x + 68 + (i % 3) * 24; u.y = p.y + 92 } });
+    if (refit && mode === "graph") fit();
+    syncSiteSelect();
+    renderAll();
+  };
+
   const load = async first => {
-    const keep = data ? Object.fromEntries(data.nodes.map(n => [n.id, [n.x, n.y]])) : {};
-    data = await api("/topology" + siteQ());
-    const box = $("#tp", v)?.getBoundingClientRect() || { width: 900, height: 600 };
-    layout(data.nodes, data.links, Math.max(700, box.width), box.height);
-    if (!first) data.nodes.forEach(n => { if (keep[n.id]) [n.x, n.y] = keep[n.id] });
-    data.unmanaged.forEach((u, i) => { const p = data.nodes.find(n => n.id === u.device_id); if (p) { u.x = p.x + 60 + (i % 3) * 20; u.y = p.y + 85 } });
-    if (first) fit(); draw();
+    rawData = await api("/topology");
+    applySiteFilter(first);
   };
+
   const fit = () => {
-    const el = $("#tp", v); if (!el || !data.nodes.length) return; const r = el.getBoundingClientRect(), xs = data.nodes.map(n => n.x), ys = data.nodes.map(n => n.y);
-    const x0 = Math.min(...xs) - 50, x1 = Math.max(...xs) + 50, y0 = Math.min(...ys) - 50, y1 = Math.max(...ys) + 90;
-    const k = Math.min(r.width / (x1 - x0), r.height / (y1 - y0), 1.6); vp = { k, x: (r.width - (x1 - x0) * k) / 2 - x0 * k, y: (r.height - (y1 - y0) * k) / 2 - y0 * k };
+    const el = $("#tp", v); if (!el || !data?.nodes?.length) return;
+    const r = el.getBoundingClientRect(); if (!r.width || !r.height) return;
+    const xs = data.nodes.map(n => n.x), ys = data.nodes.map(n => n.y);
+    const x0 = Math.min(...xs) - 70, x1 = Math.max(...xs) + 70, y0 = Math.min(...ys) - 60, y1 = Math.max(...ys) + 100;
+    const k = Math.min(r.width / Math.max(1, x1 - x0), r.height / Math.max(1, y1 - y0), 1.5);
+    vp = { k, x: (r.width - (x1 - x0) * k) / 2 - x0 * k, y: (r.height - (y1 - y0) * k) / 2 - y0 * k };
   };
-  const by = () => Object.fromEntries(data.nodes.map(n => [n.id, n]));
-  const draw = () => {
-    const B = by(), spof = new Set(data.spof.map(s => s.id ?? s)), el = $("#tp", v); if (!el) return;
-    const ls = data.links.map(l => { const a = B[l.a], b = B[l.b]; const c = l.up ? utilCol(l.util) : "var(--red)";
-      return `<g><line class="lk ${l.up ? "" : "dn"}" x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="${c}" opacity=".85"><title>${esc(a.name)} ${esc(l.a_port)} ↔ ${esc(b.name)} ${esc(l.b_port)} · ${Math.round(l.util)}%</title></line><line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="transparent" stroke-width="14"><title>${esc(a.name)} ${esc(l.a_port)} ↔ ${esc(b.name)} ${esc(l.b_port)} · ${Math.round(l.util)}%</title></line></g>` }).join("");
-    const un = data.unmanaged.filter(u => u.x != null).map(u => { const p = B[u.device_id]; return `<g><line x1="${p.x}" y1="${p.y}" x2="${u.x}" y2="${u.y}" stroke="var(--mute)" stroke-dasharray="3 4"/><circle cx="${u.x}" cy="${u.y}" r="11" fill="var(--bg2)" stroke="var(--mute)" stroke-dasharray="3 3"/><text x="${u.x}" y="${u.y + 4}" text-anchor="middle" style="fill:var(--mute);font-size:11px">?</text><text x="${u.x}" y="${u.y + 26}" text-anchor="middle" style="fill:var(--mute);font-size:10px">${esc(u.remote_name || u.remote_mac)}</text></g>` }).join("");
-    const ns = data.nodes.map(n => `<g class="nd ${sel === n.id ? "sel" : ""}" data-n="${n.id}" transform="translate(${n.x} ${n.y})" style="cursor:pointer"><circle class="ring" r="${n.root ? 24 : 19}" stroke="${stCol(n.status)}"/>${spof.has(n.id) ? `<circle r="${n.root ? 29 : 24}" fill="none" stroke="var(--amber)" stroke-dasharray="2 4" opacity=".8"/>` : ""}<g transform="translate(-9 -9) scale(.75)"><path class="ic" d="${ROLE_ICON[n.role] || ROLE_ICON.other}"/></g><text y="${(n.root ? 24 : 19) + 14}" text-anchor="middle">${esc(n.name)}</text>${n.alerts ? `<circle cx="15" cy="-15" r="8" fill="var(--red)"/><text x="15" y="-12" text-anchor="middle" style="fill:#fff;font-size:10px;font-weight:700">${n.alerts}</text>` : ""}</g>`).join("");
-    $("#vp", v).setAttribute("transform", `translate(${vp.x} ${vp.y}) scale(${vp.k})`); $("#vp", v).innerHTML = (layout.boxes || []).map(b => `<g><rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="12" fill="var(--bg3)" stroke="var(--line)"/><text x="${b.x + 12}" y="${b.y + 22}" style="fill:var(--mute);font-size:13px;font-weight:600">${esc(b.site)}</text></g>`).join("") + ls + un + ns;
-    const s = sel != null && B[sel]; const side = $("#side", v);
+
+  /* ---------- Link CRUD Modal ("Alur Penghubung") ---------- */
+  const openLinkModal = (existing = null, preDevId = null) => {
+    if (!canEdit) return;
+    const devs = [...(data?.nodes || [])].sort((a, b) => (a.site || "").localeCompare(b.site || "") || a.name.localeCompare(b.name));
+    if (devs.length < 2) return toast(t("Need at least two devices to create a link"), true);
+    const aSel = existing ? existing.a : (preDevId || devs[0].id);
+    const bSel = existing ? existing.b : (devs.find(d => d.id !== aSel)?.id || devs[0].id);
+    const ltSel = existing ? (existing.link_type || (existing.proto === "sdwan" ? "sdwan" : "data")) : "data";
+    const devOpts = cur => devs.map(d => html`<option value="${d.id}" ${d.id === cur ? "selected" : ""}>${d.name} (${d.ip} · ${d.site})</option>`);
+    const m = modal(html`
+      <div class="row" style="margin-bottom:10px">
+        <h3 style="margin:0">${existing ? t("Edit connection flow") : t("Add connection flow")}</h3>
+        <button type="button" class="btn sm right" data-act="closeModal">${ic("close")}</button>
+      </div>
+      <form id="lkf">
+        <div class="topo-form-row">
+          <label class="f"><span>${t("Device A")}</span><select name="a_dev" required>${devOpts(aSel)}</select></label>
+          <label class="f"><span>${t("Port A")} <small class="mute">(${t("optional")})</small></span><input name="a_port" value="${existing?.a_port || ""}" placeholder="eth1/1, Gi0/1…"></label>
+        </div>
+        <div class="topo-form-row">
+          <label class="f"><span>${t("Device B")}</span><select name="b_dev" required>${devOpts(bSel)}</select></label>
+          <label class="f"><span>${t("Port B")} <small class="mute">(${t("optional")})</small></span><input name="b_port" value="${existing?.b_port || ""}" placeholder="Gi0/24, Port 1…"></label>
+        </div>
+        <div class="topo-form-row">
+          <label class="f"><span>${t("Flow type")}</span>
+            <select name="link_type">
+              ${Object.entries(LINK_TYPE_META).map(([k, meta]) => html`<option value="${k}" ${k === ltSel ? "selected" : ""}>${meta.name}</option>`)}
+            </select>
+          </label>
+          <label class="f"><span>${t("Flow label")} <small class="mute">(${t("optional")})</small></span><input name="label" value="${existing?.label || ""}" placeholder="MGMT, 10G Trunk, HA…" maxlength="40"></label>
+        </div>
+        ${existing ? html`<div class="sm mute" style="margin:4px 0 10px">${t("Source")}: <span class="mono">${existing.proto || "manual"}</span> · ${t("Utilization")}: ${Math.round(existing.util || 0)}%</div>` : ""}
+        <div class="row" style="margin-top:14px;justify-content:space-between">
+          <div>${existing ? html`<button type="button" class="btn dng" id="lkdel">${t("Delete link")}</button>` : ""}</div>
+          <div class="row">
+            <button type="button" class="btn" data-act="closeModal">${t("Cancel")}</button>
+            <button class="btn pri">${existing ? t("Save changes") : t("Add link")}</button>
+          </div>
+        </div>
+      </form>
+    `);
+    $("#lkf", m).onsubmit = async e => {
+      e.preventDefault();
+      const fd = Object.fromEntries(new FormData(e.target));
+      const payload = { a_dev: +fd.a_dev, b_dev: +fd.b_dev, a_port: fd.a_port.trim(), b_port: fd.b_port.trim(), link_type: fd.link_type, label: fd.label.trim() };
+      if (payload.a_dev === payload.b_dev) return toast(t("Choose two different devices"), true);
+      try {
+        if (existing) {
+          await api("/topology/links/" + existing.id, { method: "PATCH", body: payload });
+          toast(t("Connection flow updated"));
+        } else {
+          await post("/topology/links", payload);
+          toast(t("Connection flow added"));
+        }
+        m.remove();
+        await load(false);
+      } catch (err) { fail(err) }
+    };
+    if (existing) {
+      $("#lkdel", m).onclick = () => confirmBox(t("Delete this connection flow?"), async () => {
+        try {
+          await api("/topology/links/" + existing.id, { method: "DELETE" });
+          m.remove();
+          toast(t("Connection flow deleted"));
+          await load(false);
+        } catch (err) { fail(err) }
+      });
+    }
+  };
+
+  /* ---------- Floating Hover Tooltip ---------- */
+  const tipEl = () => $("#tptip", v);
+  const moveTip = e => {
+    const tp = tipEl(); if (!tp || tp.hidden) return;
+    const pad = 16, r = tp.getBoundingClientRect();
+    let x = e.clientX + pad, y = e.clientY + pad;
+    if (x + r.width > window.innerWidth - 10) x = e.clientX - r.width - pad;
+    if (y + r.height > window.innerHeight - 10) y = e.clientY - r.height - pad;
+    tp.style.left = Math.max(8, x) + "px";
+    tp.style.top = Math.max(8, y) + "px";
+  };
+  const showNodeTip = (n, e) => {
+    const tp = tipEl(), B = by(); if (!tp || !n) return;
+    const nLinks = data.links.filter(l => l.a === n.id || l.b === n.id);
+    const fmt = (val, suf = "") => val == null ? "-" : `${num(val, val < 10 ? 1 : 0)}${suf}`;
+    tp.innerHTML = html`
+      <div class="tt-hd">
+        <strong>${n.name}</strong>
+        <span class="tt-st st-${n.status || "unknown"}">${(n.status || "unknown").toUpperCase()}</span>
+      </div>
+      <div class="tt-sub"><span class="mono">${n.ip}</span> · ${n.model || t("role_" + n.role)}</div>
+      <div class="tt-grid">
+        <div><span>CPU</span><b>${fmt(n.cpu, "%")}</b></div>
+        <div><span>${t("Memory")}</span><b>${fmt(n.mem, "%")}</b></div>
+        <div><span>${t("Latency")}</span><b>${fmt(n.ping_ms, " ms")}</b></div>
+        <div><span>${t("Health")}</span><b>${n.health ?? "-"}</b></div>
+      </div>
+      <div class="tt-ports">
+        <span>${t("Ports")}: <b>${n.ports_total ? `${n.ports_up}/${n.ports_total} UP` : `${nLinks.length} ${t("links")}`}</b></span>
+        ${n.alerts ? html`<span class="tt-al">${n.alerts} alert</span>` : ""}
+      </div>
+      ${nLinks.length ? html`<div class="tt-lks">${nLinks.slice(0, 4).map(l => {
+        const peer = B[l.a === n.id ? l.b : l.a];
+        const lp = l.a === n.id ? l.a_port : l.b_port;
+        const rp = l.a === n.id ? l.b_port : l.a_port;
+        const pts_ = (lp || rp) ? ` (${lp || "—"} ↔ ${rp || "—"})` : "";
+        return html`<div class="tt-lk"><i style="background:${linkColor(l)}"></i><span>${peer?.name || "?"}${pts_}</span><b>${l.up ? (l.util ? Math.round(l.util) + "%" : "UP") : "DOWN"}</b></div>`;
+      })}${nLinks.length > 4 ? html`<div class="mute sm">+${nLinks.length - 4} ${t("more")}…</div>` : ""}</div>` : ""}
+    `.s;
+    tp.hidden = false;
+    moveTip(e);
+  };
+  const showLinkTip = (l, e) => {
+    const tp = tipEl(), B = by(); if (!tp || !l) return;
+    const a = B[l.a], b = B[l.b]; if (!a || !b) return;
+    const lt = l.link_type || (l.proto === "sdwan" ? "sdwan" : "data");
+    const meta = LINK_TYPE_META[lt] || LINK_TYPE_META.data;
+    tp.innerHTML = html`
+      <div class="tt-hd">
+        <strong>${a.name} ↔ ${b.name}</strong>
+        <span class="tt-st st-${l.up ? "up" : "down"}">${l.up ? "UP" : "DOWN"}</span>
+      </div>
+      <div class="tt-sub">${l.a_port || "—"} ↔ ${l.b_port || "—"}</div>
+      <div class="tt-grid">
+        <div><span>${t("Flow type")}</span><b>${l.label || meta.name}</b></div>
+        <div><span>${t("Utilization")}</span><b>${Math.round(l.util || 0)}%</b></div>
+      </div>
+      <div class="tt-ports">
+        <span>${t("Source")}: <b class="mono">${l.proto || "manual"}</b></span>
+        ${canEdit ? html`<span class="tt-hint">${t("Click to edit")}</span>` : ""}
+      </div>
+    `.s;
+    tp.hidden = false;
+    moveTip(e);
+  };
+  const hideTip = () => { const tp = tipEl(); if (tp) tp.hidden = true };
+
+  /* ---------- Right Side Detail Panel ---------- */
+  const renderSide = () => {
+    const B = by(), spof = new Set(data.spof.map(s => s.id ?? s));
+    const s = sel != null && B[sel];
+    const side = $("#side", v); if (!side) return;
     side.classList.toggle("hide", !s);
-    if (s) side.innerHTML = html`<div class="row"><h3>${s.name}</h3><button class="btn sm right" data-x>${ic("close")}</button></div><div class="row" style="margin:8px 0">${chip(s.status)}${score(s.health)}</div>
-      <div class="sm mute">${s.ip} · ${s.vendor} ${s.model}<br>${s.site} · ${t("role_" + s.role)}${s.root ? " · " + t("root") : ""}<br>${t("Links")}: ${s.degree}${spof.has(s.id) ? html`<br><span style="color:var(--amber)">${t("Single point of failure")}</span>` : ""}</div>
-      <div class="row" style="margin-top:12px"><a class="btn sm" href="#/device/${s.id}">${t("Open")}</a>${S.user.role !== "viewer" ? html`<a class="btn sm" href="#/ssh/${s.id}">SSH</a><a class="btn sm" href="#/remote?device=${s.id}">${t("Tools")}</a>` : ""}</div>
-      <h4 class="mute sm" style="margin:14px 0 6px">${t("Neighbours")}</h4>${data.links.filter(l => l.a === s.id || l.b === s.id).map(l => { const o = B[l.a === s.id ? l.b : l.a]; return html`<div class="sm" style="margin:3px 0"><a href="#" data-sel="${o.id}">${o.name}</a> <span class="mute">${l.a === s.id ? l.a_port : l.b_port} → ${l.a === s.id ? l.b_port : l.a_port}</span></div>` })}`.s;
-    $("[data-x]", v)?.addEventListener("click", () => { sel = null; draw() });
-    $$("[data-sel]", v).forEach(a => a.onclick = e => { e.preventDefault(); sel = +a.dataset.sel; draw() });
+    if (!s) return;
+    const nLinks = data.links.filter(l => l.a === s.id || l.b === s.id);
+    side.innerHTML = html`
+      <div class="row"><h3 style="margin:0">${s.name}</h3><button class="btn sm right" data-x>${ic("close")}</button></div>
+      <div class="row" style="margin:8px 0">${chip(s.status)}${score(s.health)}</div>
+      <div class="sm mute">${s.ip} · ${s.vendor} ${s.model}<br>${s.site} · ${t("role_" + s.role)}${s.root ? " · " + t("root") : ""}<br>
+        ${t("Ports")}: ${s.ports_total ? `${s.ports_up}/${s.ports_total} UP` : "-"} · ${t("Links")}: ${nLinks.length}
+        ${s.cpu != null || s.mem != null || s.ping_ms != null ? html`<br>CPU ${s.cpu != null ? Math.round(s.cpu) + "%" : "-"} · RAM ${s.mem != null ? Math.round(s.mem) + "%" : "-"} · ${s.ping_ms != null ? num(s.ping_ms, 1) + " ms" : "-"}` : ""}
+        ${spof.has(s.id) ? html`<br><span style="color:var(--amber)">${t("Single point of failure")}</span>` : ""}
+      </div>
+      <div class="row" style="margin-top:12px">
+        <a class="btn sm" href="#/device/${s.id}">${t("Open")}</a>
+        ${canEdit ? html`<a class="btn sm" href="#/ssh/${s.id}">SSH</a><a class="btn sm" href="#/remote?device=${s.id}">${t("Tools")}</a>` : ""}
+      </div>
+      <div class="row" style="margin:14px 0 6px;justify-content:space-between">
+        <h4 class="mute sm" style="margin:0">${t("Connection flows")} (${nLinks.length})</h4>
+        ${canEdit ? html`<button class="btn sm" id="sdAddLk">${ic("plus")}${t("Connect")}</button>` : ""}
+      </div>
+      ${nLinks.length ? nLinks.map(l => {
+        const o = B[l.a === s.id ? l.b : l.a];
+        const lp = l.a === s.id ? l.a_port : l.b_port;
+        const rp = l.a === s.id ? l.b_port : l.a_port;
+        const badge = linkBadgeText(l);
+        return html`<div class="topo-nb-row">
+          <div>
+            <i class="topo-nb-dot" style="background:${linkColor(l)}"></i>
+            <a href="#" data-sel="${o.id}"><b>${o.name}</b></a>
+            ${badge ? html`<span class="topo-nb-tag" style="border-color:${linkColor(l)};color:${linkColor(l)}">${badge}</span>` : ""}
+            <div class="sm mute">${lp || "—"} → ${rp || "—"}${l.util ? ` · ${Math.round(l.util)}%` : ""}</div>
+          </div>
+          ${canEdit ? html`<button class="btn sm" data-edlk="${l.id}" title="${t("Edit")}">${ic("edit")}</button>` : ""}
+        </div>`;
+      }) : html`<div class="sm mute">${t("No connections yet.")}</div>`}
+    `.s;
+    $("[data-x]", side)?.addEventListener("click", () => { sel = null; renderAll() });
+    $("#sdAddLk", side)?.addEventListener("click", () => openLinkModal(null, s.id));
+    $$("[data-sel]", side).forEach(a => a.onclick = e => { e.preventDefault(); sel = +a.dataset.sel; renderAll() });
+    $$("[data-edlk]", side).forEach(b => b.onclick = () => openLinkModal(linkBy()[+b.dataset.edlk]));
   };
-  v.innerHTML = html`<div class="bar"><button class="btn" id="rd">${ic("refresh")}${t("Rediscover links")}</button><button class="btn" id="rl">${t("Re-layout")}</button><span class="mute sm" id="tm"></span></div>
-    <div class="topo" id="tp"><svg id="sv"><g id="vp"></g></svg><div class="ctl"><button class="btn sm" id="zi">${ic("plus")}</button><button class="btn sm" id="zo"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button><button class="btn sm" id="zf">${ic("fit")}</button></div>
-    <div class="leg"><span style="color:var(--teal)">● ${t("normal")}</span><span style="color:var(--amber)">● &gt;80%</span><span style="color:var(--red)">● &gt;95% / ${t("down")}</span><span style="color:var(--amber)">◌ ${t("single point of failure")}</span></div><div class="side hide" id="side"></div></div>`.s;
-  await load(true);
-  $("#tm", v).textContent = `${data.nodes.length} ${t("devices")} · ${data.links.length} ${t("links")}${data.unmanaged.length ? " · " + data.unmanaged.length + " " + t("unmanaged") : ""}`;
-  if (!data.nodes.length) $("#tp", v).insertAdjacentHTML("afterbegin", html`<div class="empty" style="position:absolute;inset:0;display:grid;place-items:center">${t("No links yet. Add devices with SNMP and press Rediscover links.")}</div>`.s);
-  const zoom = (f, cx, cy) => { const el = $("#tp", v).getBoundingClientRect(); cx = cx ?? el.width / 2; cy = cy ?? el.height / 2; const k = Math.max(.15, Math.min(4, vp.k * f)); vp.x = cx - (cx - vp.x) * k / vp.k; vp.y = cy - (cy - vp.y) * k / vp.k; vp.k = k; draw() };
-  $("#zi", v).onclick = () => zoom(1.3); $("#zo", v).onclick = () => zoom(1 / 1.3); $("#zf", v).onclick = () => { fit(); draw() };
-  $("#rl", v).onclick = () => { layout(data.nodes, data.links, $("#tp", v).clientWidth, $("#tp", v).clientHeight); data.unmanaged.forEach((u, i) => { const p = by()[u.device_id]; if (p) { u.x = p.x + 60 + (i % 3) * 20; u.y = p.y + 85 } }); fit(); draw() };
+
+  /* ---------- Layered Architecture View (Default — matching video design) ---------- */
+  const drawLayered = () => {
+    const host = $("#tl", v); if (!host) return;
+    if (!data.nodes.length) {
+      host.innerHTML = html`<div class="card empty" style="text-align:center;padding:48px 20px">${topoSite
+        ? html`<div>${t("No devices in site")} <b>${topoSite}</b>.</div>${!ownScope ? html`<button class="btn sm pri" id="tpAllSites" style="margin-top:10px">${t("Show all sites")}</button>` : ""}`
+        : t("No devices yet. Add devices in Devices or Discovery.")}</div>`.s;
+      $("#tpAllSites", host)?.addEventListener("click", () => { topoSite = ""; st.site = ""; S.site = ""; lsSet("node.site", ""); const selEl = $("#site"); if (selEl) selEl.value = ""; applySiteFilter(true) });
+      return;
+    }
+    const B = by(), spof = new Set(data.spof.map(s => s.id ?? s)), sitesMeta = data.sites || {};
+    const siteMap = new Map();
+    data.nodes.forEach(n => {
+      const s = n.site || "Default";
+      (siteMap.get(s) || siteMap.set(s, []).get(s)).push(n);
+    });
+    const siteNames = [...siteMap.keys()].sort((a, b) => {
+      const aRoot = siteMap.get(a).some(n => n.root) || /head office|\bho\b|pusat/i.test(a) ? 0 : 1;
+      const bRoot = siteMap.get(b).some(n => n.root) || /head office|\bho\b|pusat/i.test(b) ? 0 : 1;
+      return aRoot - bRoot || a.localeCompare(b);
+    });
+    const LAYER_TITLES = [
+      t("LAYER 1 — SECURITY & MANAGEMENT (EDGE / SECURITY)"),
+      t("LAYER 2 — DISTRIBUTION & ACCESS (SWITCHING LAYER)"),
+      t("LAYER 3 — SERVERS & ENDPOINTS"),
+    ];
+
+    const cards = siteNames.map((siteName, sIdx) => {
+      const devs = siteMap.get(siteName);
+      const idSet = new Set(devs.map(d => d.id));
+      const siteLinks = data.links.filter(l => idSet.has(l.a) && idSet.has(l.b));
+      const upDevs = devs.filter(d => d.status === "up").length;
+      const downDevs = devs.filter(d => d.status === "down").length;
+      const upLinks = siteLinks.filter(l => l.up).length;
+      const stCls = downDevs === 0 && upDevs === devs.length ? "ok" : upDevs === 0 && devs.length ? "bad" : "warn";
+      const stTxt = stCls === "ok" ? t("Healthy") : stCls === "bad" ? t("Down") : t("Degraded");
+
+      /* Group devices into non-empty architectural layers */
+      const buckets = [[], [], []];
+      devs.forEach(d => buckets[topoLayer(d)].push(d));
+      buckets.forEach(arr => arr.sort((a, b) => topoLayerRank(a) - topoLayerRank(b) || a.name.localeCompare(b.name)));
+      const activeLayers = buckets.map((arr, idx) => ({ idx, title: LAYER_TITLES[idx], devs: arr })).filter(L => L.devs.length);
+
+      const maxPerRow = 4;
+      const maxCols = Math.max(3, ...activeLayers.map(L => Math.min(maxPerRow, L.devs.length)));
+      const W = Math.max(840, maxCols * 240);
+      const padX = 56;
+      const pos = {};
+      const layerHeaders = [];
+      let curY = 26;
+
+      activeLayers.forEach((L, li) => {
+        if (li > 0) curY += 16;
+        layerHeaders.push({ y: curY, title: L.title });
+        const rows = [];
+        for (let i = 0; i < L.devs.length; i += maxPerRow) rows.push(L.devs.slice(i, i + maxPerRow));
+        curY += 86;
+        rows.forEach((row, ri) => {
+          if (ri > 0) curY += 168;
+          const usable = W - padX * 2;
+          const step = usable / Math.max(row.length, 1);
+          row.forEach((d, ci) => {
+            const x = row.length === 1 ? W / 2 : padX + step * (ci + 0.5);
+            pos[d.id] = { x, y: curY, _col: ci, _layer: L.idx, _row: ri };
+          });
+        });
+        curY += 116;
+      });
+      const H = Math.max(250, curY + 12);
+
+      /* Group parallel links between same pair */
+      const pairCount = {}, pairSeen = {};
+      siteLinks.forEach(l => { const k = `${l.a}-${l.b}`; pairCount[k] = (pairCount[k] || 0) + 1 });
+
+      const svgLinks = siteLinks.map(l => {
+        const a = pos[l.a], b = pos[l.b]; if (!a || !b) return "";
+        const k = `${l.a}-${l.b}`, idx = pairSeen[k] || 0; pairSeen[k] = idx + 1;
+        const { d, mx, my } = topoCurve(a, b, idx, pairCount[k]);
+        const c = linkColor(l);
+        const badge = linkBadgeText(l);
+        const bw = badge ? Math.max(46, badge.length * 6.8 + 18) : 0;
+        const isLit = sel != null && (l.a === sel || l.b === sel);
+        const isDim = sel != null && !isLit;
+        return `<g class="topo-lk-g ${l.up ? "up" : "dn"} ${isLit ? "lit" : ""} ${isDim ? "dim" : ""}" data-lk="${l.id}">
+          <path class="topo-lk-glow" d="${d}" stroke="${c}"/>
+          <path class="topo-lk-flow ${l.up ? "" : "dn"}" d="${d}" stroke="${c}"/>
+          <path class="topo-lk-hit" d="${d}"/>
+          ${badge ? `<g class="topo-lk-pill" transform="translate(${mx.toFixed(1)} ${my.toFixed(1)})">
+            <rect x="${(-bw / 2).toFixed(1)}" y="-10" width="${bw.toFixed(1)}" height="20" rx="6" stroke="${c}"/>
+            <text y="3.5" text-anchor="middle" fill="${c}">${esc(badge)}</text>
+          </g>` : ""}
+        </g>`;
+      }).join("");
+
+      const svgLayers = layerHeaders.map(lh => `
+        <g class="topo-lh">
+          <text x="34" y="${lh.y}" class="topo-lh-txt">${esc(lh.title)}</text>
+          <line x1="34" y1="${lh.y + 8}" x2="${W - 34}" y2="${lh.y + 8}" class="topo-lh-line"/>
+        </g>`).join("");
+
+      const svgNodes = devs.map(d => {
+        const p = pos[d.id], c = stCol(d.status);
+        const isSel = sel === d.id;
+        const stLbl = d.status === "up" ? "UP" : d.status === "down" ? "DOWN" : d.status === "degraded" ? "WARN" : "UNK";
+        const sub = d.model || t("role_" + d.role);
+        const shortName = d.name.length > 24 ? d.name.slice(0, 23) + "…" : d.name;
+        const shortSub = sub.length > 28 ? sub.slice(0, 27) + "…" : sub;
+        return `<g class="topo-arch-nd ${isSel ? "sel" : ""} st-${d.status || "unknown"}" data-n="${d.id}" transform="translate(${p.x.toFixed(1)} ${p.y.toFixed(1)})">
+          <circle class="nd-halo" r="41" stroke="${c}" fill="${c}"/>
+          ${spof.has(d.id) ? `<circle r="44" fill="none" stroke="#f59e0b" stroke-width="1.5" stroke-dasharray="3 4" opacity=".85"/>` : ""}
+          <circle class="nd-body" r="34" stroke="${c}"/>
+          <g transform="translate(-14 -15) scale(1.16)"><path class="nd-ic" d="${topoDeviceIcon(d)}"/></g>
+          <g transform="translate(0 33)">
+            <rect class="nd-pill" x="-20" y="-9" width="40" height="17" rx="8.5" fill="${c}"/>
+            <text class="nd-pill-t" y="3" text-anchor="middle">${stLbl}</text>
+          </g>
+          ${d.alerts ? `<g transform="translate(27 -27)"><circle r="10" fill="#ef4444" stroke="var(--topo-node-bg)" stroke-width="2"/><text y="3.5" text-anchor="middle" class="nd-al-t">${d.alerts}</text></g>` : ""}
+          <text class="nd-name" y="61" text-anchor="middle">${esc(shortName)}</text>
+          <text class="nd-sub" y="79" text-anchor="middle">${esc(shortSub)}</text>
+          <text class="nd-ip" y="97" text-anchor="middle">${esc(d.ip)}</text>
+        </g>`;
+      }).join("");
+
+      const sm = sitesMeta[siteName];
+      const subParts = [sm?.region, sm?.segment].filter(Boolean);
+      const subtitle = subParts.length
+        ? `${t("Network Architecture")} · ${subParts.join(" • ")}`
+        : `${t("Network Architecture")} · ${activeLayers.length > 1 ? t("Security & Distribution Layers") : t("Managed Infrastructure")}`;
+
+      return `<section class="topo-site-card" data-site="${esc(siteName)}">
+        <header class="topo-site-hd">
+          <div class="topo-site-id">
+            <div class="topo-site-ico"><svg viewBox="0 0 24 24"><path d="M4 21V7l8-4 8 4v14M9 21v-4h6v4M9 11h.01M15 11h.01M9 14h.01M15 14h.01"/></svg></div>
+            <div>
+              <h3>${esc(siteName)}</h3>
+              <div class="topo-site-sub">${esc(subtitle)}</div>
+            </div>
+          </div>
+          <div class="topo-health-pill ${stCls}"><i></i><span>${upDevs}/${devs.length} Up • ${esc(stTxt)}</span></div>
+        </header>
+        <div class="topo-stage-wrap">
+          <svg class="topo-stage" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">
+            ${svgLayers}
+            <g class="topo-links-layer">${svgLinks}</g>
+            <g class="topo-nodes-layer">${svgNodes}</g>
+          </svg>
+        </div>
+        <footer class="topo-site-ft">
+          <div class="topo-ft-stats">
+            <span>${t("Total Devices")}: <b>${devs.length}</b></span>
+            <span>${t("Active Links")}: <b class="${upLinks ? "ok" : ""}">${upLinks} ${t("Link")}</b>${siteLinks.length !== upLinks ? ` / ${siteLinks.length}` : ""}</span>
+          </div>
+          <div class="topo-live"><i></i><span>${t("Real-time updates active")}</span></div>
+        </footer>
+      </section>`;
+    }).join("");
+
+    /* Cross-site WAN / SD-WAN links strip */
+    const crossLinks = data.links.filter(l => B[l.a] && B[l.b] && (B[l.a].site || "Default") !== (B[l.b].site || "Default"));
+    const crossHtml = crossLinks.length ? `<section class="topo-site-card topo-wan-card">
+      <header class="topo-site-hd">
+        <div class="topo-site-id">
+          <div class="topo-site-ico"><svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zM2 12h20M12 2a15 15 0 0 1 0 20M12 2a15 15 0 0 0 0 20"/></svg></div>
+          <div>
+            <h3>${t("Inter-Site Links (WAN / SD-WAN)")}</h3>
+            <div class="topo-site-sub">${t("Cross-location connections between managed sites")}</div>
+          </div>
+        </div>
+        <div class="topo-health-pill ${crossLinks.every(l => l.up) ? "ok" : "warn"}"><i></i><span>${crossLinks.filter(l => l.up).length}/${crossLinks.length} Up</span></div>
+      </header>
+      <div class="topo-wan-list">${crossLinks.map(l => {
+        const a = B[l.a], b = B[l.b], c = linkColor(l), badge = linkBadgeText(l) || "WAN";
+        return `<div class="topo-wan-item" data-lk="${l.id}">
+          <div class="wan-end"><b>${esc(a.name)}</b><span class="mute sm">${esc(a.site)}${l.a_port ? " · " + esc(l.a_port) : ""}</span></div>
+          <div class="wan-mid">
+            <svg viewBox="0 0 140 24" class="wan-svg"><line x1="4" y1="12" x2="136" y2="12" class="topo-lk-flow ${l.up ? "" : "dn"}" stroke="${c}"/></svg>
+            <span class="topo-nb-tag" style="border-color:${c};color:${c}">${esc(badge)}</span>
+          </div>
+          <div class="wan-end right"><b>${esc(b.name)}</b><span class="mute sm">${esc(b.site)}${l.b_port ? " · " + esc(l.b_port) : ""}</span></div>
+        </div>`;
+      }).join("")}</div>
+    </section>` : "";
+
+    host.innerHTML = cards + crossHtml;
+
+    /* Bind interactions on layered cards */
+    $$("[data-n]", host).forEach(el => {
+      const id = +el.dataset.n;
+      el.addEventListener("mouseenter", e => {
+        showNodeTip(B[id], e);
+        const card = el.closest(".topo-site-card");
+        if (card) {
+          $$(".topo-lk-g", card).forEach(g => {
+            const lk = linkBy()[+g.dataset.lk];
+            const hit = lk && (lk.a === id || lk.b === id);
+            g.classList.toggle("hov-lit", hit);
+            g.classList.toggle("hov-dim", !hit);
+          });
+        }
+      });
+      el.addEventListener("mousemove", moveTip);
+      el.addEventListener("mouseleave", () => {
+        hideTip();
+        $$(".topo-lk-g", host).forEach(g => g.classList.remove("hov-lit", "hov-dim"));
+      });
+      el.addEventListener("click", e => { e.stopPropagation(); sel = sel === id ? null : id; renderAll() });
+    });
+    $$("[data-lk]", host).forEach(el => {
+      const lk = linkBy()[+el.dataset.lk];
+      el.addEventListener("mouseenter", e => showLinkTip(lk, e));
+      el.addEventListener("mousemove", moveTip);
+      el.addEventListener("mouseleave", hideTip);
+      el.addEventListener("click", e => { e.stopPropagation(); if (canEdit && lk) openLinkModal(lk) });
+    });
+  };
+
+  /* ---------- Free Graph View (Pan / Zoom / Drag) ---------- */
+  const drawGraph = () => {
+    const B = by(), spof = new Set(data.spof.map(s => s.id ?? s)), el = $("#tp", v); if (!el) return;
+    const ls = data.links.map(l => {
+      const a = B[l.a], b = B[l.b]; if (!a || !b) return "";
+      const c = linkColor(l), badge = linkBadgeText(l);
+      const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+      const bw = badge ? Math.max(42, badge.length * 6.4 + 14) : 0;
+      return `<g class="topo-lk-g ${l.up ? "up" : "dn"}" data-lk="${l.id}">
+        <line class="topo-lk-flow ${l.up ? "" : "dn"}" x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="${c}"/>
+        <line class="topo-lk-hit" x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}"/>
+        ${badge ? `<g class="topo-lk-pill" transform="translate(${mx.toFixed(1)} ${my.toFixed(1)})"><rect x="${(-bw / 2).toFixed(1)}" y="-9" width="${bw.toFixed(1)}" height="18" rx="5" stroke="${c}"/><text y="3.2" text-anchor="middle" fill="${c}">${esc(badge)}</text></g>` : ""}
+      </g>`;
+    }).join("");
+    const un = data.unmanaged.filter(u => u.x != null).map(u => { const p = B[u.device_id]; return p ? `<g><line x1="${p.x}" y1="${p.y}" x2="${u.x}" y2="${u.y}" stroke="var(--mute)" stroke-dasharray="3 4"/><circle cx="${u.x}" cy="${u.y}" r="11" fill="var(--bg2)" stroke="var(--mute)" stroke-dasharray="3 3"/><text x="${u.x}" y="${u.y + 4}" text-anchor="middle" style="fill:var(--mute);font-size:11px">?</text><text x="${u.x}" y="${u.y + 26}" text-anchor="middle" style="fill:var(--mute);font-size:10px">${esc(u.remote_name || u.remote_mac)}</text></g>` : "" }).join("");
+    const ns = data.nodes.map(n => {
+      const c = stCol(n.status), r = n.root ? 26 : 22;
+      return `<g class="nd ${sel === n.id ? "sel" : ""}" data-n="${n.id}" transform="translate(${n.x} ${n.y})" style="cursor:pointer">
+        <circle class="ring" r="${r}" stroke="${c}"/>
+        ${spof.has(n.id) ? `<circle r="${r + 5}" fill="none" stroke="#f59e0b" stroke-dasharray="2 4" opacity=".85"/>` : ""}
+        <g transform="translate(-9 -9) scale(.75)"><path class="ic" d="${topoDeviceIcon(n)}"/></g>
+        <text y="${r + 15}" text-anchor="middle" style="font-weight:600">${esc(n.name)}</text>
+        <text y="${r + 28}" text-anchor="middle" style="fill:#38bdf8;font-size:9.5px;font-family:var(--f-mono)">${esc(n.ip)}</text>
+        ${n.alerts ? `<circle cx="${r - 4}" cy="${-(r - 4)}" r="8" fill="#ef4444"/><text x="${r - 4}" y="${-(r - 7)}" text-anchor="middle" style="fill:#fff;font-size:10px;font-weight:700">${n.alerts}</text>` : ""}
+      </g>`;
+    }).join("");
+    $("#vp", v).setAttribute("transform", `translate(${vp.x} ${vp.y}) scale(${vp.k})`);
+    $("#vp", v).innerHTML = (layout.boxes || []).map(b => `<g><rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="12" fill="var(--bg3)" stroke="var(--line)"/><text x="${b.x + 12}" y="${b.y + 22}" style="fill:var(--mute);font-size:13px;font-weight:600">${esc(b.site)}</text></g>`).join("") + ls + un + ns;
+    $$("[data-n]", $("#vp", v)).forEach(el => {
+      const id = +el.dataset.n;
+      el.addEventListener("mouseenter", e => showNodeTip(B[id], e));
+      el.addEventListener("mousemove", moveTip);
+      el.addEventListener("mouseleave", hideTip);
+    });
+    $$("[data-lk]", $("#vp", v)).forEach(el => {
+      const lk = linkBy()[+el.dataset.lk];
+      el.addEventListener("mouseenter", e => showLinkTip(lk, e));
+      el.addEventListener("mousemove", moveTip);
+      el.addEventListener("mouseleave", hideTip);
+      el.addEventListener("click", e => { e.stopPropagation(); if (canEdit && lk) openLinkModal(lk) });
+    });
+  };
+
+  const renderAll = () => {
+    if (!data) return;
+    $("#tm", v).textContent = `${data.nodes.length} ${t("devices")} · ${data.links.length} ${t("links")}${data.unmanaged.length ? " · " + data.unmanaged.length + " " + t("unmanaged") : ""}`;
+    $("#tl", v).hidden = mode !== "layered";
+    $("#tp", v).hidden = mode !== "graph";
+    $("#rl", v).hidden = mode !== "graph";
+    $$("[data-vm]", v).forEach(b => b.classList.toggle("on", b.dataset.vm === mode));
+    if (mode === "layered") drawLayered(); else drawGraph();
+    renderSide();
+  };
+
+  v.innerHTML = html`
+    <div class="bar topo-bar">
+      <div class="topo-seg" role="tablist">
+        <button class="btn sm" data-vm="layered">${t("Layered View")}</button>
+        <button class="btn sm" data-vm="graph">${t("Free Graph")}</button>
+      </div>
+      ${!ownScope ? html`<label class="topo-flt" title="${t("Site")}">${ic("pin")}<select id="tpsite" aria-label="${t("Site")}"></select></label>` : ""}
+      ${canEdit ? html`<button class="btn pri" id="addlk">${ic("plus")}${t("Add connection flow")}</button>` : ""}
+      <button class="btn" id="rd">${ic("refresh")}${t("Rediscover links")}</button>
+      <button class="btn" id="rl">${t("Re-layout")}</button>
+      <span class="mute sm right" id="tm"></span>
+    </div>
+    <div class="topo-hint mute sm">${t("Hover over a device to view performance details and port status.")}${canEdit ? " " + t("Click any link to edit or delete the connection flow.") : ""}</div>
+    <div class="topo-wrap">
+      <div class="topo-arch" id="tl"></div>
+      <div class="topo" id="tp" hidden>
+        <svg id="sv"><g id="vp"></g></svg>
+        <div class="ctl">
+          <button class="btn sm" id="zi">${ic("plus")}</button>
+          <button class="btn sm" id="zo"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
+          <button class="btn sm" id="zf">${ic("fit")}</button>
+        </div>
+        <div class="leg">
+          <span style="color:#10b981">● ${t("Data / Up")}</span>
+          <span style="color:#60a5fa">● MGMT</span>
+          <span style="color:#22d3ee">● Uplink</span>
+          <span style="color:#f59e0b">● &gt;80% / Backup</span>
+          <span style="color:#ef4444">● &gt;95% / ${t("down")}</span>
+        </div>
+      </div>
+      <div class="side topo-side hide" id="side"></div>
+    </div>
+    <div class="topo-tip" id="tptip" hidden></div>
+  `.s;
+
+  $$("[data-vm]", v).forEach(b => b.onclick = () => {
+    mode = b.dataset.vm;
+    lsSet("node.topo.view", mode);
+    renderAll();
+    if (mode === "graph") { fit(); drawGraph() }
+  });
+  $("#tpsite", v)?.addEventListener("change", e => {
+    topoSite = e.target.value;
+    st.site = topoSite;
+    applySiteFilter(true);
+  });
+  $("#addlk", v)?.addEventListener("click", () => openLinkModal(null, sel));
+  $("#tl", v).addEventListener("click", () => { if (sel != null) { sel = null; renderAll() } });
+  const zoom = (f, cx, cy) => { const el = $("#tp", v).getBoundingClientRect(); cx = cx ?? el.width / 2; cy = cy ?? el.height / 2; const k = Math.max(.15, Math.min(4, vp.k * f)); vp.x = cx - (cx - vp.x) * k / vp.k; vp.y = cy - (cy - vp.y) * k / vp.k; vp.k = k; drawGraph() };
+  $("#zi", v).onclick = () => zoom(1.3); $("#zo", v).onclick = () => zoom(1 / 1.3); $("#zf", v).onclick = () => { fit(); drawGraph() };
+  $("#rl", v).onclick = () => { layout(data.nodes, data.links, Math.max(760, $("#tp", v).clientWidth), Math.max(500, $("#tp", v).clientHeight)); data.unmanaged.forEach((u, i) => { const p = by()[u.device_id]; if (p) { u.x = p.x + 68 + (i % 3) * 24; u.y = p.y + 92 } }); fit(); drawGraph() };
   $("#rd", v).onclick = async () => { try { const { job } = await post("/topology/discover"); toast(t("Discovery started")); const tm = setInterval(async () => { const j = await api("/jobs/" + job); if (j.state !== "running") { clearInterval(tm); await load(false); toast(`${t("Done")}: ${j.links ?? 0} ${t("links")}`) } }, 2000) } catch (e) { fail(e) } };
+
   const sv = $("#sv", v), loc = e => { const r = sv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top] };
-  sv.addEventListener("pointerdown", e => { sv.setPointerCapture(e.pointerId); pts.set(e.pointerId, loc(e)); const g = e.target.closest("[data-n]"); drag = pts.size > 1 ? null : g ? { n: by()[g.dataset.n], moved: false } : { pan: true }; pinch = 0 });
+  sv.addEventListener("pointerdown", e => {
+    if (e.target.closest("[data-lk]")) return;
+    sv.setPointerCapture(e.pointerId); pts.set(e.pointerId, loc(e));
+    const g = e.target.closest("[data-n]");
+    drag = pts.size > 1 ? null : g ? { n: by()[g.dataset.n], moved: false } : { pan: true };
+    pinch = 0;
+  });
   sv.addEventListener("pointermove", e => {
     if (!pts.has(e.pointerId)) return; const [x, y] = loc(e), [px, py] = pts.get(e.pointerId); pts.set(e.pointerId, [x, y]);
     if (pts.size === 2) { const [a, b] = [...pts.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]); if (pinch) zoom(d / pinch, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2); pinch = d; return }
     if (!drag) return; const dx = x - px, dy = y - py;
-    if (drag.pan) { vp.x += dx; vp.y += dy } else { drag.moved = drag.moved || Math.hypot(dx, dy) > 2; drag.n.x += dx / vp.k; drag.n.y += dy / vp.k; data.unmanaged.filter(u => u.device_id === drag.n.id && u.x != null).forEach(u => { u.x += dx / vp.k; u.y += dy / vp.k }) } draw();
+    if (drag.pan) { vp.x += dx; vp.y += dy } else { drag.moved = drag.moved || Math.hypot(dx, dy) > 2; drag.n.x += dx / vp.k; drag.n.y += dy / vp.k; data.unmanaged.filter(u => u.device_id === drag.n.id && u.x != null).forEach(u => { u.x += dx / vp.k; u.y += dy / vp.k }) }
+    drawGraph();
   });
-  const up = e => { pts.delete(e.pointerId); if (drag && !drag.pan && !drag.moved) { sel = drag.n.id; draw() } else if (drag?.pan && !drag.moved && e.target === sv) { sel = null; draw() } drag = null; pinch = 0 };
+  const up = e => { pts.delete(e.pointerId); if (drag && !drag.pan && !drag.moved) { sel = drag.n.id; renderAll() } else if (drag?.pan && !drag.moved && e.target === sv) { sel = null; renderAll() } drag = null; pinch = 0 };
   sv.addEventListener("pointerup", up); sv.addEventListener("pointercancel", up);
   sv.addEventListener("wheel", e => { e.preventDefault(); const [x, y] = loc(e); zoom(e.deltaY < 0 ? 1.12 : 1 / 1.12, x, y) }, { passive: false });
-  every(30, async () => { if (!pts.size) await load(false) });
+
+  await load(true, true);
+  every(20, async () => { if (!pts.size) await load(false) });
 };
 
 /* ---------- Remote ---------- */

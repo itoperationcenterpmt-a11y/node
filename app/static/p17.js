@@ -1,0 +1,972 @@
+/* Indonesia Branch Map: single-dot site topology with blinking outage alerts & animated inter-site links */
+const ID_CITIES = [
+  ["Jakarta", -6.2088, 106.8456, "Jawa"],
+  ["Medan / Belawan", 3.5952, 98.6722, "Sumatera"],
+  ["Banda Aceh / Malahayati", 5.5483, 95.3238, "Sumatera"],
+  ["Lhokseumawe", 5.1801, 97.1507, "Sumatera"],
+  ["Padang", -0.9471, 100.4172, "Sumatera"],
+  ["Pekanbaru", 0.5071, 101.4478, "Sumatera"],
+  ["Dumai", 1.6671, 101.4432, "Sumatera"],
+  ["Batam / Tanjung Pinang", 1.0456, 104.0305, "Sumatera"],
+  ["Palembang", -2.9761, 104.7754, "Sumatera"],
+  ["Bandar Lampung", -5.4292, 105.2610, "Sumatera"],
+  ["Bandung", -6.9175, 107.6191, "Jawa"],
+  ["Semarang / Tanjung Emas", -6.9667, 110.4167, "Jawa"],
+  ["Cilacap / Tanjung Intan", -7.7333, 109.0167, "Jawa"],
+  ["Yogyakarta", -7.7956, 110.3695, "Jawa"],
+  ["Surabaya / Tanjung Perak", -7.2575, 112.7521, "Jawa"],
+  ["Banyuwangi / Tanjung Wangi", -8.1500, 114.3667, "Jawa"],
+  ["Denpasar / Benoa", -8.6705, 115.2126, "Bali & Nusa Tenggara"],
+  ["Mataram / Lembar", -8.5833, 116.1167, "Bali & Nusa Tenggara"],
+  ["Sumbawa / Badas", -8.5000, 117.4167, "Bali & Nusa Tenggara"],
+  ["Bima", -8.4545, 118.7267, "Bali & Nusa Tenggara"],
+  ["Kupang", -10.1772, 123.6070, "Bali & Nusa Tenggara"],
+  ["Pontianak", -0.0263, 109.3425, "Kalimantan"],
+  ["Sampit / Bagendang", -2.5500, 112.9500, "Kalimantan"],
+  ["Banjarmasin / Trisakti", -3.3194, 114.5908, "Kalimantan"],
+  ["Balikpapan", -1.2654, 116.8312, "Kalimantan"],
+  ["Samarinda", -0.5022, 117.1536, "Kalimantan"],
+  ["Makassar", -5.1477, 119.4327, "Sulawesi"],
+  ["Parepare", -4.0167, 119.6167, "Sulawesi"],
+  ["Kendari", -3.9985, 122.5129, "Sulawesi"],
+  ["Manado / Bitung", 1.4748, 124.8421, "Sulawesi"],
+  ["Ambon", -3.6954, 128.1814, "Maluku"],
+  ["Ternate", 0.7893, 127.3870, "Maluku"],
+  ["Sorong", -0.8762, 131.2558, "Papua"],
+  ["Jayapura", -2.5916, 140.6690, "Papua"],
+];
+
+const ID_BOUNDS = { lonMin: 94.3, lonMax: 141.8, latMax: 6.6, latMin: -11.6, w: 1200, h: 480 };
+const idProj = (lat, lon) => [
+  ((lon - ID_BOUNDS.lonMin) / (ID_BOUNDS.lonMax - ID_BOUNDS.lonMin)) * ID_BOUNDS.w,
+  ((ID_BOUNDS.latMax - lat) / (ID_BOUNDS.latMax - ID_BOUNDS.latMin)) * ID_BOUNDS.h,
+];
+const idUnproj = (x, y) => [
+  ID_BOUNDS.latMax - (y / ID_BOUNDS.h) * (ID_BOUNDS.latMax - ID_BOUNDS.latMin),
+  ID_BOUNDS.lonMin + (x / ID_BOUNDS.w) * (ID_BOUNDS.lonMax - ID_BOUNDS.lonMin),
+];
+
+const loadIdPolygons = () => loadIdPolygons.p ||= fetch("/static/id-map.json")
+  .then(r => r.ok ? r.json() : null)
+  .then(j => {
+    if (!j || !Array.isArray(j.rings)) return [];
+    /* Rings 38..170 in id-map.json are the 133 Natural Earth polygons of Indonesia (Sabang to Merauke). */
+    const idRings = j.rings.length > 170 ? j.rings.slice(38, 171) : j.rings;
+    return idRings.map(ring => {
+      let d = "";
+      for (let i = 0; i < ring.length; i++) {
+        const [x, y] = idProj(ring[i][1], ring[i][0]);
+        d += (i ? "L" : "M") + x.toFixed(1) + " " + y.toFixed(1);
+      }
+      return d + "Z";
+    });
+  })
+  .catch(() => []);
+
+const MAP_LINK_META = {
+  sdwan: { color: "#10b981", pill: "SD-WAN", name: "SD-WAN / WAN" },
+  data: { color: "#10b981", pill: "", name: "Data / MPLS" },
+  uplink: { color: "#22d3ee", pill: "UPLINK", name: "Uplink / Fiber" },
+  mgmt: { color: "#60a5fa", pill: "MGMT", name: "Management (MGMT)" },
+  backup: { color: "#f59e0b", pill: "BACKUP", name: "Backup / VSAT" },
+};
+const mapLinkColor = l => l.down ? "#ef4444" : (MAP_LINK_META[l.link_type] || MAP_LINK_META.sdwan).color;
+const mapSiteColor = s => s.down > 0 ? "#ef4444" : s.status === "degraded" ? "#f59e0b" : s.status === "up" ? "#10b981" : "#38bdf8";
+
+function mapCurve(a, b, idx = 0, total = 1, bendBias = 0, obstacles = [], clearR = 22) {
+  const mx0 = (a[0] + b[0]) / 2, my0 = (a[1] + b[1]) / 2;
+  const dx = b[0] - a[0], dy = b[1] - a[1];
+  const dist = Math.hypot(dx, dy) || 1;
+  const baseBend = Math.min(76, Math.max(18, dist * 0.14)) + bendBias;
+  const spread = total > 1 ? (idx - (total - 1) / 2) * 24 : 0;
+  /* Unit normal consistently pointing northward (negative Y) */
+  let nx = -dy / dist, ny = dx / dist;
+  if (ny > 0 || (Math.abs(ny) < 1e-4 && nx < 0)) { nx = -nx; ny = -ny }
+  const tx = dx / dist, ty = dy / dist;
+
+  const evalCurve = (cx, cy, prefPen) => {
+    let pen = prefPen;
+    const steps = 28;
+    for (let i = 1; i < steps; i++) {
+      const t = i / steps, mt = 1 - t;
+      const px = mt * mt * a[0] + 2 * mt * t * cx + t * t * b[0];
+      const py = mt * mt * a[1] + 2 * mt * t * cy + t * t * b[1];
+      if (px < 8 || px > ID_BOUNDS.w - 8 || py < 8 || py > ID_BOUNDS.h - 8) pen += 300;
+      for (let oi = 0; oi < obstacles.length; oi++) {
+        const o = obstacles[oi];
+        const d = Math.hypot(px - o[0], py - o[1]);
+        if (d < clearR) {
+          const ratio = (clearR - d) / clearR;
+          pen += ratio * ratio * 2200 + 80;
+        }
+      }
+    }
+    return pen;
+  };
+
+  /* Candidate control points: default northward arch first, then larger/smaller arches on both sides & skewed apexes */
+  const lifts = [
+    baseBend + spread,
+    baseBend + spread + 32,
+    baseBend + spread - 24,
+    -(baseBend - spread),
+    baseBend + spread + 68,
+    -(baseBend - spread + 34),
+    baseBend + spread + 108,
+    -(baseBend - spread + 72),
+    baseBend + spread + 150,
+    -(baseBend - spread + 115),
+  ];
+  const cands = [];
+  lifts.forEach((lf, li) => {
+    cands.push([mx0 + nx * lf, my0 + ny * lf, li * 1.4 + Math.abs(lf) * 0.03]);
+    if (li < 6) {
+      const sh = dist * 0.16;
+      cands.push([mx0 + nx * lf + tx * sh, my0 + ny * lf + ty * sh, li * 1.6 + 4 + Math.abs(lf) * 0.03]);
+      cands.push([mx0 + nx * lf - tx * sh, my0 + ny * lf - ty * sh, li * 1.6 + 4 + Math.abs(lf) * 0.03]);
+    }
+  });
+
+  let bestCx = cands[0][0], bestCy = cands[0][1], bestPen = Infinity;
+  if (!obstacles.length) {
+    bestCx = mx0 + nx * (baseBend + spread);
+    bestCy = my0 + ny * (baseBend + spread);
+  } else {
+    for (const [cx, cy, basePen] of cands) {
+      const pen = evalCurve(cx, cy, basePen);
+      if (pen < bestPen) { bestPen = pen; bestCx = cx; bestCy = cy }
+      if (pen < 5) break;
+    }
+  }
+  const d = `M ${a[0].toFixed(1)} ${a[1].toFixed(1)} Q ${bestCx.toFixed(1)} ${bestCy.toFixed(1)} ${b[0].toFixed(1)} ${b[1].toFixed(1)}`;
+  const mx = 0.25 * a[0] + 0.5 * bestCx + 0.25 * b[0];
+  const my = 0.25 * a[1] + 0.5 * bestCy + 0.25 * b[1];
+  return { d, mx, my };
+}
+
+NODE.pages.geomap = async v => {
+  let data = { sites: [], links: [] }, landPaths = [], sel = null, pickMode = false, showLabels = true, alertMin = false, lastAlertKey = "", lastSig = "", busyLoad = false;
+  let vp = { x: 0, y: 0, k: 1 };
+  const pts = new Map(); let drag = null, pinch = 0;
+  const canEdit = S.user && S.user.role !== "viewer" && S.user.scope !== "own";
+  const siteBy = () => Object.fromEntries((data.sites || []).map(s => [s.name, s]));
+  const linkBy = () => Object.fromEntries((data.links || []).filter(l => l.id != null).map(l => [l.id, l]));
+
+  const fitMap = () => {
+    const el = $("#gmwrap", v); if (!el) return;
+    const r = el.getBoundingClientRect(); if (!r.width || !r.height) return;
+    const pad = 20;
+    const k = Math.min((r.width - pad * 2) / ID_BOUNDS.w, (r.height - pad * 2) / ID_BOUNDS.h);
+    vp = { k, x: (r.width - ID_BOUNDS.w * k) / 2, y: (r.height - ID_BOUNDS.h * k) / 2 };
+  };
+
+  const openModalFs = content => {
+    const m = modal(content);
+    if (document.fullscreenElement) document.fullscreenElement.append(m);
+    return m;
+  };
+
+  /* ---------- Modals: Add/Edit Branch Location & Branch Links ---------- */
+  const openSiteModal = (preset = {}) => {
+    if (!canEdit) return;
+    const allSites = data.sites || [];
+    const unmapped = allSites.filter(s => s.lat == null || s.lon == null);
+    const mapped = allSites.filter(s => s.lat != null && s.lon != null);
+    const isEdit = !!preset.isEdit;
+    const m = openModalFs(html`
+      <div class="row" style="margin-bottom:10px">
+        <h3 style="margin:0">${isEdit ? t("Edit branch location") : t("Add branch location")}</h3>
+        <button type="button" class="btn sm right" data-act="closeModal">${ic("close")}</button>
+      </div>
+      <form id="gmsf">
+        ${!isEdit && unmapped.length ? html`
+          <label class="f">
+            <span>${t("Pick existing unmapped site")} <small class="mute">(${t("optional")})</small></span>
+            <select id="gmUnm"><option value="">— ${t("Create new branch location")} —</option>${unmapped.map(s => html`<option value="${s.name}" ${preset.name === s.name ? "selected" : ""}>${s.name}${s.devices ? ` (${s.devices} ${t("devices")})` : ""}</option>`)}</select>
+          </label>` : ""}
+        <div class="topo-form-row">
+          <label class="f"><span>${t("Branch name")}</span><input name="name" id="gmName" value="${preset.name || ""}" placeholder="Branch Surabaya, Head Office…" required ${isEdit ? "readonly" : ""}></label>
+          <label class="f"><span>${t("Indonesia city preset")} <small class="mute">(${t("optional")})</small></span>
+            <select id="gmCity"><option value="">— ${t("Choose city")} —</option>${ID_CITIES.map(([c, la, lo, reg]) => html`<option value="${la},${lo},${reg}">${c}</option>`)}</select>
+          </label>
+        </div>
+        <div class="topo-form-row">
+          <label class="f"><span>${t("Region")}</span><input name="region" id="gmReg" value="${preset.region || ""}" placeholder="Sumatera, Jawa, Kalimantan…"></label>
+          <label class="f"><span>${t("Code")} <small class="mute">(${t("optional")})</small></span><input name="code" value="${preset.code || ""}" placeholder="HO, SBY, MDN…" maxlength="12"></label>
+        </div>
+        <div class="topo-form-row">
+          <label class="f"><span>Latitude</span><input name="lat" id="gmLat" type="number" step="0.0001" min="-12.5" max="8" value="${preset.lat != null ? Number(preset.lat).toFixed(4) : ""}" placeholder="-6.2088" required></label>
+          <label class="f"><span>Longitude</span><input name="lon" id="gmLon" type="number" step="0.0001" min="94" max="142.5" value="${preset.lon != null ? Number(preset.lon).toFixed(4) : ""}" placeholder="106.8456" required></label>
+        </div>
+        <div class="row" style="margin:-2px 0 10px">
+          <button type="button" class="btn sm" id="gmPickBtn">${ic("pin")}${t("Pick coordinates on map")}</button>
+          <span class="mute sm">${t("Click directly on the Indonesia map to fill latitude & longitude.")}</span>
+        </div>
+        ${!isEdit && mapped.length ? html`
+          <div class="topo-form-row" style="padding-top:8px;border-top:1px solid var(--line)">
+            <label class="f"><span>${t("Connect directly to")} <small class="mute">(${t("optional")})</small></span>
+              <select name="connect_to">
+                <option value="">— ${t("No link yet")} —</option>
+                ${mapped.map(s => html`<option value="${s.name}">${s.name}</option>`)}
+              </select>
+            </label>
+            <label class="f"><span>${t("Flow type")}</span>
+              <select name="link_type">
+                ${Object.entries(MAP_LINK_META).map(([k, meta]) => html`<option value="${k}">${meta.name}</option>`)}
+              </select>
+            </label>
+          </div>` : ""}
+        <div class="row" style="margin-top:14px;justify-content:flex-end">
+          <button type="button" class="btn" data-act="closeModal">${t("Cancel")}</button>
+          <button class="btn pri">${isEdit ? t("Save changes") : t("Save location")}</button>
+        </div>
+      </form>
+    `);
+    $("#gmUnm", m)?.addEventListener("change", e => {
+      if (!e.target.value) return;
+      const s = siteBy()[e.target.value];
+      $("#gmName", m).value = e.target.value;
+      if (s?.region) $("#gmReg", m).value = s.region;
+    });
+    $("#gmCity", m)?.addEventListener("change", e => {
+      if (!e.target.value) return;
+      const [la, lo, reg] = e.target.value.split(",");
+      $("#gmLat", m).value = (+la).toFixed(4);
+      $("#gmLon", m).value = (+lo).toFixed(4);
+      if (!$("#gmReg", m).value) $("#gmReg", m).value = reg || "";
+      if (!$("#gmName", m).value) $("#gmName", m).value = "Branch " + e.target.selectedOptions[0].textContent.split(" / ")[0];
+    });
+    $("#gmPickBtn", m).onclick = () => {
+      const draft = Object.fromEntries(new FormData($("#gmsf", m)));
+      draft.isEdit = isEdit;
+      m.remove();
+      pickMode = { draft };
+      updatePickBanner();
+      toast(t("Click a point on the Indonesia map to place the location"));
+    };
+    $("#gmsf", m).onsubmit = async e => {
+      e.preventDefault();
+      const fd = Object.fromEntries(new FormData(e.target));
+      const lat = parseFloat(fd.lat), lon = parseFloat(fd.lon);
+      if (isNaN(lat) || isNaN(lon)) return toast(t("Enter valid coordinates"), true);
+      try {
+        await post("/map/sites", { name: fd.name.trim(), region: (fd.region || "").trim(), code: (fd.code || "").trim(), lat, lon });
+        if (fd.connect_to && fd.connect_to !== fd.name.trim()) {
+          await post("/map/links", { a_site: fd.name.trim(), b_site: fd.connect_to, link_type: fd.link_type || "sdwan", label: "" });
+        }
+        m.remove();
+        loadSites();
+        toast(isEdit ? t("Branch location updated") : t("Branch location added to map"));
+        await load(false);
+      } catch (err) { fail(err) }
+    };
+  };
+
+  const openLinkModal = (existing = null, preSite = null) => {
+    if (!canEdit) return;
+    const mapped = (data.sites || []).filter(s => s.lat != null && s.lon != null);
+    if (mapped.length < 2) return toast(t("Place at least two branch locations on the map first"), true);
+    const aSel = existing ? existing.a : (preSite || mapped[0].name);
+    const bSel = existing ? existing.b : (mapped.find(s => s.name !== aSel)?.name || mapped[0].name);
+    const ltSel = existing ? (existing.link_type || "sdwan") : "sdwan";
+    const opts = cur => mapped.map(s => html`<option value="${s.name}" ${s.name === cur ? "selected" : ""}>${s.name}${s.region ? ` (${s.region})` : ""}</option>`);
+    const m = openModalFs(html`
+      <div class="row" style="margin-bottom:10px">
+        <h3 style="margin:0">${existing ? t("Edit branch link") : t("Add branch link")}</h3>
+        <button type="button" class="btn sm right" data-act="closeModal">${ic("close")}</button>
+      </div>
+      <form id="gmlf">
+        <div class="topo-form-row">
+          <label class="f"><span>${t("Location A")}</span><select name="a_site" required>${opts(aSel)}</select></label>
+          <label class="f"><span>${t("Location B")}</span><select name="b_site" required>${opts(bSel)}</select></label>
+        </div>
+        <div class="topo-form-row">
+          <label class="f"><span>${t("Flow type")}</span>
+            <select name="link_type">${Object.entries(MAP_LINK_META).map(([k, meta]) => html`<option value="${k}" ${k === ltSel ? "selected" : ""}>${meta.name}</option>`)}</select>
+          </label>
+          <label class="f"><span>${t("Flow label")} <small class="mute">(${t("optional")})</small></span><input name="label" value="${existing?.label || ""}" placeholder="SD-WAN, MPLS, FO 1G…" maxlength="40"></label>
+        </div>
+        <div class="topo-form-row">
+          <label class="f"><span>${t("Bandwidth")} <small class="mute">(${t("optional")})</small></span><input name="bandwidth" value="${existing?.bandwidth || ""}" placeholder="100 Mbps, 1 Gbps…" maxlength="40"></label>
+          <label class="f"><span>${t("Note")} <small class="mute">(${t("optional")})</small></span><input name="note" value="${existing?.note || ""}" placeholder="Provider / circuit ID…" maxlength="200"></label>
+        </div>
+        <div class="row" style="margin-top:14px;justify-content:space-between">
+          <div>${existing?.id != null ? html`<button type="button" class="btn dng" id="gmldel">${t("Delete link")}</button>` : ""}</div>
+          <div class="row">
+            <button type="button" class="btn" data-act="closeModal">${t("Cancel")}</button>
+            <button class="btn pri">${existing ? t("Save changes") : t("Add link")}</button>
+          </div>
+        </div>
+      </form>
+    `);
+    $("#gmlf", m).onsubmit = async e => {
+      e.preventDefault();
+      const fd = Object.fromEntries(new FormData(e.target));
+      if (fd.a_site === fd.b_site) return toast(t("Choose two different locations"), true);
+      try {
+        if (existing?.id != null) {
+          await api("/map/links/" + existing.id, { method: "PATCH", body: fd });
+          toast(t("Branch link updated"));
+        } else {
+          await post("/map/links", fd);
+          toast(t("Branch link added"));
+        }
+        m.remove();
+        await load(false);
+      } catch (err) { fail(err) }
+    };
+    if (existing?.id != null) {
+      $("#gmldel", m).onclick = () => confirmBox(t("Delete this branch link?"), async () => {
+        try {
+          await api("/map/links/" + existing.id, { method: "DELETE" });
+          m.remove();
+          toast(t("Branch link deleted"));
+          await load(false);
+        } catch (err) { fail(err) }
+      });
+    }
+  };
+
+  /* ---------- Floating Hover Tooltip ---------- */
+  const tipEl = () => $("#gmtip", v);
+  const moveTip = e => {
+    const tp = tipEl(); if (!tp || tp.hidden) return;
+    const pad = 16, r = tp.getBoundingClientRect();
+    let x = e.clientX + pad, y = e.clientY + pad;
+    if (x + r.width > window.innerWidth - 10) x = e.clientX - r.width - pad;
+    if (y + r.height > window.innerHeight - 10) y = e.clientY - r.height - pad;
+    tp.style.left = Math.max(8, x) + "px";
+    tp.style.top = Math.max(8, y) + "px";
+  };
+  const showSiteTip = (s, e) => {
+    const tp = tipEl(); if (!tp || !s) return;
+    const stLbl = s.down > 0 ? `${s.down} ${t("DOWN")}` : s.status === "degraded" ? t("Degraded") : s.status === "up" ? t("Healthy") : t("No devices");
+    const stCls = s.down > 0 ? "st-down" : s.status === "degraded" ? "st-degraded" : s.status === "up" ? "st-up" : "st-unknown";
+    const avail = s.devices ? num(((s.devices - s.down) / s.devices) * 100, 1) + "%" : "-";
+    tp.innerHTML = html`
+      <div class="tt-hd">
+        <strong>${s.name}</strong>
+        <span class="tt-st ${stCls}">${stLbl}</span>
+      </div>
+      <div class="tt-sub">${s.region || "Indonesia"} · <span class="mono">${Number(s.lat).toFixed(3)}, ${Number(s.lon).toFixed(3)}</span></div>
+      <div class="tt-grid">
+        <div><span>${t("Devices")}</span><b>${s.up}/${s.devices} UP</b></div>
+        <div><span>${t("Down")}</span><b style="color:${s.down ? "#f87171" : "inherit"}">${s.down}</b></div>
+        <div><span>${t("Alerts")}</span><b>${s.alerts}</b></div>
+        <div><span>${t("Availability")}</span><b>${avail}</b></div>
+      </div>
+      ${s.down_devices?.length ? html`<div class="tt-lks">${s.down_devices.slice(0, 4).map(d => html`<div class="tt-lk"><i style="background:#ef4444"></i><span>${d.name}</span><b style="color:#f87171">${d.ip}</b></div>`)}${s.down_devices.length > 4 ? html`<div class="mute sm">+${s.down_devices.length - 4} ${t("more")}…</div>` : ""}</div>` : ""}
+    `.s;
+    tp.hidden = false;
+    moveTip(e);
+  };
+  const showLinkTip = (l, e) => {
+    const tp = tipEl(); if (!tp || !l) return;
+    const meta = MAP_LINK_META[l.link_type] || MAP_LINK_META.sdwan;
+    tp.innerHTML = html`
+      <div class="tt-hd">
+        <strong>${l.a} ↔ ${l.b}</strong>
+        <span class="tt-st ${l.down ? "st-down" : "st-up"}">${l.down ? t("OUTAGE") : "UP"}</span>
+      </div>
+      <div class="tt-sub">${l.label || meta.name}${l.bandwidth ? " · " + l.bandwidth : ""}</div>
+      <div class="tt-ports">
+        <span>${t("Source")}: <b class="mono">${l.source}</b></span>
+        ${canEdit && l.source === "manual" ? html`<span class="tt-hint">${t("Click to edit")}</span>` : ""}
+      </div>
+    `.s;
+    tp.hidden = false;
+    moveTip(e);
+  };
+  const hideTip = () => { const tp = tipEl(); if (tp) tp.hidden = true };
+
+  /* ---------- Right Detail Drawer ---------- */
+  const renderSide = async () => {
+    const side = $("#gmside", v), s = sel ? siteBy()[sel] : null;
+    if (!side) return;
+    side.classList.toggle("hide", !s);
+    if (!s) return;
+    const sLinks = (data.links || []).filter(l => l.a === s.name || l.b === s.name);
+    side.innerHTML = html`
+      <div class="row"><h3 style="margin:0">${s.name}</h3><button class="btn sm right" data-x>${ic("close")}</button></div>
+      <div class="row" style="margin:8px 0">
+        ${chip(s.down > 0 ? "down" : s.status === "degraded" ? "degraded" : s.status === "up" ? "up" : "unknown", s.down > 0 ? `${s.down} ${t("down")}` : s.status === "up" ? t("Healthy") : t(s.status))}
+        <span class="mute sm mono">${Number(s.lat).toFixed(4)}, ${Number(s.lon).toFixed(4)}</span>
+      </div>
+      <div class="sm mute">${s.region || "Indonesia"}${s.segment ? " · " + s.segment : ""}${s.code ? " · " + s.code : ""}<br>
+        ${t("Devices")}: <b>${s.up}/${s.devices}</b> UP · ${t("Down")}: <b style="color:${s.down ? "#f87171" : "inherit"}">${s.down}</b> · ${t("Alerts")}: <b>${s.alerts}</b>
+      </div>
+      <div class="row" style="margin-top:12px;flex-wrap:wrap;gap:6px">
+        <button class="btn sm pri" id="gmGoTopo">${ic("topo")}${t("Open Site Topology")}</button>
+        <button class="btn sm" id="gmGoDev">${t("Devices")}</button>
+        ${canEdit ? html`<button class="btn sm" id="gmEdSite">${ic("edit")}${t("Edit")}</button>` : ""}
+      </div>
+      <div class="row" style="margin:14px 0 6px;justify-content:space-between">
+        <h4 class="mute sm" style="margin:0">${t("Branch links")} (${sLinks.length})</h4>
+        ${canEdit ? html`<button class="btn sm" id="gmAddLk">${ic("plus")}${t("Connect")}</button>` : ""}
+      </div>
+      ${sLinks.length ? sLinks.map(l => {
+        const peer = l.a === s.name ? l.b : l.a, c = mapLinkColor(l);
+        return html`<div class="topo-nb-row">
+          <div>
+            <i class="topo-nb-dot" style="background:${c}"></i>
+            <a href="#" data-msel="${peer}"><b>${peer}</b></a>
+            ${l.label ? html`<span class="topo-nb-tag" style="border-color:${c};color:${c}">${l.label}</span>` : ""}
+            <div class="sm mute">${l.down ? t("Affected by device outage") : (l.bandwidth || (MAP_LINK_META[l.link_type] || MAP_LINK_META.sdwan).name)}</div>
+          </div>
+          ${canEdit && l.id != null ? html`<button class="btn sm" data-edmlk="${l.id}">${ic("edit")}</button>` : ""}
+        </div>`;
+      }) : html`<div class="sm mute">${t("No branch links yet.")}</div>`}
+      <h4 class="mute sm" style="margin:14px 0 6px">${t("Devices at this location")}</h4>
+      <div id="gmDevs" class="sm mute">${t("Loading")}…</div>
+    `.s;
+    $("[data-x]", side).onclick = () => { sel = null; draw(); renderSide() };
+    $("#gmGoTopo", side).onclick = () => {
+      if (!s.devices) { toast(t("No devices registered in this site yet.")); return }
+      (NODE.F.topology ||= {}).site = s.name;
+      location.hash = "#/topology";
+    };
+    $("#gmGoDev", side).onclick = () => {
+      if (S.user.scope !== "own") {
+        S.site = ""; lsSet("node.site", "");
+        const selEl = $("#site"); if (selEl) selEl.value = "";
+      }
+      (NODE.F.devices ||= {}).site = s.devices ? s.name : "";
+      location.hash = "#/devices";
+    };
+    $("#gmEdSite", side)?.addEventListener("click", () => openSiteModal({ ...s, isEdit: true }));
+    $("#gmAddLk", side)?.addEventListener("click", () => openLinkModal(null, s.name));
+    $$("[data-msel]", side).forEach(a => a.onclick = e => { e.preventDefault(); sel = a.dataset.msel; draw(); renderSide() });
+    $$("[data-edmlk]", side).forEach(b => b.onclick = () => openLinkModal(linkBy()[+b.dataset.edmlk]));
+    try {
+      const det = await api("/sites/" + encodeURIComponent(s.name));
+      const box = $("#gmDevs", side); if (!box) return;
+      const list = [...(det.devices || [])].sort((a, b) => (a.status === "down" ? 0 : 1) - (b.status === "down" ? 0 : 1) || a.name.localeCompare(b.name));
+      box.innerHTML = list.length ? list.map(d => html`<div class="topo-nb-row">
+        <div><a href="#/device/${d.id}"><b>${d.name}</b></a><div class="sm mute mono">${d.ip || "-"} · ${t("role_" + d.role)}</div></div>
+        ${chip(d.status)}
+      </div>`).join("") : html`<div class="sm mute">${t("No devices registered in this site yet.")}</div>`.s;
+    } catch { }
+  };
+
+  /* ---------- Draw Interactive Indonesia Map SVG ---------- */
+  const updatePickBanner = () => {
+    const b = $("#gmpick", v), btn = $("#gmPickToggle", v);
+    if (b) b.hidden = !pickMode;
+    if (btn) btn.classList.toggle("pri", !!pickMode);
+    $("#gmsvg", v)?.classList.toggle("picking", !!pickMode);
+  };
+
+  const draw = () => {
+    const svg = $("#gmsvg", v), g = $("#gmvp", v); if (!svg || !g) return;
+    const SMap = siteBy();
+    const mapped = (data.sites || []).filter(s => s.lat != null && s.lon != null);
+    const unmapped = (data.sites || []).filter(s => s.lat == null || s.lon == null);
+    const downSites = mapped.filter(s => s.down > 0);
+    const healthySites = mapped.filter(s => s.down === 0 && s.status !== "degraded");
+    const activeLinks = (data.links || []).filter(l => SMap[l.a]?.lat != null && SMap[l.b]?.lat != null);
+    const downLinks = activeLinks.filter(l => l.down);
+
+    /* Update header pill & footer counters */
+    const pill = $("#gmpill", v);
+    if (pill) {
+      const cls = downSites.length ? "bad" : mapped.some(s => s.status === "degraded") ? "warn" : "ok";
+      pill.className = "topo-health-pill " + cls;
+      pill.innerHTML = downSites.length
+        ? `<i></i><span>${downSites.length} ${t("Location(s) Down")} • ${mapped.length - downSites.length}/${mapped.length} OK</span>`
+        : `<i></i><span>${healthySites.length}/${mapped.length} ${t("Locations Healthy")}</span>`;
+    }
+    const ft = $("#gmft", v);
+    if (ft) {
+      ft.innerHTML = `
+        <span>${t("Mapped Locations")}: <b>${mapped.length}</b></span>
+        ${unmapped.length ? `<span><a href="#" id="gmPlaceUnm" style="color:var(--amber)">${t("Unmapped")}: <b>${unmapped.length}</b></a></span>` : ""}
+        <span>${t("Branch Links")}: <b class="${downLinks.length ? "bad" : "ok"}">${activeLinks.length} ${t("Link")}</b>${downLinks.length ? ` (<b style="color:#f87171">${downLinks.length} ${t("Outage")}</b>)` : ""}</span>
+      `;
+      $("#gmPlaceUnm", ft)?.addEventListener("click", e => { e.preventDefault(); if (canEdit) openSiteModal({ name: unmapped[0].name, region: unmapped[0].region }) });
+    }
+
+    /* Translucent outage notification box (top-right, inset from corner) */
+    const abox = $("#gmalert", v);
+    if (abox) {
+      const probSites = (data.sites || [])
+        .filter(s => s.down > 0 || (s.warn_devices && s.warn_devices.length > 0))
+        .sort((a, b) => (b.down - a.down) || a.name.localeCompare(b.name));
+      const key = probSites.map(s => `${s.name}:${s.down}:${(s.warn_devices || []).length}`).join("|");
+      if (key && key !== lastAlertKey) alertMin = false;
+      lastAlertKey = key;
+      if (!probSites.length) {
+        abox.hidden = true;
+        abox.innerHTML = "";
+        alertMin = false;
+      } else {
+        const totDown = probSites.reduce((acc, s) => acc + (s.down || 0), 0);
+        const totWarn = probSites.reduce((acc, s) => acc + (s.warn_devices?.length || 0), 0);
+        const sevCls = totDown > 0 ? "is-crit" : "is-warn";
+        abox.hidden = false;
+        abox.className = `gmap-alert-box ${sevCls}${alertMin ? " min" : ""}`;
+        abox.innerHTML = html`
+          <div class="ga-hd">
+            <div class="ga-ttl">
+              <i class="ga-dot"></i>
+              <span>${totDown > 0 ? t("Active Outages") : t("Degraded Devices")}</span>
+              <b class="ga-cnt">${probSites.length} ${t("branch")} · ${totDown + totWarn}</b>
+            </div>
+            <button type="button" class="ga-tg" id="gaTg" title="${alertMin ? t("Expand") : t("Minimize")}">${alertMin ? "+" : "−"}</button>
+          </div>
+          <div class="ga-body">
+            ${probSites.map(s => {
+              const devs = [
+                ...(s.down_devices || []).map(d => ({ ...d, st: "down" })),
+                ...(s.warn_devices || []).map(d => ({ ...d, st: "degraded" })),
+              ];
+              return html`<div class="ga-site">
+                <div class="ga-site-hd" data-gasite="${s.name}">
+                  <span class="ga-sname">${s.name}</span>
+                  <span class="ga-sbd ${s.down > 0 ? "dn" : "wn"}">${s.down > 0 ? `${s.down} DOWN` : `${devs.length} WARN`}</span>
+                </div>
+                <div class="ga-devs">
+                  ${devs.map(d => html`<a class="ga-dev" href="#/device/${d.id}">
+                    <i class="ga-dd ${d.st}"></i>
+                    <span class="ga-dname">${d.name}</span>
+                    <span class="ga-dip mono">${d.ip || "-"}</span>
+                  </a>`)}
+                </div>
+              </div>`;
+            })}
+          </div>
+        `.s;
+        $("#gaTg", abox).onclick = e => { e.stopPropagation(); alertMin = !alertMin; abox.classList.toggle("min", alertMin); e.currentTarget.textContent = alertMin ? "+" : "−" };
+        $$("[data-gasite]", abox).forEach(el => {
+          el.onclick = e => {
+            e.stopPropagation();
+            const nm = el.dataset.gasite;
+            if (SMap[nm]?.lat != null && SMap[nm]?.lon != null) {
+              sel = nm;
+              draw();
+              renderSide();
+            }
+          };
+        });
+      }
+    }
+
+    /* Graticule lines (subtle lon/lat reference grid over Indonesia) */
+    const grat = [
+      ...[100, 110, 120, 130, 140].map(lo => { const [x] = idProj(0, lo); return `<line x1="${x.toFixed(1)}" y1="0" x2="${x.toFixed(1)}" y2="${ID_BOUNDS.h}" class="gmap-grid"/>` }),
+      ...[5, 0, -5, -10].map(la => { const [, y] = idProj(la, 100); return `<line x1="0" y1="${y.toFixed(1)}" x2="${ID_BOUNDS.w}" y2="${y.toFixed(1)}" class="gmap-grid ${la === 0 ? "eq" : ""}"/>` }),
+    ].join("");
+
+    /* Indonesia landmass ONLY */
+    const land = landPaths.map(d => `<path d="${d}" class="gmap-land"/>`).join("");
+
+    /* Determine hub sites (Head Office / Pusat or highest degree) */
+    const deg = {}; activeLinks.forEach(l => { deg[l.a] = (deg[l.a] || 0) + 1; deg[l.b] = (deg[l.b] || 0) + 1 });
+    const maxDeg = Math.max(0, ...Object.values(deg));
+    const isMainHub = s => /head office|\bho\b|pusat/i.test(s.name);
+    const isHub = s => isMainHub(s) || (deg[s.name] >= 3 && deg[s.name] === maxDeg);
+
+    /* Orient every link consistently Hub -> Branch (so animated flow never runs backwards) */
+    const pairCount = {}, pairSeen = {};
+    activeLinks.forEach(l => { const k = `${l.a}||${l.b}`; pairCount[k] = (pairCount[k] || 0) + 1 });
+    const invK = Math.max(0.45, Math.min(1.4, 1 / Math.sqrt(vp.k)));
+
+    const orientedLinks = activeLinks.map((l, li) => {
+      const sa = SMap[l.a], sb = SMap[l.b];
+      const pa0 = idProj(sa.lat, sa.lon), pb0 = idProj(sb.lat, sb.lon);
+      let src = sa, dst = sb, pa = pa0, pb = pb0;
+      const aRank = (isMainHub(sa) ? 1000 : 0) + (deg[sa.name] || 0);
+      const bRank = (isMainHub(sb) ? 1000 : 0) + (deg[sb.name] || 0);
+      if (bRank > aRank || (bRank === aRank && pb0[0] < pa0[0])) {
+        src = sb; dst = sa; pa = pb0; pb = pa0;
+      }
+      const angle = Math.atan2(pb[1] - pa[1], pb[0] - pa[0]);
+      return { l, li, src, dst, pa, pb, angle };
+    });
+
+    /* Subtle bend separation for links fanning out from the same hub along similar angles */
+    const bySrc = {};
+    orientedLinks.forEach(o => (bySrc[o.src.name] = bySrc[o.src.name] || []).push(o));
+    Object.values(bySrc).forEach(arr => {
+      arr.sort((x, y) => x.angle - y.angle);
+      arr.forEach((o, i) => {
+        const prev = arr[i - 1], next = arr[i + 1];
+        const nearPrev = prev && Math.abs(o.angle - prev.angle) < 0.14;
+        const nearNext = next && Math.abs(next.angle - o.angle) < 0.14;
+        o.bendBias = nearPrev && nearNext ? 0 : nearPrev ? -16 : nearNext ? 16 : 0;
+      });
+    });
+
+    const pinPts = Object.fromEntries(mapped.map(s => [s.name, idProj(s.lat, s.lon)]));
+    const clearR = 24 * invK;
+
+    const svgLinks = orientedLinks.map(({ l, li, src, dst, pa, pb, bendBias }) => {
+      const k = `${l.a}||${l.b}`, idx = pairSeen[k] || 0; pairSeen[k] = idx + 1;
+      const obstacles = mapped.filter(s => s.name !== src.name && s.name !== dst.name).map(s => pinPts[s.name]);
+      const { d } = mapCurve(pa, pb, idx, pairCount[k], bendBias || 0, obstacles, clearR);
+      const c = mapLinkColor(l);
+      const isLit = sel && (l.a === sel || l.b === sel);
+      const isDim = sel && !isLit;
+      const litBoost = isLit ? 1.6 : 1;
+      return `<g class="gmap-lk ${l.down ? "dn" : "up"} ${isLit ? "lit" : ""} ${isDim ? "dim" : ""}" data-mlk="${l.id ?? ""}" data-li="${li}">
+        <path class="gmap-lk-glow ${l.down ? "dn" : ""}" d="${d}" stroke="${c}" style="stroke-width:${(1.8 * invK * litBoost).toFixed(2)}"/>
+        <path class="gmap-lk-flow ${l.down ? "dn" : ""}" d="${d}" stroke="${c}" style="stroke-width:${(0.75 * invK * litBoost).toFixed(2)}"/>
+        <path class="gmap-lk-hit" d="${d}" style="stroke-width:${(14 * invK).toFixed(2)}"/>
+      </g>`;
+    }).join("");
+
+    /* Single dot per site + 8-direction anti-overlap label solver */
+    const labelPos = {};
+    if (showLabels) {
+      const boxArea = (a, b) => {
+        const ox = Math.min(a[2], b[2]) - Math.max(a[0], b[0]);
+        const oy = Math.min(a[3], b[3]) - Math.max(a[1], b[1]);
+        return ox > 0 && oy > 0 ? ox * oy : 0;
+      };
+      const pinBoxes = mapped.map(s => {
+        const [px, py] = pinPts[s.name], pr = (isHub(s) ? 9.5 : 7.5) * invK;
+        return [px - pr, py - pr, px + pr, py + pr];
+      });
+      const placedBoxes = [];
+      /* Place labels for down/hub sites first, then north-to-south so clusters fan cleanly */
+      const labelOrder = [...mapped].sort((a, b) =>
+        (b.down > 0 ? 1 : 0) - (a.down > 0 ? 1 : 0) ||
+        (isHub(b) ? 1 : 0) - (isHub(a) ? 1 : 0) ||
+        pinPts[a.name][1] - pinPts[b.name][1]
+      );
+      labelOrder.forEach(s => {
+        const [x, y] = pinPts[s.name];
+        const r = isHub(s) ? 8.5 : 6.5;
+        const shortName = s.name.replace(/^Branch\s+/i, "").replace(/^Kawasan\s+/i, "");
+        const w = Math.max(36, shortName.length * 6.3 + 8);
+        const h = 13;
+        const cands = [
+          { dx: 0, dy: r + 15, anc: "middle", far: false },
+          { dx: 0, dy: -(r + 8), anc: "middle", far: false },
+          { dx: r + 9, dy: 3.5, anc: "start", far: false },
+          { dx: -(r + 9), dy: 3.5, anc: "end", far: false },
+          { dx: r + 8, dy: -(r + 5), anc: "start", far: false },
+          { dx: -(r + 8), dy: -(r + 5), anc: "end", far: false },
+          { dx: r + 8, dy: r + 14, anc: "start", far: false },
+          { dx: -(r + 8), dy: r + 14, anc: "end", far: false },
+          { dx: r + 24, dy: -12, anc: "start", far: true },
+          { dx: -(r + 24), dy: -12, anc: "end", far: true },
+          { dx: r + 24, dy: 18, anc: "start", far: true },
+          { dx: -(r + 24), dy: 18, anc: "end", far: true },
+        ];
+        let best = cands[0], bestScore = Infinity, bestBox = null;
+        for (let ci = 0; ci < cands.length; ci++) {
+          const c = cands[ci];
+          const x0 = c.anc === "middle" ? x + (c.dx - w / 2) * invK : c.anc === "start" ? x + c.dx * invK : x + (c.dx - w) * invK;
+          const x1 = x0 + w * invK;
+          const y0 = y + (c.dy - h + 2) * invK, y1 = y + (c.dy + 3) * invK;
+          const box = [x0 - 2 * invK, y0 - 1.5 * invK, x1 + 2 * invK, y1 + 1.5 * invK];
+          let pen = ci * 0.25 + (c.far ? 6 : 0);
+          for (const pb of pinBoxes) pen += boxArea(box, pb) * 6;
+          for (const lb of placedBoxes) pen += boxArea(box, lb) * 10;
+          if (x0 < 6 || x1 > ID_BOUNDS.w - 6 || y0 < 6 || y1 > ID_BOUNDS.h - 6) pen += 500;
+          if (pen < bestScore) { bestScore = pen; best = c; bestBox = box }
+          if (pen < 1.2) break;
+        }
+        labelPos[s.name] = best;
+        if (bestBox) placedBoxes.push(bestBox);
+      });
+    }
+
+    const orderedSites = [...mapped].sort((a, b) => (a.down > 0 ? 1 : 0) - (b.down > 0 ? 1 : 0));
+    const svgPins = orderedSites.map(s => {
+      const [x, y] = pinPts[s.name];
+      const c = mapSiteColor(s), hub = isHub(s), r = hub ? 8.5 : 6.5;
+      const isSel = sel === s.name;
+      const shortName = s.name.replace(/^Branch\s+/i, "").replace(/^Kawasan\s+/i, "");
+      const lp = labelPos[s.name] || { dx: 0, dy: r + 15, anc: "middle", far: false };
+      const ldr = showLabels && lp.far
+        ? `<line class="pin-ldr" x1="0" y1="0" x2="${(lp.dx + (lp.anc === "start" ? -3 : lp.anc === "end" ? 3 : 0)).toFixed(1)}" y2="${(lp.dy - 3).toFixed(1)}"/>`
+        : "";
+      return `<g class="gmap-pin ${s.down > 0 ? "is-down" : "is-ok"} ${isSel ? "sel" : ""} ${hub ? "hub" : ""}" data-ms="${esc(s.name)}" transform="translate(${x.toFixed(1)} ${y.toFixed(1)}) scale(${invK.toFixed(3)})">
+        ${ldr}
+        ${s.down > 0
+          ? `<circle class="pin-radar r1" r="10" fill="none" stroke="#ef4444"/><circle class="pin-radar r2" r="10" fill="none" stroke="#ef4444"/>`
+          : `<circle class="pin-halo" r="${r + 6}" fill="${c}"/>`}
+        <circle class="pin-ring" r="${r + 2.5}" fill="none" stroke="${c}"/>
+        <circle class="pin-core ${s.down > 0 ? "blink" : ""}" r="${r}" fill="${c}"/>
+        <circle class="pin-spec" r="${(r * 0.35).toFixed(1)}" fill="#fff"/>
+        ${showLabels ? `<text class="pin-lbl ${s.down > 0 ? "dn" : ""}" x="${lp.dx.toFixed(1)}" y="${lp.dy.toFixed(1)}" text-anchor="${lp.anc}">${esc(shortName)}</text>` : ""}
+      </g>`;
+    }).join("");
+
+    g.setAttribute("transform", `translate(${vp.x.toFixed(1)} ${vp.y.toFixed(1)}) scale(${vp.k.toFixed(4)})`);
+    g.innerHTML = `<g class="gmap-grid-g">${grat}</g><g class="gmap-land-g">${land}</g><g class="gmap-links-g">${svgLinks}</g><g class="gmap-pins-g">${svgPins}</g>`;
+
+    /* Bind hover & click handlers */
+    $$("[data-ms]", g).forEach(el => {
+      const name = el.dataset.ms;
+      el.addEventListener("mouseenter", e => {
+        showSiteTip(SMap[name], e);
+        $$(".gmap-lk", g).forEach(lkEl => {
+          const lk = activeLinks[+lkEl.dataset.li];
+          const hit = lk && (lk.a === name || lk.b === name);
+          lkEl.classList.toggle("hov-lit", hit);
+          lkEl.classList.toggle("hov-dim", !hit);
+        });
+      });
+      el.addEventListener("mousemove", moveTip);
+      el.addEventListener("mouseleave", () => {
+        hideTip();
+        $$(".gmap-lk", g).forEach(lkEl => lkEl.classList.remove("hov-lit", "hov-dim"));
+      });
+      el.addEventListener("click", e => {
+        if (pickMode) return;
+        e.stopPropagation();
+        sel = sel === name ? null : name;
+        draw();
+        renderSide();
+      });
+    });
+
+    $$("[data-li]", g).forEach(el => {
+      const lk = activeLinks[+el.dataset.li];
+      el.addEventListener("mouseenter", e => showLinkTip(lk, e));
+      el.addEventListener("mousemove", moveTip);
+      el.addEventListener("mouseleave", hideTip);
+      el.addEventListener("click", e => {
+        if (pickMode) return;
+        e.stopPropagation();
+        if (canEdit && lk?.source === "manual") openLinkModal(lk);
+        else if (canEdit && lk) openLinkModal({ a: lk.a, b: lk.b, link_type: lk.link_type, label: lk.label });
+      });
+    });
+  };
+
+  const load = async (first, force = false) => {
+    if (busyLoad && !force) return;
+    busyLoad = true;
+    try {
+      const fresh = await api("/map/overview");
+      const sig = JSON.stringify(fresh);
+      if (!first && !force && sig === lastSig) return;
+      lastSig = sig;
+      data = fresh;
+      if (first) fitMap();
+      draw();
+      if (sel) renderSide();
+    } finally {
+      busyLoad = false;
+    }
+  };
+
+  v.innerHTML = html`
+    <div class="bar topo-bar">
+      ${canEdit ? html`<button class="btn pri" id="gmAddSite">${ic("plus")}${t("Add branch location")}</button>` : ""}
+      ${canEdit ? html`<button class="btn" id="gmAddLink">${ic("topo")}${t("Add branch link")}</button>` : ""}
+      ${canEdit ? html`<button class="btn" id="gmPickToggle">${ic("pin")}${t("Pick on map")}</button>` : ""}
+      <button class="btn" id="gmLblToggle">${t("Labels")}: ON</button>
+      <button class="btn" id="gmRef">${ic("refresh")}${t("Refresh")}</button>
+      <button class="btn right" id="gmFsTop">${ic("fit")}<span>${t("Fullscreen")}</span></button>
+    </div>
+    <section class="topo-site-card gmap-card" id="gmcard">
+      <header class="topo-site-hd">
+        <div class="topo-site-id">
+          <div class="topo-site-ico">${ic("map")}</div>
+          <div>
+            <h3>Network dan Gate System</h3>
+            <div class="topo-site-sub">${t("Branch monitoring & live outage links across Indonesia")}</div>
+          </div>
+        </div>
+        <div class="gmap-hd-right">
+          <div class="gmap-fs-acts">
+            ${canEdit ? html`<button class="btn sm" id="gmFsAddSite">${ic("plus")}${t("Add branch location")}</button>` : ""}
+            ${canEdit ? html`<button class="btn sm" id="gmFsAddLink">${ic("topo")}${t("Add branch link")}</button>` : ""}
+            <button class="btn sm" id="gmFsLbl">${t("Labels")}: ON</button>
+            <button class="btn sm" id="gmFsRef" title="${t("Refresh")}">${ic("refresh")}</button>
+            <button class="btn sm pri" id="gmFsExit">${ic("close")}${t("Exit fullscreen")}</button>
+          </div>
+          <div class="topo-health-pill ok" id="gmpill"><i></i><span>…</span></div>
+        </div>
+      </header>
+      <div class="gmap-pick-bar" id="gmpick" hidden>
+        <span>${t("Click anywhere on the Indonesia map to place a branch location.")}</span>
+        <button class="btn sm" id="gmPickCancel">${t("Cancel")}</button>
+      </div>
+      <div class="gmap-wrap" id="gmwrap">
+        <svg id="gmsvg" class="gmap-svg">
+          <defs>
+            <linearGradient id="idLandGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="var(--gmap-land-a)"/>
+              <stop offset="100%" stop-color="var(--gmap-land-b)"/>
+            </linearGradient>
+            <filter id="idLandGlow" x="-4%" y="-4%" width="108%" height="108%">
+              <feDropShadow dx="0" dy="2" stdDeviation="2.5" flood-color="#000" flood-opacity="0.45"/>
+            </filter>
+          </defs>
+          <g id="gmvp"></g>
+        </svg>
+        <div class="ctl">
+          <button class="btn sm" id="gmzi" title="${t("Zoom in")}">${ic("plus")}</button>
+          <button class="btn sm" id="gmzo" title="${t("Zoom out")}"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
+          <button class="btn sm" id="gmzf" title="${t("Reset view")}"><svg viewBox="0 0 24 24"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8"/></svg></button>
+          <button class="btn sm" id="gmfs" title="${t("Fullscreen")}">${ic("fit")}</button>
+        </div>
+        <aside class="gmap-alert-box" id="gmalert" hidden></aside>
+        <div class="leg gmap-leg">
+          <span style="color:#10b981">● ${t("Healthy")}</span>
+          <span style="color:#f59e0b">● ${t("Degraded")}</span>
+          <span style="color:#ef4444">● ${t("Device Down (blinking)")}</span>
+          <span style="color:#38bdf8">● ${t("No devices")}</span>
+        </div>
+      </div>
+      <footer class="topo-site-ft">
+        <div class="topo-ft-stats" id="gmft"></div>
+        <div class="topo-live"><i></i><span>${t("Real-time updates active")}</span></div>
+      </footer>
+      <div class="side topo-side hide" id="gmside"></div>
+      <div class="topo-tip" id="gmtip" hidden></div>
+    </section>
+  `.s;
+
+  /* Fullscreen toggle (Native Fullscreen API + seamless CSS fallback) */
+  const card = $("#gmcard", v);
+  const isFs = () => document.fullscreenElement === card || card.classList.contains("is-fs");
+  const syncFsUi = () => {
+    const on = isFs();
+    card.classList.toggle("is-fs-active", on);
+    const topSpan = $("#gmFsTop span", v);
+    if (topSpan) topSpan.textContent = on ? t("Exit fullscreen") : t("Fullscreen");
+    const fsBtn = $("#gmfs", v);
+    if (fsBtn) {
+      fsBtn.title = on ? t("Exit fullscreen") : t("Fullscreen");
+      fsBtn.innerHTML = on
+        ? `<svg viewBox="0 0 24 24"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></svg>`
+        : ic("fit").s;
+    }
+    requestAnimationFrame(() => requestAnimationFrame(() => { fitMap(); draw() }));
+  };
+  const toggleFs = async () => {
+    if (isFs()) {
+      card.classList.remove("is-fs");
+      if (document.fullscreenElement === card) {
+        try { await document.exitFullscreen() } catch { }
+      }
+      syncFsUi();
+    } else {
+      try {
+        if (card.requestFullscreen) await card.requestFullscreen();
+        else card.classList.add("is-fs");
+      } catch {
+        card.classList.add("is-fs");
+      }
+      syncFsUi();
+    }
+  };
+  const onFsChange = () => {
+    if (!document.fullscreenElement && !card.classList.contains("is-fs")) syncFsUi();
+    else syncFsUi();
+  };
+  const onKey = e => {
+    if (e.target && /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
+    if (e.key === "Escape" && card.classList.contains("is-fs")) { card.classList.remove("is-fs"); syncFsUi() }
+    else if ((e.key === "f" || e.key === "F") && !e.ctrlKey && !e.metaKey && !e.altKey && !$(".modal")) { e.preventDefault(); toggleFs() }
+  };
+  document.addEventListener("fullscreenchange", onFsChange);
+  document.addEventListener("keydown", onKey);
+
+  const toggleLabels = () => {
+    showLabels = !showLabels;
+    const txt = `${t("Labels")}: ${showLabels ? "ON" : "OFF"}`;
+    $("#gmLblToggle", v).textContent = txt;
+    $("#gmFsLbl", v).textContent = txt;
+    draw();
+  };
+
+  /* Toolbar & Fullscreen header events */
+  $("#gmAddSite", v)?.addEventListener("click", () => openSiteModal({}));
+  $("#gmFsAddSite", v)?.addEventListener("click", () => openSiteModal({}));
+  $("#gmAddLink", v)?.addEventListener("click", () => openLinkModal(null, sel));
+  $("#gmFsAddLink", v)?.addEventListener("click", () => openLinkModal(null, sel));
+  $("#gmPickToggle", v)?.addEventListener("click", () => { pickMode = pickMode ? false : { draft: {} }; updatePickBanner() });
+  $("#gmPickCancel", v)?.addEventListener("click", () => { pickMode = false; updatePickBanner() });
+  $("#gmLblToggle", v).onclick = toggleLabels;
+  $("#gmFsLbl", v).onclick = toggleLabels;
+  $("#gmRef", v).onclick = () => load(false, true);
+  $("#gmFsRef", v).onclick = () => load(false, true);
+  $("#gmFsTop", v).onclick = toggleFs;
+  $("#gmfs", v).onclick = toggleFs;
+  $("#gmFsExit", v).onclick = toggleFs;
+
+  /* Zoom & Pan on Indonesia Map */
+  const sv = $("#gmsvg", v), loc = e => { const r = sv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top] };
+  const zoom = (f, cx, cy) => {
+    const r = $("#gmwrap", v).getBoundingClientRect();
+    cx = cx ?? r.width / 2; cy = cy ?? r.height / 2;
+    const k = Math.max(0.45, Math.min(8, vp.k * f));
+    vp.x = cx - (cx - vp.x) * k / vp.k;
+    vp.y = cy - (cy - vp.y) * k / vp.k;
+    vp.k = k;
+    draw();
+  };
+  $("#gmzi", v).onclick = () => zoom(1.35);
+  $("#gmzo", v).onclick = () => zoom(1 / 1.35);
+  $("#gmzf", v).onclick = () => { fitMap(); draw() };
+
+  sv.addEventListener("pointerdown", e => {
+    if (!pickMode && (e.target.closest("[data-ms]") || e.target.closest("[data-li]"))) return;
+    sv.setPointerCapture(e.pointerId); pts.set(e.pointerId, loc(e));
+    drag = pts.size > 1 ? null : { pan: true, moved: false };
+    pinch = 0;
+  });
+  sv.addEventListener("pointermove", e => {
+    if (!pts.has(e.pointerId)) return;
+    const [x, y] = loc(e), [px, py] = pts.get(e.pointerId); pts.set(e.pointerId, [x, y]);
+    if (pts.size === 2) {
+      const [a, b] = [...pts.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]);
+      if (pinch) zoom(d / pinch, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2);
+      pinch = d; return;
+    }
+    if (!drag) return;
+    const dx = x - px, dy = y - py;
+    if (Math.hypot(dx, dy) > 2) drag.moved = true;
+    vp.x += dx; vp.y += dy;
+    draw();
+  });
+  const onUp = e => {
+    const wasMoved = drag?.moved;
+    pts.delete(e.pointerId);
+    drag = null; pinch = 0;
+    if (wasMoved) return;
+    if (pickMode) {
+      const [sx, sy] = loc(e);
+      const mapX = (sx - vp.x) / vp.k, mapY = (sy - vp.y) / vp.k;
+      const [lat, lon] = idUnproj(mapX, mapY);
+      if (lat < -12.5 || lat > 8 || lon < 94 || lon > 142.5) return toast(t("Click inside Indonesia territory"), true);
+      const draft = { ...(pickMode.draft || {}), lat, lon };
+      pickMode = false;
+      updatePickBanner();
+      openSiteModal(draft);
+    } else if (sel && !e.target.closest("[data-ms]")) {
+      sel = null; draw(); renderSide();
+    }
+  };
+  sv.addEventListener("pointerup", onUp);
+  sv.addEventListener("pointercancel", () => { pts.clear(); drag = null; pinch = 0 });
+  sv.addEventListener("wheel", e => { e.preventDefault(); const [x, y] = loc(e); zoom(e.deltaY < 0 ? 1.15 : 1 / 1.15, x, y) }, { passive: false });
+
+  let lastW = 0, lastH = 0;
+  const ro = new ResizeObserver(entries => {
+    const cr = entries[0]?.contentRect;
+    if (!cr || cr.width < 50 || cr.height < 50) return;
+    if (!pts.size && (Math.abs(cr.width - lastW) > 10 || Math.abs(cr.height - lastH) > 10)) {
+      lastW = cr.width; lastH = cr.height;
+      fitMap(); draw();
+    }
+  });
+  ro.observe($("#gmwrap", v));
+  NODE.cleanup = () => {
+    ro.disconnect();
+    document.removeEventListener("fullscreenchange", onFsChange);
+    document.removeEventListener("keydown", onKey);
+    if (document.fullscreenElement === card) { try { document.exitFullscreen() } catch { } }
+  };
+
+  landPaths = await loadIdPolygons();
+  await load(true, true);
+  every(6, async () => { if (!pts.size && !pickMode) await load(false) });
+};

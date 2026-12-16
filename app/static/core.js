@@ -26,6 +26,7 @@ const pctCls = (v, w, c) => v >= c ? "bad" : v >= w ? "warn" : "ok";
 const ICON = {
   copy: "M9 9h11v11H9zM5 15H4V4h11v1",
   pin: "M12 21s7-6.2 7-11a7 7 0 0 0-14 0c0 4.8 7 11 7 11zM12 12.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z",
+  map: "M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3V6zM9 3v15M15 6v15",
   filter: "M3 5h18l-7 8v6l-4 2v-8z",
   box: "M21 8l-9-5-9 5v8l9 5 9-5zM3 8l9 5 9-5M12 13v8",
   pulse: "M3 12h4l3-8 4 16 3-8h4",
@@ -241,6 +242,7 @@ function chartSvg(pts, o = {}) {
 const NAV = [
   ["overview", "Overview", "grid", "overview", ""],
   ["devices", "Devices", "dev", "devices", "Operations"],
+  ["geomap", "Map", "map", "geomap", "Operations"],
   ["alerts", "Alerts", "bell", "alerts", "Operations"],
   ["apps", "Monitor", "pulse", "ifaces", "Operations"],
   ["siem", "Security", "lock", "siem", "Operations"],
@@ -264,7 +266,7 @@ const TABS = {
   reports: [["reports", "Reports"], ["sla", "SLA Board"], ["import", "Import"]],
 };
 /* a role lists the pages it may open (S.user.menus, "*" = all). Admin is for the admin level only. */
-const menuOk = p => { const m = S.user.menus || ["*"]; return m.includes("*") || m.includes(p === "device" ? "devices" : p === "sla" ? "reports" : p === "handover" ? "people" : p === "sshlog" ? "ssh" : p) };
+const menuOk = p => { const m = S.user.menus || ["*"]; return m.includes("*") || (p === "geomap" ? (m.includes("geomap") || m.includes("sites") || m.includes("topology")) : m.includes(p === "device" ? "devices" : p === "sla" ? "reports" : p === "handover" ? "people" : p === "sshlog" ? "ssh" : p)) };
 const pagesOf = n => TABS[n[0]] ? TABS[n[0]].map(x => x[0]) : [n[3]];
 const entryOk = n => n[0] === "admin" ? S.user.role === "admin" : pagesOf(n).some(menuOk);
 const homeOf = n => pagesOf(n).find(menuOk) || n[3];

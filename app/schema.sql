@@ -280,3 +280,17 @@ CREATE TABLE IF NOT EXISTS shift_handovers (
 );
 CREATE INDEX IF NOT EXISTS shift_handovers_ts ON shift_handovers(created_at DESC);
 ALTER TABLE config_snapshots ADD COLUMN IF NOT EXISTS is_golden boolean NOT NULL DEFAULT false;
+ALTER TABLE links ADD COLUMN IF NOT EXISTS label text NOT NULL DEFAULT '';
+ALTER TABLE links ADD COLUMN IF NOT EXISTS link_type text NOT NULL DEFAULT 'data';
+CREATE TABLE IF NOT EXISTS site_links (
+  id serial PRIMARY KEY,
+  a_site text NOT NULL,
+  b_site text NOT NULL,
+  link_type text NOT NULL DEFAULT 'sdwan',
+  label text NOT NULL DEFAULT '',
+  bandwidth text NOT NULL DEFAULT '',
+  note text NOT NULL DEFAULT '',
+  created_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (a_site, b_site, link_type, label),
+  CHECK (a_site < b_site)
+);

@@ -565,6 +565,24 @@ def poll(did: int, u=O):
 
 
 # ---------- topology ----------
+class TopoLinkIn(BaseModel):
+    a_dev: int
+    b_dev: int
+    a_port: str = ""
+    b_port: str = ""
+    link_type: str = "data"
+    label: str = ""
+
+
+class TopoLinkPatch(BaseModel):
+    a_dev: int | None = None
+    b_dev: int | None = None
+    a_port: str | None = None
+    b_port: str | None = None
+    link_type: str | None = None
+    label: str | None = None
+
+
 @api.get("/topology")
 def topo(site: str = "", u=R):
     site = scoped(u, site)
@@ -574,15 +592,23 @@ def topo(site: str = "", u=R):
     util = {}
     for r in db.q("SELECT DISTINCT ON (device_id, key) device_id, key, value FROM metrics WHERE key LIKE 'if:%%:util' AND ts > now()-interval '10 minutes' ORDER BY device_id, key, ts DESC"):
         util[(r["device_id"], r["key"][3:-5])] = r["value"]
+    dev_m = {}
+    for r in db.q("SELECT DISTINCT ON (device_id, key) device_id, key, value FROM metrics WHERE key IN ('cpu','mem','ping_ms','loss') AND ts > now()-interval '15 minutes' ORDER BY device_id, key, ts DESC"):
+        dev_m.setdefault(r["device_id"], {})[r["key"]] = r["value"]
+    if_cnt = {r["device_id"]: (r["up_n"], r["tot_n"]) for r in db.q("SELECT device_id, count(*) FILTER (WHERE oper_up) up_n, count(*) tot_n FROM interfaces GROUP BY 1")}
     hs = insight.health_scores()
     nodes = [{**d, "depth": depth.get(i), "parent": parent.get(i), "health": hs.get(i), "root": i in rts, "degree": len(adj[i]),
-              "alerts": 0} for i, d in devs.items() if not site or d["site"] == site]
+              "alerts": 0, "cpu": dev_m.get(i, {}).get("cpu"), "mem": dev_m.get(i, {}).get("mem"),
+              "ping_ms": dev_m.get(i, {}).get("ping_ms"), "loss": dev_m.get(i, {}).get("loss"),
+              "ports_up": if_cnt.get(i, (0, 0))[0], "ports_total": if_cnt.get(i, (0, 0))[1]}
+             for i, d in devs.items() if not site or d["site"] == site]
     for r in db.q("SELECT device_id, count(*) n FROM alerts WHERE state<>'resolved' AND suppressed_by IS NULL GROUP BY 1"):
         for n in nodes:
             if n["id"] == r["device_id"]:
                 n["alerts"] = r["n"]
     keep = {n["id"] for n in nodes}
     ls = [{"id": l["id"], "a": l["a_dev"], "b": l["b_dev"], "a_port": l["a_port"], "b_port": l["b_port"], "proto": l["proto"],
+           "label": l.get("label") or "", "link_type": l.get("link_type") or ("sdwan" if l["proto"] == "sdwan" else "data"),
            "util": max(util.get((l["a_dev"], l["a_port"]), 0), util.get((l["b_dev"], l["b_port"]), 0))}
           for l in links if l["a_dev"] in keep and l["b_dev"] in keep]
     for l in ls:
@@ -591,8 +617,67 @@ def topo(site: str = "", u=R):
     s_devs = {k: v for k, v in devs.items() if k in keep}
     s_adj = {k: {x for x in v if x in keep} for k, v in adj.items() if k in keep}
     s_rts = [r for r in rts if r in keep]
+    site_meta = {r["name"]: {"region": r["region"], "segment": r["segment"], "address": r["address"]}
+                 for r in db.q("SELECT name, region, segment, address FROM sites")}
     return {"nodes": nodes, "links": ls, "unmanaged": [u_ for u_ in un if u_["device_id"] in keep],
-            "spof": [{"id": s["id"] if isinstance(s, dict) else s, **(s if isinstance(s, dict) else {})} for s in topology.spof(s_devs, s_adj, s_rts)], "roots": s_rts}
+            "spof": [{"id": s["id"] if isinstance(s, dict) else s, **(s if isinstance(s, dict) else {})} for s in topology.spof(s_devs, s_adj, s_rts)],
+            "roots": s_rts, "sites": site_meta}
+
+
+@api.post("/topology/links")
+def topo_link_add(b: TopoLinkIn, request: Request, u=O):
+    da, db_ = dev_or_404(b.a_dev, u), dev_or_404(b.b_dev, u)
+    try:
+        a_dev, b_dev, a_port, b_port, link_type, label = topology.normalize_link(b.a_dev, b.b_dev, b.a_port, b.b_port, b.link_type, b.label)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    row = db.ex("""INSERT INTO links(a_dev, a_port, b_dev, b_port, proto, label, link_type)
+                   VALUES (%s,%s,%s,%s,'manual',%s,%s)
+                   ON CONFLICT (a_dev, a_port, b_dev, b_port)
+                   DO UPDATE SET label=EXCLUDED.label, link_type=EXCLUDED.link_type, last_seen=now()
+                   RETURNING id, a_dev, b_dev, a_port, b_port, proto, label, link_type""",
+                (a_dev, a_port, b_dev, b_port, label, link_type))
+    audit(request, "topology.link.add", f"{da['name']} ↔ {db_['name']}", f"{link_type} {label}".strip())
+    return row
+
+
+@api.patch("/topology/links/{lid}")
+def topo_link_edit(lid: int, b: TopoLinkPatch, request: Request, u=O):
+    cur = db.q1("SELECT * FROM links WHERE id=%s", (lid,))
+    if not cur:
+        raise HTTPException(404, "Link not found")
+    dev_or_404(cur["a_dev"], u)
+    dev_or_404(cur["b_dev"], u)
+    na = b.a_dev if b.a_dev is not None else cur["a_dev"]
+    nb = b.b_dev if b.b_dev is not None else cur["b_dev"]
+    da, db_ = dev_or_404(na, u), dev_or_404(nb, u)
+    ap = b.a_port if b.a_port is not None else cur["a_port"]
+    bp = b.b_port if b.b_port is not None else cur["b_port"]
+    lt = b.link_type if b.link_type is not None else (cur.get("link_type") or "data")
+    lbl = b.label if b.label is not None else (cur.get("label") or "")
+    try:
+        a_dev, b_dev, a_port, b_port, link_type, label = topology.normalize_link(na, nb, ap, bp, lt, lbl)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    try:
+        row = db.ex("""UPDATE links SET a_dev=%s, b_dev=%s, a_port=%s, b_port=%s, label=%s, link_type=%s, last_seen=now()
+                       WHERE id=%s RETURNING id, a_dev, b_dev, a_port, b_port, proto, label, link_type""",
+                    (a_dev, b_dev, a_port, b_port, label, link_type, lid))
+    except Exception:
+        raise HTTPException(409, "A link between these devices and ports already exists")
+    audit(request, "topology.link.edit", f"{da['name']} ↔ {db_['name']}", f"{link_type} {label}".strip())
+    return row
+
+
+@api.delete("/topology/links/{lid}")
+def topo_link_del(lid: int, request: Request, u=O):
+    cur = db.q1("SELECT * FROM links WHERE id=%s", (lid,))
+    if not cur:
+        raise HTTPException(404, "Link not found")
+    da, db_ = dev_or_404(cur["a_dev"], u), dev_or_404(cur["b_dev"], u)
+    db.ex("DELETE FROM links WHERE id=%s", (lid,))
+    audit(request, "topology.link.delete", f"{da['name']} ↔ {db_['name']}")
+    return {"ok": True}
 
 
 @api.post("/topology/discover")

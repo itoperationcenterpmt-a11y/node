@@ -3,8 +3,26 @@ from collections import deque
 from . import db, settings
 
 
+LINK_TYPES = ("data", "mgmt", "uplink", "sdwan", "backup")
+
+
+def normalize_link(a_dev: int, b_dev: int, a_port: str = "", b_port: str = "", link_type: str = "data", label: str = ""):
+    """Validate and canonicalize a topology link so a_dev < b_dev with matching ports."""
+    if a_dev == b_dev:
+        raise ValueError("Cannot link a device to itself")
+    ap, bp = (a_port or "").strip()[:64], (b_port or "").strip()[:64]
+    if a_dev > b_dev:
+        a_dev, b_dev = b_dev, a_dev
+        ap, bp = bp, ap
+    lt = (link_type or "data").strip().lower()
+    if lt not in LINK_TYPES:
+        lt = "data"
+    lbl = (label or "").strip()[:40]
+    return a_dev, b_dev, ap, bp, lt, lbl
+
+
 def load():
-    devs = {d["id"]: d for d in db.q("SELECT id,name,ip,role,site,status,vendor,model,enabled FROM devices")}
+    devs = {d["id"]: d for d in db.q("SELECT id,name,ip,role,site,status,vendor,model,enabled,tags FROM devices")}
     adj = {i: {} for i in devs}
     links = db.q("SELECT * FROM links")
     for l in links:

@@ -49,8 +49,8 @@ const pickSite = async () => {
 
 /* ================= Devices ================= */
 NODE.pages.devices = async v => {
-  const st = NODE.F.devices ||= {}, admin = S.user.role === "admin", op = canOp(); let rows = [], ui;
-  const load = async () => { rows = (await api("/devices")).filter(d => !S.site || d.site === S.site); draw() };
+  const st = NODE.F.devices ||= {}, admin = S.user.role === "admin", op = canOp(); let allRows = [], rows = [], ui;
+  const load = async () => { allRows = await api("/devices"); rows = allRows.filter(d => !S.site || d.site === S.site); draw() };
   const fields = () => [{ k: "q", label: t("Name, IP, vendor, model"), type: "text" }, { k: "cat", label: t("Type"), type: "select", opts: [["", t("All types")], ...Object.keys(NODE.CATS).map(c => [c, t("cat_" + c)])] },
     { k: "site", label: t("Site"), type: "select", opts: [["", t("All sites")], ...[...new Set(rows.map(d => d.site))].sort().map(s => [s, s])] }, { k: "tag", label: t("Tag"), type: "text" },
     { k: "region", label: t("Region"), type: "select", opts: [["", t("All regions")], ...[...new Set(rows.map(d => d.region).filter(Boolean))].sort().map(x => [x, x])] },
@@ -67,7 +67,10 @@ NODE.pages.devices = async v => {
       ${l.map(d => { const mb = (v, w, c) => v == null ? "-" : html`<span class="mbar"><i><b class="${v >= c ? "bad" : v >= w ? "warn" : ""}" style="width:${Math.min(100, Math.round(v))}%"></b></i><span class="mono sm">${Math.round(v)}%</span></span>`;
         return html`<tr class="click ${d.status === "down" ? "st-down" : d.status === "warn" ? "st-warn" : ""}" data-dev="${d.id}">${op ? html`<td class="chk"><input type="checkbox" class="rowchk" value="${d.id}" aria-label="${d.name}"></td>` : ""}<td>${dstat(d)}${d.in_maint ? html` <span class="chip c-degraded" title="${t("Maintenance")}">M</span>` : ""}</td><td><b>${d.name}</b></td><td class="mono">${d.ip}</td>
         <td class="c2">${t("cat_" + d.category)} · ${t("role_" + d.role)}</td><td>${d.site}</td><td class="c3">${d.vendor} ${d.model}</td><td class="c3">${(d.tags || []).map(x => html`<span class="tag">${x}</span> `)}</td><td>${score(d.health)}</td><td class="c2">${mb(d.cpu, 80, 92)}</td><td class="c2">${mb(d.mem, 85, 95)}</td><td>${d.alerts || ""}</td></tr>` })}</tbody></table></div>
-      ${l.length ? "" : html`<div class="empty">${t("No devices match")}</div>`}`.s;
+      ${l.length ? "" : html`<div class="empty">${S.site && allRows.length && !rows.length
+        ? html`<div>${t("No devices in site")} <b>${S.site}</b> (${allRows.length} ${t("devices in other sites")}).</div>${S.user.scope !== "own" ? html`<button class="btn sm pri" id="devAllSites" style="margin-top:10px">${t("Show all sites")}</button>` : ""}`
+        : t("No devices match")}</div>`}`.s;
+    $("#devAllSites", v)?.addEventListener("click", () => { S.site = ""; lsSet("node.site", ""); const selEl = $("#site"); if (selEl) selEl.value = ""; st.site = ""; load() });
     fbind(v, st, F, draw); ui = selUI(v);
     $$("[data-dev]", v).forEach(r => r.onclick = e => { if (!stopRow(e)) location.hash = "#/device/" + r.dataset.dev });
     NODE.enhanceTable($("#devtab", v), { id: "devices", columns: true, pageSize: 50 });
