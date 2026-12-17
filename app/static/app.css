@@ -183,9 +183,9 @@ td.wrap{white-space:normal}
 .topo-flt svg{width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
 .topo-flt select{border:0;background:transparent;color:var(--ink);font-size:calc(13px*var(--fs));font-weight:500;padding:5px 4px;min-width:165px;max-width:260px;outline:none;cursor:pointer}
 .topo-flt select option{background:var(--bg2);color:var(--ink)}
-.topo-hint{margin:-4px 0 12px;letter-spacing:.01em}
+.topo-hint{margin:-6px 0 8px;letter-spacing:.01em}
 .topo-wrap{position:relative}
-.topo-arch{display:flex;flex-direction:column;gap:18px}
+.topo-arch{display:flex;flex-direction:column;gap:14px}
 .topo-site-card{background:radial-gradient(circle at 1px 1px,var(--topo-dot) 1px,transparent 0) 0 0/24px 24px,linear-gradient(180deg,var(--topo-card2) 0%,var(--topo-card) 100%);border:1px solid var(--topo-border);border-radius:16px;overflow:hidden;box-shadow:0 12px 32px -18px rgba(0,0,0,.65)}
 .topo-site-hd{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:11px 18px;border-bottom:1px solid var(--topo-line);background:color-mix(in srgb,var(--topo-card2) 82%,transparent)}
 .topo-site-id{display:flex;align-items:center;gap:11px}
@@ -204,9 +204,9 @@ td.wrap{white-space:normal}
 :root[data-theme=light] .topo-health-pill.ok{color:#047857}
 :root[data-theme=light] .topo-health-pill.warn{color:#b45309}
 :root[data-theme=light] .topo-health-pill.bad{color:#b91c1c}
-.topo-stage-wrap{padding:6px 8px 4px;overflow-x:auto}
-.topo-stage{width:100%;height:auto;max-height:calc(100vh - 260px);display:block;min-width:560px;margin:0 auto}
-.topo-lh-txt{fill:var(--topo-lh);font:600 9.5px/1 var(--f-body);letter-spacing:1.2px;text-transform:uppercase;pointer-events:none}
+.topo-stage-wrap{padding:4px 6px 2px;overflow-x:auto}
+.topo-stage{width:100%;height:auto;max-height:calc(100vh - 230px);display:block;min-width:520px;margin:0 auto}
+.topo-lh-txt{fill:var(--topo-lh);font:600 9px/1 var(--f-body);letter-spacing:1.1px;text-transform:uppercase;pointer-events:none}
 .topo-lh-line{stroke:var(--topo-line);stroke-width:1}
 .topo-lk-g{cursor:pointer;transition:opacity .2s ease}
 .topo-lk-g.dim,.topo-lk-g.hov-dim{opacity:.18}

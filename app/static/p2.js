@@ -1,5 +1,9 @@
 /* Topology, Remote tools, SSH terminal */
 const ROLE_ICON = {
+  interchange: "M7 7h10l-3-3M17 17H7l3 3M17 7l-3 3M7 17l3-3",
+  edge: "M12 3l7 3v6c0 4-3 7-7 9-4-2-7-5-7-9V6zM9 12h6M12 9v6",
+  management: "M4 5h16v11H4zM9 20h6M12 16v4M8 9h8M8 12h5",
+  gate: "M4 20V9h4v11M16 20v-5h4v5M8 11l11-4M8 14.5l11-4",
   camera: "M4 8h11v8H4zM15 11l5-3v8l-5-3", nvr: "M4 6h16v5H4zM4 13h16v5H4zM8 8.5h.01M8 15.5h.01M12 8.5h4M12 15.5h4", pc: "M4 5h16v10H4zM9 19h6M12 15v4", sensor: "M12 12h.01M8.5 8.5a5 5 0 0 0 0 7M15.5 8.5a5 5 0 0 1 0 7M5.5 5.5a9 9 0 0 0 0 13M18.5 5.5a9 9 0 0 1 0 13", gateway: "M5 12a7 7 0 0 1 14 0M12 12v8M8 20h8", controller: "M5 6h14v12H5zM9 10h.01M12 10h3M9 14h6",
   core: "M12 3l7 4v10l-7 4-7-4V7zM9 12h6", firewall: "M12 3l7 3v6c0 4-3 7-7 9-4-2-7-5-7-9V6zM9 12h6M12 9v6", router: "M12 5v14M5 12h14M9 8l3-3 3 3M9 16l3 3 3-3M8 9l-3 3 3 3M16 9l3 3-3 3",
   distribution: "M5 9h14v6H5zM8 12h.01M11 12h.01M14 12h.01", access: "M5 9h14v6H5zM8 12h.01M11 12h.01M14 12h.01M17 12h.01", ap: "M12 17v.01M8.5 13.5a5 5 0 0 1 7 0M5.5 10.5a9 9 0 0 1 13 0", server: "M6 5h12v5H6zM6 14h12v5H6zM9 7.5h.01M9 16.5h.01", other: "M12 12h.01M7 12a5 5 0 1 0 10 0 5 5 0 0 0-10 0",
@@ -25,41 +29,43 @@ const linkBadgeText = l => {
   const lt = l.link_type || (l.proto === "sdwan" ? "sdwan" : "data");
   return (LINK_TYPE_META[lt] || LINK_TYPE_META.data).pill || "";
 };
+const DIRECT_LAYER = {
+  interchange: 0,
+  edge: 1, firewall: 1, router: 1, gateway: 1,
+  management: 2, controller: 2,
+  core: 3,
+  distribution: 4, access: 4, ap: 4,
+  gate: 5,
+};
 const topoLayer = n => {
   const role = (n.role || "other").toLowerCase();
+  if (role in DIRECT_LAYER) return DIRECT_LAYER[role];
   const txt = `${n.name || ""} ${n.model || ""} ${n.vendor || ""}`.toLowerCase();
   const tags = (n.tags || []).map(x => String(x).toLowerCase());
-  if (["firewall", "router", "gateway", "controller"].includes(role) ||
-      /panorama|ngfw|firewall|sangfor|forti|palo|iag|waf|mgmt|manage|gateway|router|\bisp\b/.test(txt) ||
-      tags.some(x => ["security", "mgmt", "isp", "edge"].includes(x))) return 0;
-  if (["core", "distribution", "access", "ap"].includes(role) ||
-      /switch|ruijie|aruba|comware|h3c|catalyst|nexus|mikrotik|\bcore\b|\bdist\b/.test(txt) ||
-      tags.some(x => ["core", "dist", "switch", "access"].includes(x))) return 1;
-  return 2;
+  if (/interchange|\bix\b|peering/.test(txt) || tags.includes("interchange")) return 0;
+  if (/ngfw|firewall|sangfor|forti|palo|iag|waf|\bedge\b|\bisp\b/.test(txt) || tags.some(x => ["edge", "security", "isp"].includes(x))) return 1;
+  if (/panorama|mgmt|manage|\bnms\b|controller/.test(txt) || tags.some(x => ["mgmt", "management"].includes(x))) return 2;
+  if (/\bcore\b/.test(txt) || tags.includes("core")) return 3;
+  if (/switch|ruijie|aruba|comware|h3c|catalyst|nexus|mikrotik|\bdist\b/.test(txt) || tags.some(x => ["dist", "distribution", "switch", "access"].includes(x))) return 4;
+  return 5;
 };
 const topoLayerRank = n => {
   const role = (n.role || "other").toLowerCase();
-  const txt = `${n.name || ""} ${n.model || ""}`.toLowerCase();
-  if (role === "firewall" || /ngfw|firewall|palo|forti/.test(txt)) return 0;
-  if (role === "router" || role === "gateway") return 1;
-  if (/panorama|mgmt|manage/.test(txt) || role === "controller") return 2;
-  if (/sangfor|iag|waf/.test(txt)) return 3;
-  if (role === "core") return 0;
-  if (role === "distribution") return 1;
-  if (role === "access") return 2;
-  if (role === "ap") return 3;
-  return 9;
+  const order = { interchange: 0, edge: 0, firewall: 1, router: 2, gateway: 3, management: 0, controller: 1, core: 0, distribution: 0, access: 1, ap: 2, gate: 0, server: 1, pc: 2, camera: 3, nvr: 4, sensor: 5, other: 9 };
+  return order[role] ?? 9;
 };
 const topoDeviceIcon = n => {
+  if (ROLE_ICON[n.role]) return ROLE_ICON[n.role];
   const txt = `${n.name || ""} ${n.model || ""}`.toLowerCase();
-  if (/panorama|mgmt|manage/.test(txt)) return "M4 5h16v11H4zM9 20h6M12 16v4M8 9h8M8 12h5";
+  if (/panorama|mgmt|manage/.test(txt)) return ROLE_ICON.management;
   if (/sangfor|iag|waf/.test(txt)) return "M12 3l7 3v5.5c0 4.2-3 7.3-7 9.5-4-2.2-7-5.3-7-9.5V6zM9 11h6M9 14h4";
-  return ROLE_ICON[n.role] || ROLE_ICON.other;
+  if (/gate|barrier|autogate|anpr/.test(txt)) return ROLE_ICON.gate;
+  return ROLE_ICON.other;
 };
 
 /* no links known: one box per site, boxes in order of region and name, devices inside ordered ISP/router, firewall, core, the rest */
 function clusterLayout(nodes, W) {
-  const order = { router: 0, firewall: 1, core: 2 }, g = new Map(); nodes.forEach(n => (g.get(n.site) || g.set(n.site, []).get(n.site)).push(n));
+  const order = { interchange: 0, edge: 1, firewall: 1, router: 1, management: 2, core: 3, distribution: 4, gate: 5 }, g = new Map(); nodes.forEach(n => (g.get(n.site) || g.set(n.site, []).get(n.site)).push(n));
   const sites = [...g.keys()].sort(), per = 4, cw = n => Math.min(n, per) * 140 + 48; let x = 20, y = 50, rowH = 0; const boxes = [];
   sites.forEach(s => {
     const l = g.get(s).sort((a, b) => (order[a.role] ?? 9) - (order[b.role] ?? 9) || a.name.localeCompare(b.name)), w = cw(l.length), h = Math.ceil(l.length / per) * 120 + 54;
@@ -382,9 +388,12 @@ NODE.pages.topology = async v => {
       return aRoot - bRoot || a.localeCompare(b);
     });
     const LAYER_TITLES = [
-      t("LAYER 1 — SECURITY & MANAGEMENT (EDGE / SECURITY)"),
-      t("LAYER 2 — DISTRIBUTION & ACCESS (SWITCHING LAYER)"),
-      t("LAYER 3 — SERVERS & ENDPOINTS"),
+      t("LAYER 1 — INTERCHANGE"),
+      t("LAYER 2 — EDGE"),
+      t("LAYER 3 — MANAGEMENT"),
+      t("LAYER 4 — CORE"),
+      t("LAYER 5 — DISTRIBUTION"),
+      t("LAYER 6 — GATE"),
     ];
 
     const cards = siteNames.map((siteName, sIdx) => {
@@ -397,28 +406,41 @@ NODE.pages.topology = async v => {
       const stCls = downDevs === 0 && upDevs === devs.length ? "ok" : upDevs === 0 && devs.length ? "bad" : "warn";
       const stTxt = stCls === "ok" ? t("Healthy") : stCls === "bad" ? t("Down") : t("Degraded");
 
-      /* Group devices into non-empty architectural layers */
-      const buckets = [[], [], []];
+      /* Group devices into the 6 architectural layers (non-empty layers shown in exact 1..6 order) */
+      const buckets = [[], [], [], [], [], []];
       devs.forEach(d => buckets[topoLayer(d)].push(d));
       buckets.forEach(arr => arr.sort((a, b) => topoLayerRank(a) - topoLayerRank(b) || a.name.localeCompare(b.name)));
       const activeLayers = buckets.map((arr, idx) => ({ idx, title: LAYER_TITLES[idx], devs: arr })).filter(L => L.devs.length);
 
-      const maxPerRow = 6;
+      /* Adaptive single-screen sizing based on number of active rows & widest layer */
+      const maxInAny = Math.max(1, ...activeLayers.map(L => L.devs.length));
+      const maxPerRow = maxInAny <= 6 ? 6 : maxInAny <= 8 ? 8 : 10;
+      const totalRows = activeLayers.reduce((sum, L) => sum + Math.ceil(L.devs.length / maxPerRow), 0);
       const maxCols = Math.max(3, ...activeLayers.map(L => Math.min(maxPerRow, L.devs.length)));
-      const W = Math.max(960, maxCols * 185);
-      const padX = 48;
+      const tier = totalRows <= 2
+        ? { r: 23, colW: 190, headGap: 52, rowGap: 112, footGap: 76, layerGap: 10, sc: 1.0 }
+        : totalRows === 3
+        ? { r: 20, colW: 180, headGap: 45, rowGap: 100, footGap: 66, layerGap: 8, sc: 0.92 }
+        : totalRows === 4
+        ? { r: 18, colW: 170, headGap: 40, rowGap: 88, footGap: 58, layerGap: 7, sc: 0.84 }
+        : totalRows === 5
+        ? { r: 16.5, colW: 162, headGap: 35, rowGap: 80, footGap: 52, layerGap: 6, sc: 0.78 }
+        : { r: 15, colW: 152, headGap: 32, rowGap: 72, footGap: 46, layerGap: 5, sc: 0.72 };
+
+      const W = Math.max(1060, maxCols * tier.colW);
+      const padX = 44;
       const pos = {};
       const layerHeaders = [];
-      let curY = 20;
+      let curY = 16;
 
       activeLayers.forEach((L, li) => {
-        if (li > 0) curY += 12;
+        if (li > 0) curY += tier.layerGap;
         layerHeaders.push({ y: curY, title: L.title });
         const rows = [];
         for (let i = 0; i < L.devs.length; i += maxPerRow) rows.push(L.devs.slice(i, i + maxPerRow));
-        curY += 62;
+        curY += tier.headGap;
         rows.forEach((row, ri) => {
-          if (ri > 0) curY += 126;
+          if (ri > 0) curY += tier.rowGap;
           const usable = W - padX * 2;
           const step = usable / Math.max(row.length, 1);
           row.forEach((d, ci) => {
@@ -426,9 +448,9 @@ NODE.pages.topology = async v => {
             pos[d.id] = { x, y: curY, _col: ci, _layer: L.idx, _row: ri };
           });
         });
-        curY += 86;
+        curY += tier.footGap;
       });
-      const H = Math.max(200, curY + 8);
+      const H = Math.max(190, curY + 6);
 
       /* Group parallel links between same pair */
       const pairCount = {}, pairSeen = {};
@@ -440,46 +462,52 @@ NODE.pages.topology = async v => {
         const { d, mx, my } = topoCurve(a, b, idx, pairCount[k]);
         const c = linkColor(l);
         const badge = linkBadgeText(l);
-        const bw = badge ? Math.max(46, badge.length * 6.8 + 18) : 0;
+        const bw = badge ? Math.max(42, badge.length * 6.4 + 16) : 0;
         const isLit = sel != null && (l.a === sel || l.b === sel);
         const isDim = sel != null && !isLit;
         return `<g class="topo-lk-g ${l.up ? "up" : "dn"} ${isLit ? "lit" : ""} ${isDim ? "dim" : ""}" data-lk="${l.id}">
           <path class="topo-lk-glow" d="${d}" stroke="${c}"/>
           <path class="topo-lk-flow ${l.up ? "" : "dn"}" d="${d}" stroke="${c}"/>
           <path class="topo-lk-hit" d="${d}"/>
-          ${badge ? `<g class="topo-lk-pill" transform="translate(${mx.toFixed(1)} ${my.toFixed(1)})">
-            <rect x="${(-bw / 2).toFixed(1)}" y="-10" width="${bw.toFixed(1)}" height="20" rx="6" stroke="${c}"/>
-            <text y="3.5" text-anchor="middle" fill="${c}">${esc(badge)}</text>
+          ${badge ? `<g class="topo-lk-pill" transform="translate(${mx.toFixed(1)} ${my.toFixed(1)}) scale(${tier.sc.toFixed(2)})">
+            <rect x="${(-bw / 2).toFixed(1)}" y="-9" width="${bw.toFixed(1)}" height="18" rx="5" stroke="${c}"/>
+            <text y="3.2" text-anchor="middle" fill="${c}">${esc(badge)}</text>
           </g>` : ""}
         </g>`;
       }).join("");
 
       const svgLayers = layerHeaders.map(lh => `
         <g class="topo-lh">
-          <text x="34" y="${lh.y}" class="topo-lh-txt">${esc(lh.title)}</text>
-          <line x1="34" y1="${lh.y + 8}" x2="${W - 34}" y2="${lh.y + 8}" class="topo-lh-line"/>
+          <text x="28" y="${lh.y}" class="topo-lh-txt">${esc(lh.title)}</text>
+          <line x1="28" y1="${lh.y + 6}" x2="${W - 28}" y2="${lh.y + 6}" class="topo-lh-line"/>
         </g>`).join("");
+
+      const r = tier.r, haloR = r + 5, spofR = r + 7.5, icScale = (r / 28).toFixed(2), icOff = (-12 * (r / 28)).toFixed(1);
+      const pillW = Math.round(r * 1.35), pillH = Math.max(11, Math.round(r * 0.56));
+      const nmY = (r + pillH * 0.5 + 13 * tier.sc).toFixed(1);
+      const subY = (r + pillH * 0.5 + 25 * tier.sc).toFixed(1);
+      const ipY = (r + pillH * 0.5 + 37 * tier.sc).toFixed(1);
 
       const svgNodes = devs.map(d => {
         const p = pos[d.id], c = stCol(d.status);
         const isSel = sel === d.id;
         const stLbl = d.status === "up" ? "UP" : d.status === "down" ? "DOWN" : d.status === "degraded" ? "WARN" : "UNK";
         const sub = d.model || t("role_" + d.role);
-        const shortName = d.name.length > 22 ? d.name.slice(0, 21) + "…" : d.name;
-        const shortSub = sub.length > 24 ? sub.slice(0, 23) + "…" : sub;
+        const shortName = d.name.length > 20 ? d.name.slice(0, 19) + "…" : d.name;
+        const shortSub = sub.length > 22 ? sub.slice(0, 21) + "…" : sub;
         return `<g class="topo-arch-nd ${isSel ? "sel" : ""} st-${d.status || "unknown"}" data-n="${d.id}" transform="translate(${p.x.toFixed(1)} ${p.y.toFixed(1)})">
-          <circle class="nd-halo" r="30" stroke="${c}" fill="${c}"/>
-          ${spof.has(d.id) ? `<circle r="33" fill="none" stroke="#f59e0b" stroke-width="1.3" stroke-dasharray="3 4" opacity=".85"/>` : ""}
-          <circle class="nd-body" r="24" stroke="${c}"/>
-          <g transform="translate(-10 -11) scale(.86)"><path class="nd-ic" d="${topoDeviceIcon(d)}"/></g>
-          <g transform="translate(0 23)">
-            <rect class="nd-pill" x="-16" y="-7.5" width="32" height="14" rx="7" fill="${c}"/>
-            <text class="nd-pill-t" y="2.4" text-anchor="middle">${stLbl}</text>
+          <circle class="nd-halo" r="${haloR.toFixed(1)}" stroke="${c}" fill="${c}"/>
+          ${spof.has(d.id) ? `<circle r="${spofR.toFixed(1)}" fill="none" stroke="#f59e0b" stroke-width="1.2" stroke-dasharray="3 4" opacity=".85"/>` : ""}
+          <circle class="nd-body" r="${r.toFixed(1)}" stroke="${c}"/>
+          <g transform="translate(${icOff} ${icOff}) scale(${icScale})"><path class="nd-ic" d="${topoDeviceIcon(d)}"/></g>
+          <g transform="translate(0 ${(r - 1).toFixed(1)})">
+            <rect class="nd-pill" x="${(-pillW / 2).toFixed(1)}" y="${(-pillH / 2).toFixed(1)}" width="${pillW}" height="${pillH}" rx="${(pillH / 2).toFixed(1)}" fill="${c}"/>
+            <text class="nd-pill-t" y="${(pillH * 0.22).toFixed(1)}" text-anchor="middle" style="font-size:${(7.8 * tier.sc).toFixed(1)}px">${stLbl}</text>
           </g>
-          ${d.alerts ? `<g transform="translate(19 -19)"><circle r="8" fill="#ef4444" stroke="var(--topo-node-bg)" stroke-width="1.8"/><text y="3" text-anchor="middle" class="nd-al-t">${d.alerts}</text></g>` : ""}
-          <text class="nd-name" y="45" text-anchor="middle">${esc(shortName)}</text>
-          <text class="nd-sub" y="59" text-anchor="middle">${esc(shortSub)}</text>
-          <text class="nd-ip" y="73" text-anchor="middle">${esc(d.ip)}</text>
+          ${d.alerts ? `<g transform="translate(${(r * 0.78).toFixed(1)} ${(-r * 0.78).toFixed(1)})"><circle r="${Math.max(6.5, r * 0.32).toFixed(1)}" fill="#ef4444" stroke="var(--topo-node-bg)" stroke-width="1.5"/><text y="2.6" text-anchor="middle" class="nd-al-t">${d.alerts}</text></g>` : ""}
+          <text class="nd-name" y="${nmY}" text-anchor="middle" style="font-size:${(11.2 * tier.sc).toFixed(1)}px">${esc(shortName)}</text>
+          <text class="nd-sub" y="${subY}" text-anchor="middle" style="font-size:${(9.6 * tier.sc).toFixed(1)}px">${esc(shortSub)}</text>
+          <text class="nd-ip" y="${ipY}" text-anchor="middle" style="font-size:${(9.4 * tier.sc).toFixed(1)}px">${esc(d.ip)}</text>
         </g>`;
       }).join("");
 

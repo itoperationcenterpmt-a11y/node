@@ -10,7 +10,7 @@ const val = v => Array.isArray(v) ? v.map(val).join("") : v instanceof Safe ? v.
 const html = (st, ...v) => new Safe(st.reduce((a, s, i) => a + s + (i < v.length ? val(v[i]) : ""), ""));
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
-const EN = { cat_network: "Network", cat_pc: "PC & Server", cat_cctv: "CCTV", cat_iot: "IoT", cat_other: "Other", role_nvr: "NVR / DVR", role_pc: "PC", role_ap: "Access point", ip_device: "Device", ip_used: "Used", ip_reserved: "Reserved", ip_discovered: "Discovered", ip_free: "Free", prob_duplicate: "Duplicate IP", prob_unregistered: "Not registered", prob_no_subnet: "Outside every subnet", prob_vlan_mismatch: "VLAN mismatch", kind_spof: "Single point of failure", kind_anomaly: "Anomaly", kind_capacity: "Capacity", kind_flapping: "Flapping", kind_noisy: "Noisy alerts", kind_discovery: "Discovery", kind_backup: "Backup", kind_security: "Security", kind_link: "Link", kind_site: "Site", kind_change: "Change", kind_loss: "Packet loss", kind_alert: "Alerts", kind_wifi: "Wi-Fi" };
+const EN = { cat_network: "Network", cat_pc: "PC & Server", cat_cctv: "CCTV", cat_iot: "IoT", cat_other: "Other", role_interchange: "Interchange", role_edge: "EDGE", role_management: "Management", role_core: "Core", role_distribution: "Distribution", role_gate: "Gate", role_nvr: "NVR / DVR", role_pc: "PC", role_ap: "Access point", ip_device: "Device", ip_used: "Used", ip_reserved: "Reserved", ip_discovered: "Discovered", ip_free: "Free", prob_duplicate: "Duplicate IP", prob_unregistered: "Not registered", prob_no_subnet: "Outside every subnet", prob_vlan_mismatch: "VLAN mismatch", kind_spof: "Single point of failure", kind_anomaly: "Anomaly", kind_capacity: "Capacity", kind_flapping: "Flapping", kind_noisy: "Noisy alerts", kind_discovery: "Discovery", kind_backup: "Backup", kind_security: "Security", kind_link: "Link", kind_site: "Site", kind_change: "Change", kind_loss: "Packet loss", kind_alert: "Alerts", kind_wifi: "Wi-Fi" };
 const t = s => (S.lang === "id" && NODE.ID[s]) || (/^(kind|role|cat|ip|prob)_/.test(s) ? (S.lang === "id" && NODE.ID[s]) || EN[s] || s.replace(/^\w+?_/, "").replace(/^./, c => c.toUpperCase()) : s);
 const lsGet = k => { try { return localStorage.getItem(k) } catch { return null } };
 const lsSet = (k, v) => { try { localStorage.setItem(k, v) } catch { } };
@@ -272,7 +272,7 @@ const entryOk = n => n[0] === "admin" ? S.user.role === "admin" : pagesOf(n).som
 const homeOf = n => pagesOf(n).find(menuOk) || n[3];
 const navOf = p => p === "device" ? "devices" : p === "map" ? "sites" : (p === "utilities" || p === "reference") ? "access" : Object.keys(TABS).find(k => TABS[k].some(x => x[0] === p)) || p;
 /* device classes: category -> roles, default service port that proves a device is alive when it drops ping */
-const CATS = { network: ["core", "distribution", "access", "firewall", "router", "ap", "other"], pc: ["pc", "server"], cctv: ["camera", "nvr"], iot: ["sensor", "gateway", "controller"], other: ["other"] };
+const CATS = { network: ["interchange", "edge", "management", "core", "distribution", "gate", "access", "firewall", "router", "ap", "other"], pc: ["pc", "server"], cctv: ["camera", "nvr"], iot: ["sensor", "gateway", "controller"], other: ["other"] };
 const CAT_PORT = { pc: 3389, cctv: 554, iot: 1883 };
 const BOTTOM = ["overview", "devices", "alerts", "sites"];
 let alertCount = 0;
