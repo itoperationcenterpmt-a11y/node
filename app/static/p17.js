@@ -30,13 +30,9 @@ const ID_CITIES = [
   ["Parepare", -4.0167, 119.6167, "Sulawesi"],
   ["Kendari", -3.9985, 122.5129, "Sulawesi"],
   ["Manado / Bitung", 1.4748, 124.8421, "Sulawesi"],
-  ["Ambon", -3.6954, 128.1814, "Maluku"],
-  ["Ternate", 0.7893, 127.3870, "Maluku"],
-  ["Sorong", -0.8762, 131.2558, "Papua"],
-  ["Jayapura", -2.5916, 140.6690, "Papua"],
 ];
 
-const ID_BOUNDS = { lonMin: 94.3, lonMax: 141.8, latMax: 6.6, latMin: -11.6, w: 1200, h: 480 };
+const ID_BOUNDS = { lonMin: 94.2, lonMax: 126.2, latMax: 6.5, latMin: -11.4, w: 1120, h: 630 };
 const idProj = (lat, lon) => [
   ((lon - ID_BOUNDS.lonMin) / (ID_BOUNDS.lonMax - ID_BOUNDS.lonMin)) * ID_BOUNDS.w,
   ((ID_BOUNDS.latMax - lat) / (ID_BOUNDS.latMax - ID_BOUNDS.latMin)) * ID_BOUNDS.h,
@@ -50,8 +46,20 @@ const loadIdPolygons = () => loadIdPolygons.p ||= fetch("/static/id-map.json")
   .then(r => r.ok ? r.json() : null)
   .then(j => {
     if (!j || !Array.isArray(j.rings)) return [];
-    /* Rings 38..170 in id-map.json are the 133 Natural Earth polygons of Indonesia (Sabang to Merauke). */
-    const idRings = j.rings.length > 170 ? j.rings.slice(38, 171) : j.rings;
+    /* Keep Indonesia Barat & Tengah only (Sumatera, Jawa, Bali, Nusa Tenggara, Kalimantan, Sulawesi); exclude Maluku & Papua. */
+    const idRings = (j.rings.length > 170 ? j.rings.slice(38, 171) : j.rings).filter(ring => {
+      let mnLon = Infinity, mxLon = -Infinity, mnLat = Infinity, mxLat = -Infinity;
+      for (let i = 0; i < ring.length; i++) {
+        const lo = ring[i][0], la = ring[i][1];
+        if (lo < mnLon) mnLon = lo;
+        if (lo > mxLon) mxLon = lo;
+        if (la < mnLat) mnLat = la;
+        if (la > mxLat) mxLat = la;
+      }
+      if (mxLon > 125.35) return false;
+      if (mnLon > 124.2 && mnLat > -3.5 && mxLat < 0) return false; // Sula / Taliabu (Maluku Utara)
+      return true;
+    });
     return idRings.map(ring => {
       let d = "";
       for (let i = 0; i < ring.length; i++) {
@@ -550,9 +558,9 @@ NODE.pages.geomap = async v => {
       }
     }
 
-    /* Graticule lines (subtle lon/lat reference grid over Indonesia) */
+    /* Graticule lines (subtle lon/lat reference grid over Sumatera–Sulawesi/NTT) */
     const grat = [
-      ...[100, 110, 120, 130, 140].map(lo => { const [x] = idProj(0, lo); return `<line x1="${x.toFixed(1)}" y1="0" x2="${x.toFixed(1)}" y2="${ID_BOUNDS.h}" class="gmap-grid"/>` }),
+      ...[100, 105, 110, 115, 120, 125].map(lo => { const [x] = idProj(0, lo); return `<line x1="${x.toFixed(1)}" y1="0" x2="${x.toFixed(1)}" y2="${ID_BOUNDS.h}" class="gmap-grid"/>` }),
       ...[5, 0, -5, -10].map(la => { const [, y] = idProj(la, 100); return `<line x1="0" y1="${y.toFixed(1)}" x2="${ID_BOUNDS.w}" y2="${y.toFixed(1)}" class="gmap-grid ${la === 0 ? "eq" : ""}"/>` }),
     ].join("");
 
@@ -936,7 +944,7 @@ NODE.pages.geomap = async v => {
       const [sx, sy] = loc(e);
       const mapX = (sx - vp.x) / vp.k, mapY = (sy - vp.y) / vp.k;
       const [lat, lon] = idUnproj(mapX, mapY);
-      if (lat < -12.5 || lat > 8 || lon < 94 || lon > 142.5) return toast(t("Click inside Indonesia territory"), true);
+      if (lat < -12.0 || lat > 7.5 || lon < 94 || lon > 126.5) return toast(t("Click inside Indonesia territory"), true);
       const draft = { ...(pickMode.draft || {}), lat, lon };
       pickMode = false;
       updatePickBanner();

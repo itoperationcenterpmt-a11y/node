@@ -51,15 +51,23 @@ NODE.addDeviceFrom = async (f, onDone) => {
   const m = modal(html`<h3>${t("Add device")}</h3><form id="af" class="grid g2" style="margin-top:12px">${fld("name", t("Name"), f.sys_name || f.hostname || f.ip, "text", "required")}${fld("ip", "IP", f.ip, "text", "required")}
     <label class="f"><span>${t("Device type")}</span><select name="category" id="acat" style="width:100%">${Object.keys(NODE.CATS).map(c => html`<option value="${c}" ${c === cat ? "selected" : ""}>${t("cat_" + c)}</option>`)}</select></label>
     <label class="f"><span>${t("Role")}</span><select name="role" id="arole" style="width:100%"></select></label>${siteField(f.site || S.site || "", { list: sites })}${fld("vendor", t("Vendor"), f.vendor)}${fld("check_port", t("Alive check port"), f.check_port ?? NODE.CAT_PORT[cat] ?? "", "number")}${fld("mac", "MAC", f.mac)}
+    ${NODE.snmpField ? NODE.snmpField(f.cred_id || "", cr) : ""}
     <div class="row" style="grid-column:1/-1;justify-content:flex-end"><button type="button" class="btn" data-act="closeModal">${t("Cancel")}</button><button class="btn pri">${t("Add")}</button></div></form>`);
   bindSiteField(m);
+  const snmpCtrl = NODE.bindSnmpField ? NODE.bindSnmpField(m) : { resolve: async () => f.cred_id || null };
   const roles = () => { const c = $("#acat", m).value; $("#arole", m).innerHTML = NODE.CATS[c].map(x => `<option value="${x}" ${x === role ? "selected" : ""}>${esc(t("role_" + x))}</option>`).join("") };
   $("#acat", m).onchange = e => { roles(); $("[name=check_port]", m).value = NODE.CAT_PORT[e.target.value] ?? "" }; roles();
   $("#af", m).onsubmit = async e => {
     e.preventDefault(); const b = Object.fromEntries(new FormData(e.target)); b.site = (b.site || "").trim(); b.check_port = b.check_port ? +b.check_port : null;
-    if (f.cred_id) { b.snmp_cred = f.cred_id; b.os_profile = f.os_profile || "generic"; b.model = f.model || "" }
+    if (f.os_profile) b.os_profile = f.os_profile;
+    if (f.model) b.model = f.model;
     const sn = (await api("/ipam/subnets")).find(s => s.cidr && ipIn(f.ip, s.cidr)); if (sn && sn.vlan_id) b.vlan = sn.vlan_id;
-    try { await post("/devices", b); S.metaAt = 0; loadSites().catch(() => { }); m.remove(); toast(t("Added")); onDone ? onDone(b) : NODE.route() } catch (er) { fail(er) }
+    try {
+      b.snmp_cred = await snmpCtrl.resolve();
+      const saved = await post("/devices", b);
+      if (saved?.id && b.snmp_cred) post("/devices/" + saved.id + "/poll").catch(() => { });
+      S.metaAt = 0; loadSites().catch(() => { }); m.remove(); toast(t("Added")); onDone ? onDone(b) : NODE.route();
+    } catch (er) { fail(er) }
   };
 };
 function ipIn(ip, cidr) { const [n, l] = cidr.split("/"), a = x => x.split(".").reduce((s, o) => s * 256 + +o, 0), mask = l == 0 ? 0 : (0xffffffff << (32 - l)) >>> 0; return ((a(ip) & mask) >>> 0) === ((a(n) & mask) >>> 0) }

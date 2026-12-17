@@ -27,6 +27,156 @@ NODE.pages.insights = async v => {
   draw();
 };
 
+function snmpField(curId, creds) {
+  const snmpCreds = (creds || []).filter(c => c.kind === "snmp");
+  const isAdmin = S.user?.role === "admin";
+  return html`<div class="snmp-box" data-snmp-wrap>
+    <div class="snmp-top">
+      <label class="f" style="flex:1;margin:0">
+        <span>SNMP <small class="mute">(${t("CPU, memory, interfaces & topology")})</small></span>
+        <select name="snmp_cred" data-snmp-sel style="width:100%">
+          <option value="">— ${t("No SNMP (ping / port only)")} —</option>
+          ${snmpCreds.map(c => html`<option value="${c.id}" ${String(c.id) === String(curId || "") ? "selected" : ""}>${c.name}</option>`)}
+          ${isAdmin ? html`<option value="__new__">${t("+ Create new SNMP credential…")}</option>` : ""}
+        </select>
+      </label>
+      <button type="button" class="btn sm" data-snmp-test style="align-self:flex-end;min-height:36px">${ic("radar")}${t("Test SNMP")}</button>
+    </div>
+    <div class="snmp-res hide" data-snmp-res></div>
+    ${isAdmin ? html`<div class="snmp-new hide" data-snmp-new>
+      <div class="snmp-grid">
+        <label class="f"><span>${t("SNMP version")}</span>
+          <select data-sf="version" style="width:100%"><option value="2c" selected>v2c</option><option value="1">v1</option><option value="3">v3</option></select>
+        </label>
+        <label class="f"><span>${t("SNMP port")}</span><input data-sf="port" type="number" min="1" max="65535" value="161" placeholder="161"></label>
+        <label class="f"><span>${t("Credential name")} <small class="mute">(${t("optional")})</small></span><input data-sf="cred_name" placeholder="SNMP v2c (public)"></label>
+      </div>
+      <div class="snmp-v2" data-snmp-v2>
+        <label class="f"><span>${t("Community string")}</span><input data-sf="community" placeholder="public" autocomplete="off"></label>
+      </div>
+      <div class="snmp-v3 hide" data-snmp-v3>
+        <div class="snmp-grid2">
+          <label class="f"><span>${t("SNMPv3 user")}</span><input data-sf="user" placeholder="snmpuser" autocomplete="off"></label>
+          <label class="f"><span>${t("Security level")}</span>
+            <select data-sf="level" style="width:100%"><option value="authPriv">authPriv</option><option value="authNoPriv">authNoPriv</option><option value="noAuthNoPriv">noAuthNoPriv</option></select>
+          </label>
+        </div>
+        <div class="snmp-grid2" data-snmp-auth>
+          <label class="f"><span>${t("Auth protocol")}</span>
+            <select data-sf="auth_proto" style="width:100%"><option value="SHA">SHA</option><option value="SHA-256">SHA-256</option><option value="SHA-512">SHA-512</option><option value="MD5">MD5</option></select>
+          </label>
+          <label class="f"><span>${t("Auth password")}</span><input data-sf="auth_pass" type="password" autocomplete="new-password"></label>
+        </div>
+        <div class="snmp-grid2" data-snmp-priv>
+          <label class="f"><span>${t("Priv protocol")}</span>
+            <select data-sf="priv_proto" style="width:100%"><option value="AES">AES</option><option value="AES-256">AES-256</option><option value="AES-192">AES-192</option><option value="DES">DES</option></select>
+          </label>
+          <label class="f"><span>${t("Priv password")}</span><input data-sf="priv_pass" type="password" autocomplete="new-password"></label>
+        </div>
+      </div>
+    </div>` : ""}
+  </div>`;
+}
+
+function bindSnmpField(root) {
+  const wrap = $("[data-snmp-wrap]", root);
+  if (!wrap) return { resolve: async () => null };
+  const sel = $("[data-snmp-sel]", wrap), box = $("[data-snmp-new]", wrap), resEl = $("[data-snmp-res]", wrap), testBtn = $("[data-snmp-test]", wrap);
+  const gf = k => $(`[data-sf="${k}"]`, wrap);
+
+  const readNewCred = () => {
+    const version = gf("version")?.value || "2c";
+    const portVal = (gf("port")?.value || "").trim();
+    const cred = { version };
+    if (portVal && +portVal !== 161) cred.port = +portVal;
+    if (version === "3") {
+      cred.user = (gf("user")?.value || "").trim();
+      cred.level = gf("level")?.value || "authPriv";
+      if (cred.level !== "noAuthNoPriv") {
+        cred.auth_proto = gf("auth_proto")?.value || "SHA";
+        cred.auth_pass = gf("auth_pass")?.value || "";
+      }
+      if (cred.level === "authPriv") {
+        cred.priv_proto = gf("priv_proto")?.value || "AES";
+        cred.priv_pass = gf("priv_pass")?.value || "";
+      }
+    } else {
+      cred.community = (gf("community")?.value || "").trim();
+    }
+    return cred;
+  };
+
+  const sync = () => {
+    const isNew = sel.value === "__new__";
+    if (box) box.classList.toggle("hide", !isNew);
+    if (isNew && box) {
+      const v3 = gf("version").value === "3";
+      $("[data-snmp-v2]", box).classList.toggle("hide", v3);
+      $("[data-snmp-v3]", box).classList.toggle("hide", !v3);
+      if (v3) {
+        const lvl = gf("level").value;
+        $("[data-snmp-auth]", box).classList.toggle("hide", lvl === "noAuthNoPriv");
+        $("[data-snmp-priv]", box).classList.toggle("hide", lvl !== "authPriv");
+      }
+    }
+    testBtn.disabled = !sel.value;
+  };
+  sel.addEventListener("change", () => { resEl.classList.add("hide"); sync() });
+  gf("version")?.addEventListener("change", sync);
+  gf("level")?.addEventListener("change", sync);
+  sync();
+
+  testBtn.onclick = async () => {
+    const host = ($("[name=ip]", root)?.value || "").trim();
+    if (!host) return toast(t("Enter IP / host first"), true);
+    const body = { host };
+    if (sel.value === "__new__") {
+      const cred = readNewCred();
+      if (cred.version !== "3" && !cred.community) return toast(t("Enter SNMP community string"), true);
+      if (cred.version === "3" && !cred.user) return toast(t("Enter SNMPv3 username"), true);
+      body.cred = cred;
+    } else if (sel.value) {
+      body.cred_id = +sel.value;
+    } else {
+      return;
+    }
+    testBtn.disabled = true;
+    resEl.className = "snmp-res";
+    resEl.textContent = t("Testing SNMP") + "…";
+    try {
+      const r = await post("/snmp/test", body);
+      resEl.className = "snmp-res ok";
+      const info = [r.sys_name, (r.sys_descr || "").slice(0, 90)].filter(Boolean).join(" · ");
+      resEl.textContent = `✓ ${t("SNMP connected")}${info ? " — " + info : ""}`;
+      const nameInp = $("[name=name]", root);
+      if (nameInp && !nameInp.value.trim() && r.sys_name) nameInp.value = r.sys_name;
+    } catch (er) {
+      resEl.className = "snmp-res err";
+      resEl.textContent = `✕ ${er.message}`;
+    } finally {
+      testBtn.disabled = !sel.value;
+    }
+  };
+
+  return {
+    async resolve() {
+      if (!sel.value) return null;
+      if (sel.value !== "__new__") return +sel.value;
+      const cred = readNewCred();
+      if (cred.version !== "3" && !cred.community) throw new Error(t("Enter SNMP community string"));
+      if (cred.version === "3" && !cred.user) throw new Error(t("Enter SNMPv3 username"));
+      const customName = (gf("cred_name")?.value || "").trim();
+      const autoName = cred.version === "3"
+        ? `SNMP v3 (${cred.user}${cred.port ? ":" + cred.port : ""})`
+        : `SNMP v${cred.version} (${cred.community}${cred.port ? ":" + cred.port : ""})`;
+      const saved = await post("/admin/credentials", { name: customName || autoName, kind: "snmp", data: cred });
+      return saved.id;
+    },
+  };
+}
+NODE.snmpField = snmpField;
+NODE.bindSnmpField = bindSnmpField;
+
 async function deviceForm(d) {
   const [cr, pr, sites] = await Promise.all([api("/admin/credentials"), api("/profiles"), loadSites()]); d = d || {};
   const opt = (arr, cur, f = x => x) => arr.map(x => html`<option value="${f(x)[0]}" ${String(f(x)[0]) === String(cur) ? "selected" : ""}>${f(x)[1]}</option>`);
@@ -40,19 +190,26 @@ async function deviceForm(d) {
     ${siteField(d.id ? d.site : (S.site || ""), { list: sites })}
     <label class="f"><span>${t("OS profile")}</span><select name="os_profile" style="width:100%">${opt(pr, d.os_profile || "generic", x => [x.key, x.name])}</select></label>
     <label class="f"><span>${t("Vendor")} / ${t("Model")}</span><input name="vendor" value="${d.vendor || ""}"></label>
-    <label class="f"><span>SNMP</span><select name="snmp_cred" style="width:100%"><option value="">-</option>${opt(cr.filter(c => c.kind === "snmp"), d.snmp_cred, x => [x.id, x.name])}</select></label>
     <label class="f"><span>SSH</span><select name="ssh_cred" style="width:100%"><option value="">-</option>${opt(cr.filter(c => c.kind === "ssh"), d.ssh_cred, x => [x.id, x.name])}</select></label>
+    ${snmpField(d.snmp_cred, cr)}
     <label class="f"><span>SSH port</span><input name="ssh_port" type="number" value="${d.ssh_port || 22}"></label><label class="f"><span>Telnet port</span><input name="telnet_port" type="number" value="${d.telnet_port || 23}"></label>
     <label class="f"><span>Web URL</span><input name="web_url" value="${d.web_url || ""}"></label><label class="f"><span>${t("Notes")}</span><input name="notes" value="${d.notes || ""}"></label>
     <div class="row" style="grid-column:1/-1;justify-content:flex-end"><button type="button" class="btn" data-act="closeModal">${t("Cancel")}</button><button class="btn pri">${t("Save")}</button></div></form>`);
   bindSiteField(m);
+  const snmpCtrl = bindSnmpField(m);
   const roles = () => { const c = $("#dcat", m).value; $("#drole", m).innerHTML = NODE.CATS[c].map(x => `<option value="${x}" ${x === d.role ? "selected" : ""}>${esc(t("role_" + x))}</option>`).join("") };
   $("#dcat", m).onchange = roles; roles();
   $("#df", m).onsubmit = async e => {
     e.preventDefault(); const b = Object.fromEntries(new FormData(e.target));
     b.site = (b.site || "").trim();
-    ["snmp_cred", "ssh_cred", "check_port", "vlan"].forEach(k => b[k] = b[k] ? +b[k] : null); ["ssh_port", "telnet_port", "rdp_port"].forEach(k => b[k] = +b[k]);
-    try { d.id ? await api("/devices/" + d.id, { method: "PATCH", body: b }) : await post("/devices", b); S.metaAt = 0; m.remove(); toast(t("Saved")); NODE.route() } catch (er) { fail(er) }
+    ["ssh_cred", "check_port", "vlan"].forEach(k => b[k] = b[k] ? +b[k] : null); ["ssh_port", "telnet_port", "rdp_port"].forEach(k => b[k] = +b[k]);
+    try {
+      b.snmp_cred = await snmpCtrl.resolve();
+      const saved = d.id ? await api("/devices/" + d.id, { method: "PATCH", body: b }) : await post("/devices", b);
+      const devId = d.id || saved?.id;
+      if (devId && b.snmp_cred) post("/devices/" + devId + "/poll").catch(() => { });
+      S.metaAt = 0; m.remove(); toast(t("Saved")); NODE.route();
+    } catch (er) { fail(er) }
   };
 }
 NODE.deviceForm = deviceForm;

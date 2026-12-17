@@ -97,7 +97,7 @@ function topoCurve(a, b, idx = 0, total = 1) {
     const colGap = Math.abs((b._col ?? 0) - (a._col ?? 0));
     cx = (a.x + b.x) / 2;
     if (colGap >= 2) {
-      cy = a.y - (88 + (colGap - 2) * 28) - Math.abs(spread);
+      cy = a.y - (64 + (colGap - 2) * 20) - Math.abs(spread);
     } else {
       cy = a.y + (spread || 0);
     }
@@ -403,22 +403,22 @@ NODE.pages.topology = async v => {
       buckets.forEach(arr => arr.sort((a, b) => topoLayerRank(a) - topoLayerRank(b) || a.name.localeCompare(b.name)));
       const activeLayers = buckets.map((arr, idx) => ({ idx, title: LAYER_TITLES[idx], devs: arr })).filter(L => L.devs.length);
 
-      const maxPerRow = 4;
+      const maxPerRow = 6;
       const maxCols = Math.max(3, ...activeLayers.map(L => Math.min(maxPerRow, L.devs.length)));
-      const W = Math.max(840, maxCols * 240);
-      const padX = 56;
+      const W = Math.max(960, maxCols * 185);
+      const padX = 48;
       const pos = {};
       const layerHeaders = [];
-      let curY = 26;
+      let curY = 20;
 
       activeLayers.forEach((L, li) => {
-        if (li > 0) curY += 16;
+        if (li > 0) curY += 12;
         layerHeaders.push({ y: curY, title: L.title });
         const rows = [];
         for (let i = 0; i < L.devs.length; i += maxPerRow) rows.push(L.devs.slice(i, i + maxPerRow));
-        curY += 86;
+        curY += 62;
         rows.forEach((row, ri) => {
-          if (ri > 0) curY += 168;
+          if (ri > 0) curY += 126;
           const usable = W - padX * 2;
           const step = usable / Math.max(row.length, 1);
           row.forEach((d, ci) => {
@@ -426,9 +426,9 @@ NODE.pages.topology = async v => {
             pos[d.id] = { x, y: curY, _col: ci, _layer: L.idx, _row: ri };
           });
         });
-        curY += 116;
+        curY += 86;
       });
-      const H = Math.max(250, curY + 12);
+      const H = Math.max(200, curY + 8);
 
       /* Group parallel links between same pair */
       const pairCount = {}, pairSeen = {};
@@ -465,21 +465,21 @@ NODE.pages.topology = async v => {
         const isSel = sel === d.id;
         const stLbl = d.status === "up" ? "UP" : d.status === "down" ? "DOWN" : d.status === "degraded" ? "WARN" : "UNK";
         const sub = d.model || t("role_" + d.role);
-        const shortName = d.name.length > 24 ? d.name.slice(0, 23) + "…" : d.name;
-        const shortSub = sub.length > 28 ? sub.slice(0, 27) + "…" : sub;
+        const shortName = d.name.length > 22 ? d.name.slice(0, 21) + "…" : d.name;
+        const shortSub = sub.length > 24 ? sub.slice(0, 23) + "…" : sub;
         return `<g class="topo-arch-nd ${isSel ? "sel" : ""} st-${d.status || "unknown"}" data-n="${d.id}" transform="translate(${p.x.toFixed(1)} ${p.y.toFixed(1)})">
-          <circle class="nd-halo" r="41" stroke="${c}" fill="${c}"/>
-          ${spof.has(d.id) ? `<circle r="44" fill="none" stroke="#f59e0b" stroke-width="1.5" stroke-dasharray="3 4" opacity=".85"/>` : ""}
-          <circle class="nd-body" r="34" stroke="${c}"/>
-          <g transform="translate(-14 -15) scale(1.16)"><path class="nd-ic" d="${topoDeviceIcon(d)}"/></g>
-          <g transform="translate(0 33)">
-            <rect class="nd-pill" x="-20" y="-9" width="40" height="17" rx="8.5" fill="${c}"/>
-            <text class="nd-pill-t" y="3" text-anchor="middle">${stLbl}</text>
+          <circle class="nd-halo" r="30" stroke="${c}" fill="${c}"/>
+          ${spof.has(d.id) ? `<circle r="33" fill="none" stroke="#f59e0b" stroke-width="1.3" stroke-dasharray="3 4" opacity=".85"/>` : ""}
+          <circle class="nd-body" r="24" stroke="${c}"/>
+          <g transform="translate(-10 -11) scale(.86)"><path class="nd-ic" d="${topoDeviceIcon(d)}"/></g>
+          <g transform="translate(0 23)">
+            <rect class="nd-pill" x="-16" y="-7.5" width="32" height="14" rx="7" fill="${c}"/>
+            <text class="nd-pill-t" y="2.4" text-anchor="middle">${stLbl}</text>
           </g>
-          ${d.alerts ? `<g transform="translate(27 -27)"><circle r="10" fill="#ef4444" stroke="var(--topo-node-bg)" stroke-width="2"/><text y="3.5" text-anchor="middle" class="nd-al-t">${d.alerts}</text></g>` : ""}
-          <text class="nd-name" y="61" text-anchor="middle">${esc(shortName)}</text>
-          <text class="nd-sub" y="79" text-anchor="middle">${esc(shortSub)}</text>
-          <text class="nd-ip" y="97" text-anchor="middle">${esc(d.ip)}</text>
+          ${d.alerts ? `<g transform="translate(19 -19)"><circle r="8" fill="#ef4444" stroke="var(--topo-node-bg)" stroke-width="1.8"/><text y="3" text-anchor="middle" class="nd-al-t">${d.alerts}</text></g>` : ""}
+          <text class="nd-name" y="45" text-anchor="middle">${esc(shortName)}</text>
+          <text class="nd-sub" y="59" text-anchor="middle">${esc(shortSub)}</text>
+          <text class="nd-ip" y="73" text-anchor="middle">${esc(d.ip)}</text>
         </g>`;
       }).join("");
 

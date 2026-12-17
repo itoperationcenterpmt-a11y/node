@@ -902,6 +902,42 @@ def r_snmp(b: Target, u=O):
     return {"rows": [list(map(str, r)) for r in items[:500]]}
 
 
+class SnmpTestIn(BaseModel):
+    host: str
+    cred_id: int | None = None
+    cred: dict | None = None
+
+
+@api.post("/snmp/test")
+def snmp_test(b: SnmpTestIn, u=O):
+    host = (b.host or "").strip()
+    if not netutil.valid_host(host):
+        raise HTTPException(400, "Invalid address")
+    if b.cred_id:
+        row = db.q1("SELECT data_enc FROM credentials WHERE id=%s AND kind='snmp'", (b.cred_id,))
+        if not row:
+            raise HTTPException(404, "SNMP credential not found")
+        c = security.dec(row["data_enc"])
+    elif b.cred:
+        c = dict(b.cred)
+        try:
+            snmp.validate_cred(c)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+    else:
+        raise HTTPException(400, "Select or configure an SNMP credential first")
+    try:
+        res = snmp.get(host, c, ["1.3.6.1.2.1.1.5.0", "1.3.6.1.2.1.1.1.0", "1.3.6.1.2.1.1.2.0"])
+    except snmp.SnmpError as e:
+        raise HTTPException(502, str(e))
+    return {
+        "ok": True,
+        "sys_name": res.get("1.3.6.1.2.1.1.5.0", ""),
+        "sys_descr": res.get("1.3.6.1.2.1.1.1.0", ""),
+        "sys_oid": res.get("1.3.6.1.2.1.1.2.0", ""),
+    }
+
+
 class Exec(BaseModel):
     device_ids: list[int]
     commands: list[str]
