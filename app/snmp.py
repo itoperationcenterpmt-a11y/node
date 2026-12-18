@@ -14,8 +14,38 @@ VALID_AUTH = {"MD5", "SHA", "SHA-224", "SHA-256", "SHA-384", "SHA-512"}
 VALID_PRIV = {"DES", "AES", "AES-192", "AES-256"}
 
 
+_VER_ALIAS = {"1": "1", "v1": "1", "2": "2c", "2c": "2c", "v2": "2c", "v2c": "2c", "3": "3", "v3": "3"}
+_LEVEL_ALIAS = {l.lower(): l for l in VALID_LEVELS}
+_AUTH_ALIAS = {"SHA1": "SHA", "SHA-1": "SHA", "SHA224": "SHA-224", "SHA256": "SHA-256", "SHA384": "SHA-384", "SHA512": "SHA-512"}
+_PRIV_ALIAS = {"AES128": "AES", "AES-128": "AES", "AES192": "AES-192", "AES256": "AES-256", "3DES": "DES"}
+
+
+def normalize_cred(cred: dict) -> dict:
+    """Return a cleaned copy: version '2'/'v2c'/2 -> '2c', case-insensitive level and protocols, empty port dropped."""
+    c = dict(cred or {})
+    v = str(c.get("version", "2c") or "2c").strip().lower()
+    c["version"] = _VER_ALIAS.get(v, v)
+    port = c.get("port")
+    if port in (None, "") or (isinstance(port, str) and not port.strip()):
+        c.pop("port", None)
+    elif isinstance(port, str):
+        c["port"] = port.strip()
+    for k in ("community", "user"):
+        if isinstance(c.get(k), str):
+            c[k] = c[k].strip()
+    if c["version"] == "3":
+        lvl = str(c.get("level") or "authPriv").strip()
+        c["level"] = _LEVEL_ALIAS.get(lvl.lower(), lvl)
+        ap = str(c.get("auth_proto") or "SHA").strip().upper()
+        c["auth_proto"] = _AUTH_ALIAS.get(ap, ap)
+        pp = str(c.get("priv_proto") or "AES").strip().upper()
+        c["priv_proto"] = _PRIV_ALIAS.get(pp, pp)
+    return c
+
+
 def validate_cred(cred: dict):
     """Validate SNMP credential fields against strict allowlists before saving or executing."""
+    cred = normalize_cred(cred)
     v = str(cred.get("version", "2c"))
     if v not in VALID_VERSIONS:
         raise ValueError("SNMP version must be 1, 2c, or 3")
@@ -34,6 +64,12 @@ def validate_cred(cred: dict):
             raise ValueError("Invalid SNMPv3 auth protocol")
         if lvl == "authPriv" and str(cred.get("priv_proto", "AES")).upper() not in VALID_PRIV:
             raise ValueError("Invalid SNMPv3 priv protocol")
+        if not cred.get("user"):
+            raise ValueError("SNMPv3 user is required")
+        if lvl != "noAuthNoPriv" and len(str(cred.get("auth_pass") or "")) < 8:
+            raise ValueError("SNMPv3 auth password must be at least 8 characters")
+        if lvl == "authPriv" and len(str(cred.get("priv_pass") or "")) < 8:
+            raise ValueError("SNMPv3 priv password must be at least 8 characters")
 
 
 def _target(host: str, cred: dict) -> str:
@@ -44,6 +80,7 @@ def _target(host: str, cred: dict) -> str:
 
 
 def _base(cred: dict, host: str, tool: str):
+    cred = normalize_cred(cred)
     try:
         validate_cred(cred)
     except ValueError as e:
@@ -89,7 +126,11 @@ def _run(cmd, timeout):
     except subprocess.TimeoutExpired:
         raise SnmpError("SNMP timeout")
     if p.returncode != 0 and not p.stdout.strip():
-        raise SnmpError((p.stderr or "SNMP error").strip().splitlines()[-1][:200])
+        lines = [ln.strip() for ln in (p.stderr or "").splitlines() if ln.strip()]
+        msg = lines[-1] if lines else f"SNMP error (exit code {p.returncode})"
+        if "Timeout" in msg or "No Response" in msg:
+            msg = "SNMP timeout: no response (check IP, community/user, UDP port 161 and the device's SNMP ACL)"
+        raise SnmpError(msg[:200])
     return p.stdout
 
 
