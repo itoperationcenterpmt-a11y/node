@@ -94,23 +94,25 @@ function layout(nodes, links, W, H) {
   }
 }
 
-/* Orient any link consistently upstream -> downstream so animated flows stay synchronized */
-function orientTopoLink(aDev, bDev, posA, posB, useDepth = false) {
+/* Orient every link consistently from upper layer -> lower layer so direction, link name, and ports always match */
+function orientTopoLink(link, aDev, bDev, posA, posB, useDepth = false) {
   let swap = false;
-  if (useDepth) {
-    const da = aDev?.depth ?? 999, db = bDev?.depth ?? 999;
-    if (da !== db) swap = db < da;
-  }
-  if (!useDepth || (aDev?.depth ?? 999) === (bDev?.depth ?? 999)) {
-    const la = posA?._layer ?? topoLayer(aDev || {}), lb = posB?._layer ?? topoLayer(bDev || {});
-    if (la !== lb) swap = lb < la;
-    else if (posA && posB && Math.abs(posA.y - posB.y) >= 12) swap = posB.y < posA.y;
-    else if (Boolean(aDev?.root) !== Boolean(bDev?.root)) swap = Boolean(bDev?.root);
-    else if (posA && posB && Math.abs(posA.x - posB.x) >= 4) swap = posB.x < posA.x;
-    else {
-      const ra = topoLayerRank(aDev || {}), rb = topoLayerRank(bDev || {});
-      if (ra !== rb) swap = rb < ra;
-    }
+  const la = posA?._layer ?? topoLayer(aDev || {}), lb = posB?._layer ?? topoLayer(bDev || {});
+  if (la !== lb) {
+    swap = lb < la;
+  } else if (useDepth && (aDev?.depth ?? 999) !== (bDev?.depth ?? 999)) {
+    swap = (bDev?.depth ?? 999) < (aDev?.depth ?? 999);
+  } else if (posA && posB && Math.abs(posA.y - posB.y) >= 12) {
+    swap = posB.y < posA.y;
+  } else if (Boolean(aDev?.root) !== Boolean(bDev?.root)) {
+    swap = Boolean(bDev?.root);
+  } else if (link?.src != null && (link.src === link.a || link.src === link.b)) {
+    swap = link.src === link.b;
+  } else if (posA && posB && Math.abs(posA.x - posB.x) >= 4) {
+    swap = posB.x < posA.x;
+  } else {
+    const ra = topoLayerRank(aDev || {}), rb = topoLayerRank(bDev || {});
+    if (ra !== rb) swap = rb < ra;
   }
   return swap
     ? { src: posB, dst: posA, srcDev: bDev, dstDev: aDev, swapped: true }
@@ -247,9 +249,14 @@ NODE.pages.topology = async v => {
       }
       return list;
     };
-    const aSel = existing ? existing.a : (preDevId || devs.find(d => devs.some(o => o.id !== d.id && siteOf(o) === siteOf(d)))?.id || devs[0]?.id);
+    const B = by();
+    const exOri = existing ? orientTopoLink(existing, B[existing.a], B[existing.b], null, null, false) : null;
+    const exSwapped = !!(exOri && exOri.swapped);
+    const aSel = existing ? (exSwapped ? existing.b : existing.a) : (preDevId || devs.find(d => devs.some(o => o.id !== d.id && siteOf(o) === siteOf(d)))?.id || devs[0]?.id);
     const initPeers = sameSitePeers(aSel);
-    const bSel = existing ? existing.b : initPeers[0]?.id;
+    const bSel = existing ? (exSwapped ? existing.a : existing.b) : initPeers[0]?.id;
+    const aPortVal = existing ? (exSwapped ? existing.b_port : existing.a_port) : "";
+    const bPortVal = existing ? (exSwapped ? existing.a_port : existing.b_port) : "";
     const ltSel = existing ? (existing.link_type || (existing.proto === "sdwan" ? "sdwan" : "data")) : "data";
     const devOpts = (list, cur) => list.length
       ? html`${list.map(d => html`<option value="${d.id}" ${d.id === cur ? "selected" : ""}>${d.name} (${d.ip} · ${d.site || "-"})</option>`)}`
@@ -288,11 +295,11 @@ NODE.pages.topology = async v => {
       <form id="lkf" ${srcMode === "auto" ? "hidden" : ""}>
         <div class="topo-form-row">
           <label class="f"><span>${t("Device A")}</span><select name="a_dev" id="lkDevA" required>${devOpts(devs, aSel)}</select></label>
-          <label class="f"><span>${t("Port A")} <small class="mute">(${t("optional")})</small></span><input name="a_port" value="${existing?.a_port || ""}" placeholder="eth1/1, Gi0/1…"></label>
+          <label class="f"><span>${t("Port A")} <small class="mute">(${t("optional")})</small></span><input name="a_port" value="${aPortVal || ""}" placeholder="eth1/1, Gi0/1…"></label>
         </div>
         <div class="topo-form-row">
           <label class="f"><span>${t("Device B")} <small class="mute">(${t("same site")})</small></span><select name="b_dev" id="lkDevB" required>${devOpts(initPeers, bSel)}</select></label>
-          <label class="f"><span>${t("Port B")} <small class="mute">(${t("optional")})</small></span><input name="b_port" value="${existing?.b_port || ""}" placeholder="Gi0/24, Port 1…"></label>
+          <label class="f"><span>${t("Port B")} <small class="mute">(${t("optional")})</small></span><input name="b_port" value="${bPortVal || ""}" placeholder="Gi0/24, Port 1…"></label>
         </div>
         <div class="topo-form-row">
           <label class="f"><span>${t("Flow type")}</span>
@@ -349,15 +356,17 @@ NODE.pages.topology = async v => {
         try {
           const r = await post("/topology/auto-connect", body);
           await load(false);
+          if (!m.isConnected) return;
           const needManual = [
             ...(r.unsupported || []).map(d => ({ ...d, why: t("No SNMP") })),
-            ...(r.no_neighbors || []).map(d => ({ ...d, why: t("No LLDP/CDP neighbors") })),
+            ...(r.offline || []).map(d => ({ ...d, why: t("Device down / offline") })),
+            ...(r.no_neighbors || []).map(d => ({ ...d, why: d.error || t("No LLDP/CDP neighbors") })),
           ];
           resBox.hidden = false;
           resBox.innerHTML = html`
             <div class="topo-auto-sum">
               <b>${r.links} ${t("links")}</b> ${t("connected automatically")}
-              <span class="mute">(${r.scanned} SNMP ${t("scanned")}${r.unmanaged ? ` · ${r.unmanaged} ${t("unmanaged")}` : ""})</span>
+              <span class="mute">(${r.scanned} SNMP ${t("scanned")}${r.offline?.length ? ` · ${r.offline.length} ${t("down")}` : ""}${r.unmanaged ? ` · ${r.unmanaged} ${t("unmanaged")}` : ""})</span>
             </div>
             ${needManual.length ? html`
               <div class="sm mute" style="margin:6px 0 4px">${t("Devices needing manual connection")} (${needManual.length}):</div>
@@ -374,8 +383,10 @@ NODE.pages.topology = async v => {
         } catch (err) {
           fail(err);
         } finally {
-          btn.disabled = false;
-          btn.innerHTML = `${ic("refresh").s}${esc(t("Connect automatically"))}`;
+          if (m.isConnected) {
+            btn.disabled = false;
+            btn.innerHTML = `${ic("refresh").s}${esc(t("Connect automatically"))}`;
+          }
         }
       };
     }
@@ -443,11 +454,11 @@ NODE.pages.topology = async v => {
         ${n.alerts ? html`<span class="tt-al">${n.alerts} alert</span>` : ""}
       </div>
       ${nLinks.length ? html`<div class="tt-lks">${nLinks.slice(0, 4).map(l => {
-        const peer = B[l.a === n.id ? l.b : l.a];
-        const lp = l.a === n.id ? l.a_port : l.b_port;
-        const rp = l.a === n.id ? l.b_port : l.a_port;
-        const pts_ = (lp || rp) ? ` (${lp || "—"} ↔ ${rp || "—"})` : "";
-        return html`<div class="tt-lk"><i style="background:${linkColor(l)}"></i><span>${peer?.name || "?"}${pts_}</span><b>${l.up ? (l.util ? Math.round(l.util) + "%" : "UP") : "DOWN"}</b></div>`;
+        const { srcDev, dstDev, swapped } = orientTopoLink(l, B[l.a], B[l.b], null, null, false);
+        const sp = swapped ? l.b_port : l.a_port;
+        const dp = swapped ? l.a_port : l.b_port;
+        const pts_ = (sp || dp) ? ` (${sp || "—"} → ${dp || "—"})` : "";
+        return html`<div class="tt-lk"><i style="background:${linkColor(l)}"></i><span>${srcDev?.name || "?"} → ${dstDev?.name || "?"}${pts_}</span><b>${l.up ? (l.util ? Math.round(l.util) + "%" : "UP") : "DOWN"}</b></div>`;
       })}${nLinks.length > 4 ? html`<div class="mute sm">+${nLinks.length - 4} ${t("more")}…</div>` : ""}</div>` : ""}
     `.s;
     tp.hidden = false;
@@ -456,7 +467,7 @@ NODE.pages.topology = async v => {
   const showLinkTip = (l, e) => {
     const tp = tipEl(), B = by(); if (!tp || !l) return;
     const rawA = B[l.a], rawB = B[l.b]; if (!rawA || !rawB) return;
-    const { srcDev: a, dstDev: b, swapped } = orientTopoLink(rawA, rawB, null, null, false);
+    const { srcDev: a, dstDev: b, swapped } = orientTopoLink(l, rawA, rawB, null, null, false);
     const ap = swapped ? l.b_port : l.a_port, bp = swapped ? l.a_port : l.b_port;
     const lt = l.link_type || (l.proto === "sdwan" ? "sdwan" : "data");
     const meta = LINK_TYPE_META[lt] || LINK_TYPE_META.data;
@@ -506,15 +517,16 @@ NODE.pages.topology = async v => {
       </div>
       ${nLinks.length ? nLinks.map(l => {
         const o = B[l.a === s.id ? l.b : l.a];
-        const lp = l.a === s.id ? l.a_port : l.b_port;
-        const rp = l.a === s.id ? l.b_port : l.a_port;
+        const { srcDev, dstDev, swapped } = orientTopoLink(l, B[l.a], B[l.b], null, null, false);
+        const sp = swapped ? l.b_port : l.a_port;
+        const dp = swapped ? l.a_port : l.b_port;
         const badge = linkBadgeText(l);
         return html`<div class="topo-nb-row">
           <div>
             <i class="topo-nb-dot" style="background:${linkColor(l)}"></i>
-            <a href="#" data-sel="${o.id}"><b>${o.name}</b></a>
+            <a href="#" data-sel="${o.id}"><b>${srcDev?.name || "?"} → ${dstDev?.name || "?"}</b></a>
             ${badge ? html`<span class="topo-nb-tag" style="border-color:${linkColor(l)};color:${linkColor(l)}">${badge}</span>` : ""}
-            <div class="sm mute">${lp || "—"} → ${rp || "—"}${l.util ? ` · ${Math.round(l.util)}%` : ""}</div>
+            <div class="sm mute">${sp || "—"} → ${dp || "—"}${l.util ? ` · ${Math.round(l.util)}%` : ""}</div>
           </div>
           ${canEdit ? html`<button class="btn sm" data-edlk="${l.id}" title="${t("Edit")}">${ic("edit")}</button>` : ""}
         </div>`;
@@ -618,7 +630,7 @@ NODE.pages.topology = async v => {
 
       const svgLinks = siteLinks.map(l => {
         const pa = pos[l.a], pb = pos[l.b]; if (!pa || !pb) return "";
-        const { src, dst } = orientTopoLink(B[l.a], B[l.b], pa, pb, false);
+        const { src, dst } = orientTopoLink(l, B[l.a], B[l.b], pa, pb, false);
         const k = `${l.a}-${l.b}`, idx = pairSeen[k] || 0; pairSeen[k] = idx + 1;
         const obstacles = devs.filter(d => d.id !== l.a && d.id !== l.b).map(d => pos[d.id]).filter(Boolean);
         const { d, mx, my } = topoCurve(src, dst, idx, pairCount[k], obstacles, tier.r + 14);
@@ -777,7 +789,7 @@ NODE.pages.topology = async v => {
     const B = by(), spof = new Set(data.spof.map(s => s.id ?? s)), el = $("#tp", v); if (!el) return;
     const ls = data.links.map(l => {
       const rawA = B[l.a], rawB = B[l.b]; if (!rawA || !rawB) return "";
-      const { src: a, dst: b } = orientTopoLink(rawA, rawB, rawA, rawB, true);
+      const { src: a, dst: b } = orientTopoLink(l, rawA, rawB, rawA, rawB, true);
       const c = linkColor(l), badge = linkBadgeText(l);
       const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
       const bw = badge ? Math.max(42, badge.length * 6.4 + 14) : 0;
@@ -878,7 +890,42 @@ NODE.pages.topology = async v => {
   const zoom = (f, cx, cy) => { const el = $("#tp", v).getBoundingClientRect(); cx = cx ?? el.width / 2; cy = cy ?? el.height / 2; const k = Math.max(.15, Math.min(4, vp.k * f)); vp.x = cx - (cx - vp.x) * k / vp.k; vp.y = cy - (cy - vp.y) * k / vp.k; vp.k = k; drawGraph() };
   $("#zi", v).onclick = () => zoom(1.3); $("#zo", v).onclick = () => zoom(1 / 1.3); $("#zf", v).onclick = () => { fit(); drawGraph() };
   $("#rl", v).onclick = () => { layout(data.nodes, data.links, Math.max(760, $("#tp", v).clientWidth), Math.max(500, $("#tp", v).clientHeight)); data.unmanaged.forEach((u, i) => { const p = by()[u.device_id]; if (p) { u.x = p.x + 68 + (i % 3) * 24; u.y = p.y + 92 } }); fit(); drawGraph() };
-  $("#rd", v).onclick = async () => { try { const { job } = await post("/topology/discover"); toast(t("Discovery started")); const tm = setInterval(async () => { const j = await api("/jobs/" + job); if (j.state !== "running") { clearInterval(tm); await load(false); toast(`${t("Done")}: ${j.links ?? 0} ${t("links")}`) } }, 2000) } catch (e) { fail(e) } };
+  let rdTimer = null;
+  const stopRd = () => {
+    if (rdTimer) { clearInterval(rdTimer); rdTimer = null }
+    const b = $("#rd", v);
+    if (b) { b.disabled = false; b.innerHTML = `${ic("refresh").s}${esc(t("Rediscover links"))}` }
+  };
+  $("#rd", v).onclick = async () => {
+    const b = $("#rd", v);
+    if (b.disabled) return;
+    b.disabled = true;
+    b.textContent = t("Discovering") + "…";
+    try {
+      const { job } = await post("/topology/discover");
+      toast(t("Discovery started"));
+      rdTimer = setInterval(async () => {
+        try {
+          const j = await api("/jobs/" + job);
+          if (j.state === "running") {
+            if (j.total) b.textContent = `${t("Discovering")} (${j.done ?? 0}/${j.total})…`;
+            return;
+          }
+          stopRd();
+          if (j.state === "error") return toast(j.error || t("Discovery failed"), true);
+          await load(false);
+          toast(`${t("Done")}: ${j.links ?? 0} ${t("links")}`);
+        } catch (er) {
+          stopRd();
+          fail(er);
+        }
+      }, 1500);
+    } catch (e) {
+      stopRd();
+      fail(e);
+    }
+  };
+  NODE.cleanup = () => { if (rdTimer) { clearInterval(rdTimer); rdTimer = null } };
 
   const sv = $("#sv", v), loc = e => { const r = sv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top] };
   sv.addEventListener("pointerdown", e => {

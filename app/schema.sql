@@ -282,6 +282,7 @@ CREATE INDEX IF NOT EXISTS shift_handovers_ts ON shift_handovers(created_at DESC
 ALTER TABLE config_snapshots ADD COLUMN IF NOT EXISTS is_golden boolean NOT NULL DEFAULT false;
 ALTER TABLE links ADD COLUMN IF NOT EXISTS label text NOT NULL DEFAULT '';
 ALTER TABLE links ADD COLUMN IF NOT EXISTS link_type text NOT NULL DEFAULT 'data';
+ALTER TABLE links ADD COLUMN IF NOT EXISTS src_dev int;
 CREATE TABLE IF NOT EXISTS site_links (
   id serial PRIMARY KEY,
   a_site text NOT NULL,
@@ -294,3 +295,33 @@ CREATE TABLE IF NOT EXISTS site_links (
   UNIQUE (a_site, b_site, link_type, label),
   CHECK (a_site < b_site)
 );
+CREATE TABLE IF NOT EXISTS soc_events (
+  id bigserial PRIMARY KEY,
+  ts timestamptz NOT NULL DEFAULT now(),
+  source text NOT NULL DEFAULT 'panorama',
+  log_type text NOT NULL DEFAULT 'threat',
+  subtype text NOT NULL DEFAULT '',
+  observer text NOT NULL DEFAULT '',
+  device_id int REFERENCES devices(id) ON DELETE SET NULL,
+  src_ip text NOT NULL DEFAULT '',
+  dst_ip text NOT NULL DEFAULT '',
+  src_port int,
+  dst_port int,
+  src_zone text NOT NULL DEFAULT '',
+  dst_zone text NOT NULL DEFAULT '',
+  src_country text NOT NULL DEFAULT '',
+  dst_country text NOT NULL DEFAULT '',
+  app text NOT NULL DEFAULT '',
+  url_category text NOT NULL DEFAULT '',
+  rule text NOT NULL DEFAULT '',
+  threat_name text NOT NULL DEFAULT '',
+  username text NOT NULL DEFAULT '',
+  severity text NOT NULL DEFAULT 'low',
+  action text NOT NULL DEFAULT '',
+  bytes bigint NOT NULL DEFAULT 0,
+  raw text NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS soc_events_ts ON soc_events(ts DESC);
+CREATE INDEX IF NOT EXISTS soc_events_type_ts ON soc_events(log_type, ts DESC);
+CREATE INDEX IF NOT EXISTS soc_events_sev_ts ON soc_events(severity, ts DESC);
+CREATE INDEX IF NOT EXISTS soc_events_obs_ts ON soc_events(observer, ts DESC);

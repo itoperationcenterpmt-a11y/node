@@ -36,7 +36,7 @@ NODE.adminSources = async el => {
       ${rows.length ? "" : html`<div class="empty">${t("No data source yet")}</div>`}`.s;
     $$("[data-t]", el).forEach(b => b.onclick = async () => { b.disabled = true; try { const r = await post(`/integrations/${b.dataset.t}/test`); toast((r.ok ? "OK: " : "") + r.detail, !r.ok) } catch (e) { fail(e) } b.disabled = false });
     $$("[data-s]", el).forEach(b => b.onclick = async () => { b.disabled = true; try { const r = await post(`/integrations/${b.dataset.s}/sync`); toast(r.last_detail, !r.last_ok) } catch (e) { fail(e) } draw() });
-    $$("[data-e]", el).forEach(b => b.onclick = () => form(rows.find(r => r.id == b.dataset.e) || { kind: "panorama", verify_tls: true, enabled: true, interval_min: 5, logs: ["system", "config", "threat"] }));
+    $$("[data-e]", el).forEach(b => b.onclick = () => form(rows.find(r => r.id == b.dataset.e) || { kind: "panorama", verify_tls: true, enabled: true, interval_min: 5, logs: ["threat", "traffic", "url", "globalprotect", "system", "config"] }));
   };
   const form = r => {
     const m = modal(html`<h3>${r.id ? t("Edit data source") : t("Add data source")}</h3><form id="if" class="grid g2" style="margin-top:10px">${fld("name", t("Name"), r.name, "text", "required")}
@@ -44,11 +44,11 @@ NODE.adminSources = async el => {
       <label class="f" style="grid-column:1/-1"><span>${t("Address")} (https://host[:port])</span><input name="url" value="${r.url || ""}" required></label>${fld("user", t("User"), r.user)}${fld("password", r.has_secret ? t("Password (empty keeps the stored one)") : t("Password"), "", "password", 'autocomplete="new-password"')}
       <label class="f" style="grid-column:1/-1"><span>${t("API key (Panorama, instead of user and password)")}</span><input name="api_key" type="password" autocomplete="new-password"></label>
       ${fld("interval_min", t("Run every (minutes)"), r.interval_min, "number", 'min="1" max="1440"')}${fld("tz", t("Time zone of the Panorama logs"), r.tz || "Asia/Jakarta")}
-      <div class="f"><span>${t("Panorama logs")}</span><div class="row sm">${["system", "config", "threat"].map(k => html`<label class="row"><input type="checkbox" name="log_${k}" style="width:auto;min-height:auto" ${(r.logs || []).includes(k) ? "checked" : ""}> ${k}</label>`)}</div></div>
+      <div class="f" style="grid-column:1/-1"><span>${t("Panorama logs")}</span><div class="row sm" style="flex-wrap:wrap">${["threat", "traffic", "url", "globalprotect", "system", "config"].map(k => html`<label class="row"><input type="checkbox" name="log_${k}" style="width:auto;min-height:auto" ${(r.logs || []).includes(k) ? "checked" : ""}> ${k}</label>`)}</div></div>
       <label class="row sm"><input type="checkbox" name="verify_tls" style="width:auto;min-height:auto" ${r.verify_tls ? "checked" : ""}> ${t("Check the TLS certificate")}</label><label class="row sm"><input type="checkbox" name="enabled" style="width:auto;min-height:auto" ${r.enabled ? "checked" : ""}> ${t("Enabled")}</label>
       <div class="row" style="grid-column:1/-1;justify-content:flex-end">${r.id ? html`<button type="button" class="btn dng" id="idel" style="margin-right:auto">${t("Delete")}</button>` : ""}<button type="button" class="btn" data-act="closeModal">${t("Cancel")}</button><button class="btn pri">${t("Save")}</button></div></form>`);
     $("#if", m).onsubmit = async e => { e.preventDefault(); const f = new FormData(e.target), b = { name: f.get("name"), kind: f.get("kind"), url: f.get("url"), user: f.get("user"), password: f.get("password"), api_key: f.get("api_key"), interval_min: +f.get("interval_min") || 5, tz: f.get("tz") || "Asia/Jakarta",
-      verify_tls: f.has("verify_tls"), enabled: f.has("enabled"), logs: ["system", "config", "threat"].filter(k => f.has("log_" + k)) };
+      verify_tls: f.has("verify_tls"), enabled: f.has("enabled"), logs: ["threat", "traffic", "url", "globalprotect", "system", "config"].filter(k => f.has("log_" + k)) };
       try { r.id ? await api("/integrations/" + r.id, { method: "PUT", body: b }) : await post("/integrations", b); m.remove(); toast(t("Saved")); draw() } catch (er) { fail(er) } };
     $("#idel", m)?.addEventListener("click", () => confirmBox(t("Delete this data source?"), async () => { try { await api("/integrations/" + r.id, { method: "DELETE" }); m.remove(); draw() } catch (e) { fail(e) } }));
   };

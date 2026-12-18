@@ -5,7 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
-from . import alerting, analyzer, backup as app_backup, bulk, chatops, clients, cmdb, dashboards, config, configure, db, desktop, discovery, duty, feed, flow, i18n, ifaces, importer, insight, integrations, ipam, maint, mine, monitor, people, sites, reports, netutil, notify, poller, security, seed, settings, siem, snmp, ssh, sso, topology
+from . import alerting, analyzer, backup as app_backup, bulk, chatops, clients, cmdb, dashboards, config, configure, db, desktop, discovery, duty, feed, flow, i18n, ifaces, importer, insight, integrations, ipam, maint, mine, monitor, people, sites, reports, netutil, notify, poller, security, seed, settings, siem, snmp, soc, ssh, sso, topology
 from .security import audit, need
 
 STATIC = pathlib.Path(__file__).parent / "static"
@@ -607,7 +607,7 @@ def topo(site: str = "", u=R):
             if n["id"] == r["device_id"]:
                 n["alerts"] = r["n"]
     keep = {n["id"] for n in nodes}
-    ls = [{"id": l["id"], "a": l["a_dev"], "b": l["b_dev"], "a_port": l["a_port"], "b_port": l["b_port"], "proto": l["proto"],
+    ls = [{"id": l["id"], "a": l["a_dev"], "b": l["b_dev"], "src": l.get("src_dev"), "a_port": l["a_port"], "b_port": l["b_port"], "proto": l["proto"],
            "label": l.get("label") or "", "link_type": l.get("link_type") or ("sdwan" if l["proto"] == "sdwan" else "data"),
            "util": max(util.get((l["a_dev"], l["a_port"]), 0), util.get((l["b_dev"], l["b_port"]), 0))}
           for l in links if l["a_dev"] in keep and l["b_dev"] in keep]
@@ -631,13 +631,13 @@ def topo_link_add(b: TopoLinkIn, request: Request, u=O):
         a_dev, b_dev, a_port, b_port, link_type, label = topology.normalize_link(b.a_dev, b.b_dev, b.a_port, b.b_port, b.link_type, b.label)
     except ValueError as e:
         raise HTTPException(400, str(e))
-    row = db.ex("""INSERT INTO links(a_dev, a_port, b_dev, b_port, proto, label, link_type)
-                   VALUES (%s,%s,%s,%s,'manual',%s,%s)
+    row = db.ex("""INSERT INTO links(a_dev, a_port, b_dev, b_port, proto, label, link_type, src_dev)
+                   VALUES (%s,%s,%s,%s,'manual',%s,%s,%s)
                    ON CONFLICT (a_dev, a_port, b_dev, b_port)
-                   DO UPDATE SET label=EXCLUDED.label, link_type=EXCLUDED.link_type, last_seen=now()
-                   RETURNING id, a_dev, b_dev, a_port, b_port, proto, label, link_type""",
-                (a_dev, a_port, b_dev, b_port, label, link_type))
-    audit(request, "topology.link.add", f"{da['name']} ↔ {db_['name']}", f"{link_type} {label}".strip())
+                   DO UPDATE SET label=EXCLUDED.label, link_type=EXCLUDED.link_type, src_dev=EXCLUDED.src_dev, last_seen=now()
+                   RETURNING id, a_dev, b_dev, a_port, b_port, proto, label, link_type, src_dev""",
+                (a_dev, a_port, b_dev, b_port, label, link_type, b.a_dev))
+    audit(request, "topology.link.add", f"{da['name']} → {db_['name']}", f"{link_type} {label}".strip())
     return row
 
 
@@ -648,11 +648,12 @@ def topo_link_edit(lid: int, b: TopoLinkPatch, request: Request, u=O):
         raise HTTPException(404, "Link not found")
     dev_or_404(cur["a_dev"], u)
     dev_or_404(cur["b_dev"], u)
-    na = b.a_dev if b.a_dev is not None else cur["a_dev"]
-    nb = b.b_dev if b.b_dev is not None else cur["b_dev"]
+    na = b.a_dev if b.a_dev is not None else (cur.get("src_dev") or cur["a_dev"])
+    nb = b.b_dev if b.b_dev is not None else (cur["b_dev"] if na == cur["a_dev"] else cur["a_dev"])
     da, db_ = dev_or_404(na, u), dev_or_404(nb, u)
-    ap = b.a_port if b.a_port is not None else cur["a_port"]
-    bp = b.b_port if b.b_port is not None else cur["b_port"]
+    cur_ap, cur_bp = (cur["a_port"], cur["b_port"]) if na == cur["a_dev"] else (cur["b_port"], cur["a_port"])
+    ap = b.a_port if b.a_port is not None else cur_ap
+    bp = b.b_port if b.b_port is not None else cur_bp
     lt = b.link_type if b.link_type is not None else (cur.get("link_type") or "data")
     lbl = b.label if b.label is not None else (cur.get("label") or "")
     try:
@@ -660,12 +661,12 @@ def topo_link_edit(lid: int, b: TopoLinkPatch, request: Request, u=O):
     except ValueError as e:
         raise HTTPException(400, str(e))
     try:
-        row = db.ex("""UPDATE links SET a_dev=%s, b_dev=%s, a_port=%s, b_port=%s, label=%s, link_type=%s, last_seen=now()
-                       WHERE id=%s RETURNING id, a_dev, b_dev, a_port, b_port, proto, label, link_type""",
-                    (a_dev, b_dev, a_port, b_port, label, link_type, lid))
+        row = db.ex("""UPDATE links SET a_dev=%s, b_dev=%s, a_port=%s, b_port=%s, label=%s, link_type=%s, src_dev=%s, last_seen=now()
+                       WHERE id=%s RETURNING id, a_dev, b_dev, a_port, b_port, proto, label, link_type, src_dev""",
+                    (a_dev, b_dev, a_port, b_port, label, link_type, na, lid))
     except Exception:
         raise HTTPException(409, "A link between these devices and ports already exists")
-    audit(request, "topology.link.edit", f"{da['name']} ↔ {db_['name']}", f"{link_type} {label}".strip())
+    audit(request, "topology.link.edit", f"{da['name']} → {db_['name']}", f"{link_type} {label}".strip())
     return row
 
 
@@ -1520,7 +1521,7 @@ async def terminal(ws: WebSocket, did: int, proto: str = "ssh"):
 
 
 app.websocket("/ws/desktop")(desktop.ws_desktop)
-for r_ in (analyzer.router, chatops.router, sso.router, ipam.router, duty.router, desktop.router, people.router, feed.router, reports.router, importer.router, app_backup.router, cmdb.router, siem.router, flow.router, monitor.router, maint.router, bulk.router, sites.router, ifaces.router, dashboards.router, clients.router, integrations.router, mine.router):
+for r_ in (analyzer.router, chatops.router, sso.router, ipam.router, duty.router, desktop.router, people.router, feed.router, reports.router, importer.router, app_backup.router, cmdb.router, siem.router, soc.router, flow.router, monitor.router, maint.router, bulk.router, sites.router, ifaces.router, dashboards.router, clients.router, integrations.router, mine.router):
     api.include_router(r_)
 app.include_router(api, prefix="/api")
 app.include_router(api, prefix="/api/v1", include_in_schema=False)

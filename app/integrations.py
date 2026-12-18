@@ -7,14 +7,14 @@ from concurrent.futures import ThreadPoolExecutor
 from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
-from . import config, db, netutil, security, siem
+from . import config, db, netutil, security, siem, soc
 from .security import audit, need
 
 log = config.log
 router = APIRouter()
 A, O, R = Depends(need("admin")), Depends(need("operator")), Depends(need("viewer"))
 KINDS = ("panorama", "ruckus")
-PAN_LOGS = ("system", "config", "threat")
+PAN_LOGS = ("system", "config", "threat", "traffic", "url", "globalprotect")
 SEV = {"critical": 2, "high": 3, "medium": 4, "low": 5, "informational": 6}
 _run = threading.Lock()
 
@@ -27,7 +27,7 @@ def _open(method, url, body=None, verify=True, timeout=40):
     req = urllib.request.Request(url, data=data, method=method, headers={"Content-Type": "application/json", "Accept": "application/json, application/xml"})
     try:
         with netutil.safe_urlopen(req, timeout=timeout, context=ctx) as r:
-            return r.status, r.read(16 * 1024 * 1024)
+            return r.status, r.read(64 * 1024 * 1024)
     except urllib.error.HTTPError as e:
         return e.code, e.read(1024 * 1024)
     except Exception as e:
@@ -94,7 +94,7 @@ def pan_info(src, sec) -> str:
     return f"{g('hostname')} · {g('model')} · PAN-OS {g('sw-version')} · serial {g('serial')}"
 
 
-PAGE = 5000  # the most PAN-OS returns for one log query
+PAGE = 1000  # smaller page keeps each PAN-OS XML response fast and well below the read cap
 
 
 def pan_logs(src, sec, key, kind, since: str, skip: int):
@@ -114,8 +114,16 @@ def pan_message(kind, e) -> tuple[int, str, str]:
     sev = SEV.get((e.get("severity") or "informational").lower(), 6)
     if kind == "config":
         return 6, "panorama-config", f"Config change by {e.get('admin', '?')}: {e.get('cmd', '')} {e.get('path', '')} ({e.get('result', '')})".strip()
-    if kind == "threat":
-        return sev, "panorama-threat", f"{e.get('subtype', 'threat')} {e.get('threatid') or e.get('thr_category') or ''} {e.get('src', '')} -> {e.get('dst', '')} app {e.get('app', '')} action {e.get('action', '')} rule {e.get('rule', '')}".strip()
+    if kind in ("threat", "url"):
+        return sev, f"panorama-{kind}", f"{e.get('subtype', kind)} {e.get('threatid') or e.get('category') or e.get('thr_category') or ''} {e.get('src', '')} -> {e.get('dst', '')} app {e.get('app', '')} action {e.get('action', '')} rule {e.get('rule', '')}".strip()
+    if kind == "traffic":
+        act = (e.get("action") or "").lower()
+        tsev = 4 if act in soc.DENY_ACTIONS else 6
+        return tsev, "panorama-traffic", f"traffic {act} {e.get('src', '')} -> {e.get('dst', '')} app {e.get('app', '')} zone {e.get('from', '')}->{e.get('to', '')} rule {e.get('rule', '')}".strip()
+    if kind == "globalprotect":
+        act = (e.get("status") or e.get("action") or "").lower()
+        gsev = 3 if "fail" in act or e.get("error") else 6
+        return gsev, "panorama-globalprotect", f"GlobalProtect {e.get('eventid') or e.get('stage') or ''} user {e.get('srcuser') or e.get('user') or '-'} {e.get('public_ip') or e.get('src', '')} ({act or 'ok'}) {e.get('error', '')}".strip()
     return sev, "panorama-system", f"{e.get('subtype', '')} {e.get('eventid', '')}: {e.get('opaque') or e.get('description') or ''}".strip()
 
 
@@ -127,18 +135,23 @@ def pan_zone(src):
 
 
 def pan_sync(src, sec) -> str:
-    """Pulls every log type forward from the cursor, page after page. The first run starts at the first day of this month. A run stops after 90 s and the next one follows within seconds, until the backlog is gone."""
-    tz, key, cur, total, more, stop = pan_zone(src), pan_key(src, sec), dict(src["cursor"] or {}), 0, False, time.time() + 90
-    if "v" not in cur:  # first run of this version: earlier pulls carried the pull time, not the log time, and were capped, so they are replaced
-        if cur:  # only a cursor from the earlier version has such events; a new integration must not touch another one's
+    """Pulls every log type forward from its cursor. First run starts at the last 24 hours so the SOC dashboard shows live data immediately.
+    Each log type gets its own time budget so a huge backlog in one type never starves the others."""
+    tz, key, cur, total, more = pan_zone(src), pan_key(src, sec), dict(src["cursor"] or {}), 0, False
+    logs = (src["options"] or {}).get("logs") or list(PAN_LOGS)
+    per_kind_budget = max(12.0, 90.0 / max(1, len(logs)))
+    if "v" not in cur:
+        if cur:
             db.ex("DELETE FROM events WHERE source='panorama'")
         cur = {"v": 2}
-    for kind in ((src["options"] or {}).get("logs") or list(PAN_LOGS)):
+    for kind in logs:
         c = cur.get(kind) or {}
-        since = c.get("t") or dt.datetime.now(tz).replace(day=1, hour=0, minute=0, second=0, microsecond=0).strftime("%Y/%m/%d %H:%M:%S")
+        since = c.get("t") or (dt.datetime.now(tz) - dt.timedelta(hours=24)).strftime("%Y/%m/%d %H:%M:%S")
         newest, seen, skip = c.get("t") or "", list(c.get("seen", [])), 0
+        kind_stop = time.time() + per_kind_budget
         while True:
             rows = pan_logs(src, sec, key, kind, since, skip)
+            soc_batch = []
             for e in rows:
                 t, k = e.get("receive_time", ""), f"{e.get('device_name', '')}:{e.get('seqno', '')}"
                 if t == c.get("t") and k in c.get("seen", []):
@@ -151,15 +164,21 @@ def pan_sync(src, sec) -> str:
                 except ValueError:
                     ts = None
                 siem.push("", "panorama", sev, e.get("device_name", ""), app, msg, ts=ts)
+                try:
+                    soc_batch.append(soc.parse_pan_xml(kind, e, ts=ts))
+                except Exception:
+                    pass
                 total += 1
                 if t > newest:
                     newest, seen = t, [k]
                 elif t == newest:
-                    seen.append(k)  # shortcut: only the last 500 ids of the newest second are kept, so a burst of more than 500 events in one second could repeat once
+                    seen.append(k)
+            if soc_batch:
+                soc.store_batch(soc_batch)
             if len(rows) < PAGE:
                 break
             skip += PAGE
-            if time.time() > stop:
+            if time.time() > kind_stop:
                 more = True
                 break
         if newest:
@@ -352,7 +371,7 @@ def _check(b: IntegIn):
     if b.kind not in KINDS or not b.name.strip() or not b.url.strip() or not 1 <= b.interval_min <= 1440:
         raise HTTPException(400, "A name, an address, a kind (panorama or ruckus) and an interval of 1 to 1440 minutes are required")
     if any(x not in PAN_LOGS for x in b.logs):
-        raise HTTPException(400, "Log types are system, config and threat")
+        raise HTTPException(400, "Log types are system, config, threat, traffic, url, and globalprotect")
 
 
 def _store(b: IntegIn, old=None):

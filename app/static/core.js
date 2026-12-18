@@ -49,6 +49,7 @@ const ICON = {
   plus: "M12 5v14M5 12h14", fit: "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5", close: "M6 6l12 12M18 6 6 18", dl: "M12 4v11M7 11l5 5 5-5M5 20h14",
   tv: "M2 5h20v13H2zM8 21h8M12 18v3", palette: "M12 3a9 9 0 1 0 0 18h1.5a2.5 2.5 0 0 0 0-5H12a2 2 0 0 1 0-4h4a5 5 0 0 0 0-10z",
   key: "M15 7a4 4 0 1 0-3.5 5.9L4 20.5V22h3v-2h2v-2h2l1.6-1.6A4 4 0 0 0 15 7z", inv: "M12 3l9 4.5-9 4.5-9-4.5zM3 12l9 4.5 9-4.5M3 16.5l9 4.5 9-4.5",
+  soc: "M12 3l8 3.5v5.5c0 4.6-3.3 8.1-8 9.5-4.7-1.4-8-4.9-8-9.5V6.5L12 3zM7.5 12h2.2l1.3-3 1.8 6 1.2-3h2.5",
 };
 const ic = n => raw(`<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICON[n] || ""}"/></svg>`);
 
@@ -245,6 +246,7 @@ const NAV = [
   ["geomap", "Map", "map", "geomap", "Operations"],
   ["alerts", "Alerts", "bell", "alerts", "Operations"],
   ["apps", "Monitor", "pulse", "ifaces", "Operations"],
+  ["soc", "SOC", "soc", "soc", "Operations"],
   ["siem", "Security", "lock", "siem", "Operations"],
   ["sites", "Inventory", "inv", "sites", "Infrastructure"],
   ["people", "Personnel", "users", "people", "Infrastructure"],
@@ -266,7 +268,7 @@ const TABS = {
   reports: [["reports", "Reports"], ["sla", "SLA Board"], ["import", "Import"]],
 };
 /* a role lists the pages it may open (S.user.menus, "*" = all). Admin is for the admin level only. */
-const menuOk = p => { const m = S.user.menus || ["*"]; return m.includes("*") || (p === "geomap" ? (m.includes("geomap") || m.includes("sites") || m.includes("topology")) : m.includes(p === "device" ? "devices" : p === "sla" ? "reports" : p === "handover" ? "people" : p === "sshlog" ? "ssh" : p)) };
+const menuOk = p => { const m = S.user.menus || ["*"]; return m.includes("*") || (p === "geomap" ? (m.includes("geomap") || m.includes("sites") || m.includes("topology")) : p === "soc" ? (m.includes("soc") || m.includes("siem")) : m.includes(p === "device" ? "devices" : p === "sla" ? "reports" : p === "handover" ? "people" : p === "sshlog" ? "ssh" : p)) };
 const pagesOf = n => TABS[n[0]] ? TABS[n[0]].map(x => x[0]) : [n[3]];
 const entryOk = n => n[0] === "admin" ? S.user.role === "admin" : pagesOf(n).some(menuOk);
 const homeOf = n => pagesOf(n).find(menuOk) || n[3];

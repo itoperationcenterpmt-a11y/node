@@ -79,13 +79,14 @@ def _target(host: str, cred: dict) -> str:
     return f"udp:{host}:{int(port)}" if port else host
 
 
-def _base(cred: dict, host: str, tool: str):
+def _base(cred: dict, host: str, tool: str, req_timeout: int | None = None, retries: int | None = None):
     cred = normalize_cred(cred)
     try:
         validate_cred(cred)
     except ValueError as e:
         raise SnmpError(str(e))
-    t, r = str(settings.get("snmp_timeout")), str(settings.get("snmp_retries"))
+    t = str(req_timeout if req_timeout is not None else settings.get("snmp_timeout"))
+    r = str(retries if retries is not None else settings.get("snmp_retries"))
     v = str(cred.get("version", "2c"))
     a = [tool, "-v", v, "-t", t, "-r", r, "-On", "-Oq", "-OU", "-Ot", "-Cc"] if tool != "snmpget" else [tool, "-v", v, "-t", t, "-r", r, "-On", "-Oq", "-OU", "-Ot"]
     if v == "3":
@@ -134,23 +135,23 @@ def _run(cmd, timeout):
     return p.stdout
 
 
-def get(host, cred, oids, timeout=15):
-    out = _run(_base(cred, host, "snmpget") + [o.lstrip(".") for o in oids], timeout)
+def get(host, cred, oids, timeout=15, req_timeout=None, retries=None):
+    out = _run(_base(cred, host, "snmpget", req_timeout=req_timeout, retries=retries) + [o.lstrip(".") for o in oids], timeout)
     return dict(_parse(out))
 
 
-def walk(host, cred, oid, timeout=40):
+def walk(host, cred, oid, timeout=40, req_timeout=None, retries=None):
     tool = "snmpbulkwalk" if str(cred.get("version", "2c")) != "1" else "snmpwalk"
-    base = _base(cred, host, tool)
+    base = _base(cred, host, tool, req_timeout=req_timeout, retries=retries)
     if tool == "snmpbulkwalk":
         base = base[:1] + ["-Cr20"] + base[1:]
     return _parse(_run(base + [oid.lstrip(".")], timeout))
 
 
-def table(host, cred, oid, timeout=40):
+def table(host, cred, oid, timeout=40, req_timeout=None, retries=None):
     """Walk a column and return {index_suffix: value}."""
     pre = oid.strip(".") + "."
-    return {o[len(pre):]: v for o, v in walk(host, cred, oid, timeout) if o.startswith(pre)}
+    return {o[len(pre):]: v for o, v in walk(host, cred, oid, timeout=timeout, req_timeout=req_timeout, retries=retries) if o.startswith(pre)}
 
 
 def to_int(v, default=0):

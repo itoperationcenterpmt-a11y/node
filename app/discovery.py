@@ -211,43 +211,103 @@ def start_scan(targets, cred_ids, register=True, user="", site: str = ""):
 
 
 # ---------- LLDP / CDP ----------
-def _local_ports(ip, c):
+def _local_ports(ip, c, timeout=10, req_timeout=2, retries=1):
     """ifIndex -> name map, preferring ifName."""
-    names = snmp.table(ip, c, IFNAME)
-    descr = snmp.table(ip, c, IFDESCR)
-    return {i: names.get(i) or descr.get(i) or f"if{i}" for i in set(names) | set(descr)}
+    names = snmp.table(ip, c, IFNAME, timeout=timeout, req_timeout=req_timeout, retries=retries)
+    if names:
+        return names
+    return snmp.table(ip, c, IFDESCR, timeout=timeout, req_timeout=req_timeout, retries=retries)
 
 
-def read_neighbors(ip, c):
-    """Return [{local, name, port, ip, mac, proto}] from LLDP, plus CDP when present."""
+def _cached_ports_map() -> dict[int, dict[str, str]]:
+    out: dict[int, dict[str, str]] = {}
+    for r in db.q("SELECT device_id, if_index, name FROM interfaces WHERE name <> ''"):
+        out.setdefault(r["device_id"], {})[str(r["if_index"])] = r["name"]
+    return out
+
+
+def _pick_remote_port(pid_val: str, pdesc_val: str) -> str:
+    """Prefer the real LLDP port ID (e.g. '1/1/1', 'GigabitEthernet1/0/3') over free-text descriptions ('Link to SWCore')."""
+    p, d = (pid_val or "").strip(), (pdesc_val or "").strip()
+    if p and not snmp.mac(p):
+        return p
+    return d or p
+
+
+def read_neighbors(ip, c, cached_ports: dict[str, str] | None = None, fast: bool = False):
+    """Return [{local, name, port, ip, mac, proto}] from LLDP, plus CDP when present.
+    Fails fast on unreachable SNMP targets and skips empty tables / redundant interface walks."""
+    wt = 8 if fast else 12
+    rt = 2
+    ret = 0 if fast else 1
+    # Quick SNMP liveness check (~2s max) so dead/blocked devices never stall 10+ walks
+    snmp.get(ip, c, ["1.3.6.1.2.1.1.3.0"], timeout=5, req_timeout=2, retries=0)
+
     out = []
-    ifn = _local_ports(ip, c)
+    ifn = dict(cached_ports or {})
+    ifn_fetched = False
+
+    def _port_name(lp: str, loc: dict | None = None) -> str:
+        nonlocal ifn, ifn_fetched
+        if lp in ifn:
+            return ifn[lp]
+        if loc and (loc.get(lp, {}).get("desc") or loc.get(lp, {}).get("id")):
+            return loc[lp].get("desc") or loc[lp].get("id")
+        if not ifn_fetched:
+            ifn_fetched = True
+            try:
+                ifn.update(_local_ports(ip, c, timeout=wt, req_timeout=rt, retries=ret))
+            except snmp.SnmpError:
+                pass
+        return ifn.get(lp) or (loc.get(lp, {}).get("desc") if loc else "") or (loc.get(lp, {}).get("id") if loc else "") or lp
+
+    # LLDP: probe sysName & portId first; skip remaining 5 walks when no LLDP neighbors exist
     try:
-        loc = {}
-        for col, key in ((4, "desc"), (3, "id")):
-            for idx, v in snmp.table(ip, c, f"{LLDP_LOC}.{col}").items():
-                loc.setdefault(idx, {})[key] = v
-        cols = {k: snmp.table(ip, c, f"{LLDP_REM}.{n}") for k, n in (("chassis", 5), ("pid", 7), ("pdesc", 8), ("sname", 9))}
-        addr = {}
-        for suffix in snmp.table(ip, c, LLDP_ADDR):
-            parts = suffix.split(".")
-            if len(parts) >= 9 and parts[3] == "1" and parts[4] == "4":
-                addr[".".join(parts[:3])] = ".".join(parts[5:9])
-        for idx in cols["sname"].keys() | cols["pid"].keys():
-            tm, lp, ri = (idx.split(".") + ["", "", ""])[:3]
-            lpn = ifn.get(lp) or loc.get(lp, {}).get("desc") or loc.get(lp, {}).get("id") or lp
-            out.append(dict(local=lpn, name=cols["sname"].get(idx, ""), port=cols["pdesc"].get(idx) or cols["pid"].get(idx, ""),
-                            ip=addr.get(idx, ""), mac=snmp.mac(cols["chassis"].get(idx, "")), proto="lldp"))
+        sname = snmp.table(ip, c, f"{LLDP_REM}.9", timeout=wt, req_timeout=rt, retries=ret)
+        pid = snmp.table(ip, c, f"{LLDP_REM}.7", timeout=wt, req_timeout=rt, retries=ret)
+        keys = sname.keys() | pid.keys()
+        if keys:
+            chassis = snmp.table(ip, c, f"{LLDP_REM}.5", timeout=wt, req_timeout=rt, retries=ret)
+            pdesc = snmp.table(ip, c, f"{LLDP_REM}.8", timeout=wt, req_timeout=rt, retries=ret)
+            addr = {}
+            try:
+                for suffix in snmp.table(ip, c, LLDP_ADDR, timeout=wt, req_timeout=rt, retries=ret):
+                    parts = suffix.split(".")
+                    if len(parts) >= 9 and parts[3] == "1" and parts[4] == "4":
+                        addr[".".join(parts[:3])] = ".".join(parts[5:9])
+            except snmp.SnmpError:
+                pass
+            loc = {}
+            need_loc = any((idx.split(".") + ["", ""])[1] not in ifn for idx in keys)
+            if need_loc:
+                for col, key in ((4, "desc"), (3, "id")):
+                    try:
+                        for idx, v in snmp.table(ip, c, f"{LLDP_LOC}.{col}", timeout=wt, req_timeout=rt, retries=ret).items():
+                            loc.setdefault(idx, {})[key] = v
+                    except snmp.SnmpError:
+                        pass
+            for idx in keys:
+                tm, lp, ri = (idx.split(".") + ["", "", ""])[:3]
+                lpn = _port_name(lp, loc)
+                out.append(dict(local=lpn, name=sname.get(idx, ""), port=_pick_remote_port(pid.get(idx, ""), pdesc.get(idx, "")),
+                                ip=addr.get(idx, ""), mac=snmp.mac(chassis.get(idx, "")), proto="lldp"))
     except snmp.SnmpError:
         pass
+
+    # CDP: probe deviceId first; skip port & address walks when no CDP neighbors exist
     try:
-        dev_id, port, address = snmp.table(ip, c, f"{CDP}.6"), snmp.table(ip, c, f"{CDP}.7"), snmp.table(ip, c, f"{CDP}.4")
-        for idx, name in dev_id.items():
-            raw = re.sub(r"[^0-9a-fA-F]", "", address.get(idx, ""))
-            nip = ".".join(str(int(raw[i:i + 2], 16)) for i in range(0, 8, 2)) if len(raw) == 8 else ""
-            out.append(dict(local=ifn.get(idx.split(".")[0], idx), name=name, port=port.get(idx, ""), ip=nip, mac="", proto="cdp"))
+        dev_id = snmp.table(ip, c, f"{CDP}.6", timeout=wt, req_timeout=rt, retries=ret)
+        if dev_id:
+            port = snmp.table(ip, c, f"{CDP}.7", timeout=wt, req_timeout=rt, retries=ret)
+            address = snmp.table(ip, c, f"{CDP}.4", timeout=wt, req_timeout=rt, retries=ret)
+            for idx, name in dev_id.items():
+                raw = re.sub(r"[^0-9a-fA-F]", "", address.get(idx, ""))
+                nip = ".".join(str(int(raw[i:i + 2], 16)) for i in range(0, 8, 2)) if len(raw) == 8 else ""
+                lp = idx.split(".")[0]
+                out.append(dict(local=_port_name(lp), name=name, port=port.get(idx, ""), ip=nip, mac="", proto="cdp"))
     except snmp.SnmpError:
         pass
+
     return out
 
 
@@ -266,28 +326,39 @@ def resolve(n: dict, devs: list, macs: dict):
     return None
 
 
-def store(did: int, nbrs: list, devs: list, macs: dict):
+def _looks_descr(port: str) -> bool:
+    return " " in (port or "").strip()
+
+
+def store(did: int, nbrs: list, devs: list, macs: dict, set_src: bool = False):
     seen_links, seen_un = 0, 0
     for n in nbrs:
         other = resolve(n, devs, macs)
         if other and other != did:
             a, b = (did, other) if did < other else (other, did)
-            lp = n["local"]
-            rp = n["port"]
+            lp = (n["local"] or "").strip()
+            rp = (n["port"] or "").strip()
             ap, bp = (lp, rp) if did == a else (rp, lp)
-            # a link already learnt from the other side (ports swapped) is refreshed instead of duplicated
+            # a link already learnt from the other side (ports swapped or description-style) is refreshed instead of duplicated
             ex = db.q1(
-                """SELECT id FROM links WHERE a_dev=%s AND b_dev=%s AND (
+                """SELECT id, a_port, b_port FROM links WHERE a_dev=%s AND b_dev=%s AND (
                        (a_port<>'' AND a_port=%s) OR (b_port<>'' AND b_port=%s) OR
                        (a_port<>'' AND b_port<>'' AND a_port=%s AND b_port=%s) OR
-                       (a_port='' AND b_port='' AND %s='' AND %s='')
-                   ) LIMIT 1""",
+                       (a_port='' AND b_port='' AND %s='' AND %s='') OR
+                       (proto IN ('lldp','cdp') AND (a_port LIKE '%% %%' OR b_port LIKE '%% %%'))
+                   ) ORDER BY id LIMIT 1""",
                 (a, b, ap, bp, bp, ap, ap, bp),
             )
             if ex:
-                db.ex("UPDATE links SET last_seen=now(), a_port=CASE WHEN a_port='' THEN %s ELSE a_port END, b_port=CASE WHEN b_port='' THEN %s ELSE b_port END WHERE id=%s", (ap, bp, ex["id"]))
+                nap = ap if (ap and (not ex["a_port"] or (_looks_descr(ex["a_port"]) and not _looks_descr(ap)))) else ex["a_port"]
+                nbp = bp if (bp and (not ex["b_port"] or (_looks_descr(ex["b_port"]) and not _looks_descr(bp)))) else ex["b_port"]
+                src_sql = "%s" if set_src else "COALESCE(src_dev, %s)"
+                try:
+                    db.ex(f"UPDATE links SET last_seen=now(), a_port=%s, b_port=%s, src_dev={src_sql} WHERE id=%s", (nap, nbp, did, ex["id"]))
+                except Exception:
+                    db.ex(f"UPDATE links SET last_seen=now(), src_dev={src_sql} WHERE id=%s", (did, ex["id"]))
             else:
-                db.ex("INSERT INTO links(a_dev,a_port,b_dev,b_port,proto) VALUES (%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING", (a, ap, b, bp, n["proto"]))
+                db.ex("INSERT INTO links(a_dev,a_port,b_dev,b_port,proto,src_dev) VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING", (a, ap, b, bp, n["proto"], did))
             seen_links += 1
         elif not other and (n["name"] or n["ip"]):
             db.ex("""INSERT INTO unmanaged_neighbors(device_id,local_port,remote_name,remote_port,remote_ip,remote_mac,proto) VALUES (%s,%s,%s,%s,%s,%s,%s)
@@ -297,39 +368,63 @@ def store(did: int, nbrs: list, devs: list, macs: dict):
     return seen_links, seen_un
 
 
+def _load_cred_map(cred_ids: list[int]) -> dict[int, dict]:
+    cred_map = {}
+    if not cred_ids:
+        return cred_map
+    for r in db.q("SELECT id, data_enc FROM credentials WHERE id = ANY(%s)", (cred_ids,)):
+        try:
+            cred_map[r["id"]] = security.dec(r["data_enc"])
+        except Exception:
+            pass
+    return cred_map
+
+
 def discover_links(jid: str | None = None):
-    """Walk every SNMP device and refresh its LLDP / CDP links. Logical links (proto sdwan, site) are not touched."""
+    """Walk every reachable SNMP device in parallel and refresh its LLDP / CDP links. Logical links (proto sdwan, site) are not touched."""
     job = JOBS.get(jid) if jid else None
-    devs = db.q("SELECT id,name,ip,sys_name,snmp_cred FROM devices WHERE enabled")
+    devs = db.q("SELECT id,name,ip,sys_name,status,snmp_cred FROM devices WHERE enabled")
     macs = {r["mac"]: r["device_id"] for r in db.q("SELECT mac, device_id FROM interfaces WHERE mac <> ''")}
-    real = [d for d in devs if d["snmp_cred"]]
+    ports_by_dev = _cached_ports_map()
+    real = [d for d in devs if d["snmp_cred"] and d["status"] != "down"]
+    cred_map = _load_cred_map(sorted({d["snmp_cred"] for d in real}))
     if job:
         job["total"] = len(real)
-    t0 = time.time()
     tot_l = tot_u = 0
-    for d in real:
+
+    def _probe(d):
+        c = cred_map.get(d["snmp_cred"])
+        if not c:
+            return d, [], "missing_cred"
         try:
-            c = security.dec(db.q1("SELECT data_enc FROM credentials WHERE id=%s", (d["snmp_cred"],))["data_enc"])
-            l, u = store(d["id"], read_neighbors(d["ip"], c), devs, macs)
-            tot_l, tot_u = tot_l + l, tot_u + u
+            return d, read_neighbors(d["ip"], c, cached_ports=ports_by_dev.get(d["id"]), fast=False), None
         except Exception as e:
             log.warning("neighbour discovery failed on %s: %s", d["name"], e)
-        if job:
-            job["done"] += 1
+            return d, [], str(e)
+
+    if real:
+        with ThreadPoolExecutor(max_workers=min(10, len(real))) as ex:
+            for d, nbrs, err in ex.map(_probe, real):
+                if not err and nbrs:
+                    l, u = store(d["id"], nbrs, devs, macs, set_src=False)
+                    tot_l, tot_u = tot_l + l, tot_u + u
+                if job:
+                    job["done"] += 1
     # links not seen for 3 rounds disappear; unmanaged neighbours older than 7 days too
     iv = float(settings.get("discovery_interval_hours"))
     db.ex("DELETE FROM links l USING devices a, devices b WHERE l.a_dev=a.id AND l.b_dev=b.id AND l.proto IN ('lldp','cdp') AND l.last_seen < now() - (%s * interval '1 hour')", (iv * 3,))
     db.ex("DELETE FROM unmanaged_neighbors WHERE last_seen < now() - interval '7 days'")
-    topology.infer_links()
+    inferred = topology.infer_links()
     if job:
-        job.update(state="done", links=tot_l, unmanaged=tot_u)
-    return tot_l, tot_u
+        job.update(state="done", links=tot_l + inferred, unmanaged=tot_u)
+    return tot_l + inferred, tot_u
 
 
 def auto_connect_links(site: str = "", device_id: int | None = None) -> dict:
     """Directly discover LLDP/CDP links for one device, one site, or all enabled devices, plus inferred logical links."""
-    devs = db.q("SELECT id,name,ip,sys_name,site,snmp_cred FROM devices WHERE enabled")
+    devs = db.q("SELECT id,name,ip,sys_name,site,status,snmp_cred FROM devices WHERE enabled")
     macs = {r["mac"]: r["device_id"] for r in db.q("SELECT mac, device_id FROM interfaces WHERE mac <> ''")}
+    ports_by_dev = _cached_ports_map()
     if device_id is not None:
         targets = [d for d in devs if d["id"] == device_id]
     elif site:
@@ -337,23 +432,18 @@ def auto_connect_links(site: str = "", device_id: int | None = None) -> dict:
     else:
         targets = list(devs)
 
-    supported = [d for d in targets if d["snmp_cred"]]
     unsupported = [d for d in targets if not d["snmp_cred"]]
-    cred_ids = sorted({d["snmp_cred"] for d in supported})
-    cred_map = {}
-    if cred_ids:
-        for r in db.q("SELECT id, data_enc FROM credentials WHERE id = ANY(%s)", (cred_ids,)):
-            try:
-                cred_map[r["id"]] = security.dec(r["data_enc"])
-            except Exception:
-                pass
+    # Skip devices already known DOWN during bulk scan (still probe when user explicitly picks 1 device)
+    offline = [d for d in targets if d["snmp_cred"] and d["status"] == "down" and device_id is None]
+    supported = [d for d in targets if d["snmp_cred"] and (d["status"] != "down" or device_id is not None)]
+    cred_map = _load_cred_map(sorted({d["snmp_cred"] for d in supported}))
 
     def _probe(d):
         c = cred_map.get(d["snmp_cred"])
         if not c:
-            return d, [], "missing_cred"
+            return d, [], "SNMP credential invalid (re-save in Admin > Credentials)"
         try:
-            return d, read_neighbors(d["ip"], c), None
+            return d, read_neighbors(d["ip"], c, cached_ports=ports_by_dev.get(d["id"]), fast=True), None
         except Exception as e:
             log.warning("auto-connect neighbour discovery failed on %s: %s", d["name"], e)
             return d, [], str(e)
@@ -361,12 +451,12 @@ def auto_connect_links(site: str = "", device_id: int | None = None) -> dict:
     tot_l = tot_u = 0
     no_neighbors = []
     if supported:
-        with ThreadPoolExecutor(max_workers=min(8, len(supported))) as ex:
+        with ThreadPoolExecutor(max_workers=min(10, len(supported))) as ex:
             for d, nbrs, err in ex.map(_probe, supported):
                 if err:
-                    no_neighbors.append({"id": d["id"], "name": d["name"], "ip": d["ip"], "site": d["site"] or ""})
+                    no_neighbors.append({"id": d["id"], "name": d["name"], "ip": d["ip"], "site": d["site"] or "", "error": err})
                     continue
-                l, u = store(d["id"], nbrs, devs, macs)
+                l, u = store(d["id"], nbrs, devs, macs, set_src=(device_id is not None))
                 tot_l += l
                 tot_u += u
                 if l == 0:
@@ -381,6 +471,7 @@ def auto_connect_links(site: str = "", device_id: int | None = None) -> dict:
         "unmanaged": tot_u,
         "scanned": len(supported),
         "unsupported": [{"id": d["id"], "name": d["name"], "ip": d["ip"], "site": d["site"] or ""} for d in unsupported],
+        "offline": [{"id": d["id"], "name": d["name"], "ip": d["ip"], "site": d["site"] or ""} for d in offline],
         "no_neighbors": no_neighbors,
     }
 
