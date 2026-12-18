@@ -326,65 +326,6 @@ def discover_links(jid: str | None = None):
     return tot_l, tot_u
 
 
-def auto_connect_links(site: str = "", device_id: int | None = None) -> dict:
-    """Directly discover LLDP/CDP links for one device, one site, or all enabled devices, plus inferred logical links."""
-    devs = db.q("SELECT id,name,ip,sys_name,site,snmp_cred FROM devices WHERE enabled")
-    macs = {r["mac"]: r["device_id"] for r in db.q("SELECT mac, device_id FROM interfaces WHERE mac <> ''")}
-    if device_id is not None:
-        targets = [d for d in devs if d["id"] == device_id]
-    elif site:
-        targets = [d for d in devs if (d["site"] or "") == site]
-    else:
-        targets = list(devs)
-
-    supported = [d for d in targets if d["snmp_cred"]]
-    unsupported = [d for d in targets if not d["snmp_cred"]]
-    cred_ids = sorted({d["snmp_cred"] for d in supported})
-    cred_map = {}
-    if cred_ids:
-        for r in db.q("SELECT id, data_enc FROM credentials WHERE id = ANY(%s)", (cred_ids,)):
-            try:
-                cred_map[r["id"]] = security.dec(r["data_enc"])
-            except Exception:
-                pass
-
-    def _probe(d):
-        c = cred_map.get(d["snmp_cred"])
-        if not c:
-            return d, [], "missing_cred"
-        try:
-            return d, read_neighbors(d["ip"], c), None
-        except Exception as e:
-            log.warning("auto-connect neighbour discovery failed on %s: %s", d["name"], e)
-            return d, [], str(e)
-
-    tot_l = tot_u = 0
-    no_neighbors = []
-    if supported:
-        with ThreadPoolExecutor(max_workers=min(8, len(supported))) as ex:
-            for d, nbrs, err in ex.map(_probe, supported):
-                if err:
-                    no_neighbors.append({"id": d["id"], "name": d["name"], "ip": d["ip"], "site": d["site"] or ""})
-                    continue
-                l, u = store(d["id"], nbrs, devs, macs)
-                tot_l += l
-                tot_u += u
-                if l == 0:
-                    no_neighbors.append({"id": d["id"], "name": d["name"], "ip": d["ip"], "site": d["site"] or ""})
-
-    inferred = topology.infer_links()
-    return {
-        "ok": True,
-        "links": tot_l + inferred,
-        "lldp_cdp_links": tot_l,
-        "inferred_links": inferred,
-        "unmanaged": tot_u,
-        "scanned": len(supported),
-        "unsupported": [{"id": d["id"], "name": d["name"], "ip": d["ip"], "site": d["site"] or ""} for d in unsupported],
-        "no_neighbors": no_neighbors,
-    }
-
-
 def start_links():
     jid = _job("links")
     threading.Thread(target=lambda: _guard(jid), daemon=True).start()

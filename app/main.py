@@ -680,24 +680,6 @@ def topo_link_del(lid: int, request: Request, u=O):
     return {"ok": True}
 
 
-class TopoAutoConnectIn(BaseModel):
-    site: str = ""
-    device_id: int | None = None
-
-
-@api.post("/topology/auto-connect")
-def topo_auto_connect(b: TopoAutoConnectIn, request: Request, u=O):
-    if b.device_id is not None:
-        d = dev_or_404(b.device_id, u)
-        res = discovery.auto_connect_links(device_id=d["id"])
-        audit(request, "topology.auto_connect", d["name"], f"links={res['links']} scanned={res['scanned']}")
-        return res
-    site = scoped(u, b.site)
-    res = discovery.auto_connect_links(site=site)
-    audit(request, "topology.auto_connect", site or "all", f"links={res['links']} scanned={res['scanned']}")
-    return res
-
-
 @api.post("/topology/discover")
 def topo_discover(request: Request, u=O):
     security.require_all_scope(u)
@@ -911,10 +893,8 @@ def r_snmp(b: Target, u=O):
         raise HTTPException(400, "Pick a device that has an SNMP credential")
     if not re.fullmatch(r"\.?[0-9]+(\.[0-9]+)*", b.oid):
         raise HTTPException(400, "OID must be numeric, for example 1.3.6.1.2.1.1.1.0")
+    c = security.dec(db.q1("SELECT data_enc FROM credentials WHERE id=%s", (d["snmp_cred"],))["data_enc"])
     try:
-        c = poller.cred(d["snmp_cred"])
-        if not c:
-            raise HTTPException(400, "SNMP credential not found")
         rows = snmp.walk(d["ip"], c, b.oid) if b.mode == "walk" else snmp.get(d["ip"], c, [b.oid])
     except snmp.SnmpError as e:
         raise HTTPException(502, str(e))
@@ -937,12 +917,9 @@ def snmp_test(b: SnmpTestIn, u=O):
         row = db.q1("SELECT data_enc FROM credentials WHERE id=%s AND kind='snmp'", (b.cred_id,))
         if not row:
             raise HTTPException(404, "SNMP credential not found")
-        try:
-            c = security.dec(row["data_enc"])
-        except Exception:
-            raise HTTPException(400, "SNMP credential cannot be decrypted (SECRET_KEY changed?). Re-enter it in Admin > Credentials.")
+        c = security.dec(row["data_enc"])
     elif b.cred:
-        c = snmp.normalize_cred(dict(b.cred))
+        c = dict(b.cred)
         try:
             snmp.validate_cred(c)
         except ValueError as e:
@@ -1243,7 +1220,6 @@ def cred_save(b: CredIn, request: Request, u=A):
     if b.kind not in ("snmp", "ssh"):
         raise HTTPException(400, "Kind must be snmp or ssh")
     if b.kind == "snmp":
-        b.data = snmp.normalize_cred(b.data)
         try:
             snmp.validate_cred(b.data)
         except ValueError as e:
