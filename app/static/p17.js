@@ -30,18 +30,24 @@ const ID_CITIES = [
   ["Parepare", -4.0167, 119.6167, "Sulawesi"],
   ["Kendari", -3.9985, 122.5129, "Sulawesi"],
   ["Manado / Bitung", 1.4748, 124.8421, "Sulawesi"],
-  ["Ambon", -3.6954, 128.1814, "Maluku"],
-  ["Ternate", 0.7893, 127.3870, "Maluku"],
-  ["Sorong", -0.8762, 131.2558, "Papua"],
-  ["Jayapura", -2.5916, 140.6690, "Papua"],
 ];
 
-const MAP_SCOPES = {
-  west: {
-    bounds: { lonMin: 94.2, lonMax: 126.2, latMax: 6.5, latMin: -11.4, w: 1120, h: 630 },
-    lons: [100, 105, 110, 115, 120, 125],
-    pick: { latMin: -12.0, latMax: 7.5, lonMin: 94.0, lonMax: 126.5 },
-    filterRing: ring => {
+const ID_BOUNDS = { lonMin: 94.2, lonMax: 126.2, latMax: 6.5, latMin: -11.4, w: 1120, h: 630 };
+const idProj = (lat, lon) => [
+  ((lon - ID_BOUNDS.lonMin) / (ID_BOUNDS.lonMax - ID_BOUNDS.lonMin)) * ID_BOUNDS.w,
+  ((ID_BOUNDS.latMax - lat) / (ID_BOUNDS.latMax - ID_BOUNDS.latMin)) * ID_BOUNDS.h,
+];
+const idUnproj = (x, y) => [
+  ID_BOUNDS.latMax - (y / ID_BOUNDS.h) * (ID_BOUNDS.latMax - ID_BOUNDS.latMin),
+  ID_BOUNDS.lonMin + (x / ID_BOUNDS.w) * (ID_BOUNDS.lonMax - ID_BOUNDS.lonMin),
+];
+
+const loadIdPolygons = () => loadIdPolygons.p ||= fetch("/static/id-map.json")
+  .then(r => r.ok ? r.json() : null)
+  .then(j => {
+    if (!j || !Array.isArray(j.rings)) return [];
+    /* Keep Indonesia Barat & Tengah only (Sumatera, Jawa, Bali, Nusa Tenggara, Kalimantan, Sulawesi); exclude Maluku & Papua. */
+    const idRings = (j.rings.length > 170 ? j.rings.slice(38, 171) : j.rings).filter(ring => {
       let mnLon = Infinity, mxLon = -Infinity, mnLat = Infinity, mxLat = -Infinity;
       for (let i = 0; i < ring.length; i++) {
         const lo = ring[i][0], la = ring[i][1];
@@ -53,46 +59,17 @@ const MAP_SCOPES = {
       if (mxLon > 125.35) return false;
       if (mnLon > 124.2 && mnLat > -3.5 && mxLat < 0) return false; // Sula / Taliabu (Maluku Utara)
       return true;
-    },
-  },
-  full: {
-    bounds: { lonMin: 94.3, lonMax: 141.8, latMax: 6.6, latMin: -11.6, w: 1200, h: 480 },
-    lons: [100, 110, 120, 130, 140],
-    pick: { latMin: -12.5, latMax: 8.0, lonMin: 94.0, lonMax: 142.5 },
-    filterRing: null,
-  },
-};
-
-const idProjB = (lat, lon, b) => [
-  ((lon - b.lonMin) / (b.lonMax - b.lonMin)) * b.w,
-  ((b.latMax - lat) / (b.latMax - b.latMin)) * b.h,
-];
-const idUnprojB = (x, y, b) => [
-  b.latMax - (y / b.h) * (b.latMax - b.latMin),
-  b.lonMin + (x / b.w) * (b.lonMax - b.lonMin),
-];
-
-const loadIdRings = () => loadIdRings.p ||= fetch("/static/id-map.json")
-  .then(r => r.ok ? r.json() : null)
-  .then(j => {
-    if (!j || !Array.isArray(j.rings)) return [];
-    /* Rings 38..170 in id-map.json are the 133 Natural Earth polygons of Indonesia (Sabang to Merauke). */
-    return j.rings.length > 170 ? j.rings.slice(38, 171) : j.rings;
+    });
+    return idRings.map(ring => {
+      let d = "";
+      for (let i = 0; i < ring.length; i++) {
+        const [x, y] = idProj(ring[i][1], ring[i][0]);
+        d += (i ? "L" : "M") + x.toFixed(1) + " " + y.toFixed(1);
+      }
+      return d + "Z";
+    });
   })
   .catch(() => []);
-
-const buildLandPaths = (rings, scopeKey) => {
-  const sc = MAP_SCOPES[scopeKey] || MAP_SCOPES.west;
-  const filtered = sc.filterRing ? rings.filter(sc.filterRing) : rings;
-  return filtered.map(ring => {
-    let d = "";
-    for (let i = 0; i < ring.length; i++) {
-      const [x, y] = idProjB(ring[i][1], ring[i][0], sc.bounds);
-      d += (i ? "L" : "M") + x.toFixed(1) + " " + y.toFixed(1);
-    }
-    return d + "Z";
-  });
-};
 
 const MAP_LINK_META = {
   sdwan: { color: "#10b981", pill: "SD-WAN", name: "SD-WAN / WAN" },
@@ -104,7 +81,7 @@ const MAP_LINK_META = {
 const mapLinkColor = l => l.down ? "#ef4444" : (MAP_LINK_META[l.link_type] || MAP_LINK_META.sdwan).color;
 const mapSiteColor = s => s.down > 0 ? "#ef4444" : s.status === "degraded" ? "#f59e0b" : s.status === "up" ? "#10b981" : "#38bdf8";
 
-function mapCurve(a, b, idx = 0, total = 1, bendBias = 0, obstacles = [], clearR = 22, bounds = MAP_SCOPES.west.bounds) {
+function mapCurve(a, b, idx = 0, total = 1, bendBias = 0, obstacles = [], clearR = 22) {
   const mx0 = (a[0] + b[0]) / 2, my0 = (a[1] + b[1]) / 2;
   const dx = b[0] - a[0], dy = b[1] - a[1];
   const dist = Math.hypot(dx, dy) || 1;
@@ -122,7 +99,7 @@ function mapCurve(a, b, idx = 0, total = 1, bendBias = 0, obstacles = [], clearR
       const t = i / steps, mt = 1 - t;
       const px = mt * mt * a[0] + 2 * mt * t * cx + t * t * b[0];
       const py = mt * mt * a[1] + 2 * mt * t * cy + t * t * b[1];
-      if (px < 8 || px > bounds.w - 8 || py < 8 || py > bounds.h - 8) pen += 300;
+      if (px < 8 || px > ID_BOUNDS.w - 8 || py < 8 || py > ID_BOUNDS.h - 8) pen += 300;
       for (let oi = 0; oi < obstacles.length; oi++) {
         const o = obstacles[oi];
         const d = Math.hypot(px - o[0], py - o[1]);
@@ -176,44 +153,19 @@ function mapCurve(a, b, idx = 0, total = 1, bendBias = 0, obstacles = [], clearR
 }
 
 NODE.pages.geomap = async v => {
-  let data = { sites: [], links: [] }, rawRings = [], landPaths = [], sel = null, pickMode = false, showLabels = true, alertMin = false, lastAlertKey = "", lastSig = "", busyLoad = false;
-  let mapScope = lsGet("node.map.scope") === "full" ? "full" : "west";
+  let data = { sites: [], links: [] }, landPaths = [], sel = null, pickMode = false, showLabels = true, alertMin = false, lastAlertKey = "", lastSig = "", busyLoad = false;
   let vp = { x: 0, y: 0, k: 1 };
   const pts = new Map(); let drag = null, pinch = 0;
   const canEdit = S.user && S.user.role !== "viewer" && S.user.scope !== "own";
   const siteBy = () => Object.fromEntries((data.sites || []).map(s => [s.name, s]));
   const linkBy = () => Object.fromEntries((data.links || []).filter(l => l.id != null).map(l => [l.id, l]));
-  const curScope = () => MAP_SCOPES[mapScope] || MAP_SCOPES.west;
-  const curBounds = () => curScope().bounds;
-  const idProj = (lat, lon) => idProjB(lat, lon, curBounds());
-  const idUnproj = (x, y) => idUnprojB(x, y, curBounds());
 
   const fitMap = () => {
     const el = $("#gmwrap", v); if (!el) return;
     const r = el.getBoundingClientRect(); if (!r.width || !r.height) return;
-    const b = curBounds();
-    const pad = Math.max(12, Math.min(24, Math.min(r.width, r.height) * 0.03));
-    const k = Math.min((r.width - pad * 2) / b.w, (r.height - pad * 2) / b.h);
-    vp = { k, x: (r.width - b.w * k) / 2, y: (r.height - b.h * k) / 2 };
-  };
-
-  const syncScopeUi = () => {
-    $$("[data-map-scope]", v).forEach(btn => {
-      const active = btn.dataset.mapScope === mapScope;
-      btn.classList.toggle("active", active);
-      btn.setAttribute("aria-pressed", active ? "true" : "false");
-    });
-  };
-
-  const setMapScope = scopeKey => {
-    const next = scopeKey === "full" ? "full" : "west";
-    if (next === mapScope && landPaths.length) { fitMap(); draw(); return }
-    mapScope = next;
-    lsSet("node.map.scope", mapScope);
-    landPaths = buildLandPaths(rawRings, mapScope);
-    syncScopeUi();
-    fitMap();
-    draw();
+    const pad = 20;
+    const k = Math.min((r.width - pad * 2) / ID_BOUNDS.w, (r.height - pad * 2) / ID_BOUNDS.h);
+    vp = { k, x: (r.width - ID_BOUNDS.w * k) / 2, y: (r.height - ID_BOUNDS.h * k) / 2 };
   };
 
   const openModalFs = content => {
@@ -243,7 +195,7 @@ NODE.pages.geomap = async v => {
         <div class="topo-form-row">
           <label class="f"><span>${t("Branch name")}</span><input name="name" id="gmName" value="${preset.name || ""}" placeholder="Branch Surabaya, Head Office…" required ${isEdit ? "readonly" : ""}></label>
           <label class="f"><span>${t("Indonesia city preset")} <small class="mute">(${t("optional")})</small></span>
-            <select id="gmCity"><option value="">— ${t("Choose city")} —</option>${ID_CITIES.filter(([, , , reg]) => mapScope === "full" || (reg !== "Maluku" && reg !== "Papua")).map(([c, la, lo, reg]) => html`<option value="${la},${lo},${reg}">${c}</option>`)}</select>
+            <select id="gmCity"><option value="">— ${t("Choose city")} —</option>${ID_CITIES.map(([c, la, lo, reg]) => html`<option value="${la},${lo},${reg}">${c}</option>`)}</select>
           </label>
         </div>
         <div class="topo-form-row">
@@ -606,11 +558,10 @@ NODE.pages.geomap = async v => {
       }
     }
 
-    /* Graticule lines (subtle lon/lat reference grid matching active map scope) */
-    const bnd = curBounds();
+    /* Graticule lines (subtle lon/lat reference grid over Sumatera–Sulawesi/NTT) */
     const grat = [
-      ...curScope().lons.map(lo => { const [x] = idProj(0, lo); return `<line x1="${x.toFixed(1)}" y1="0" x2="${x.toFixed(1)}" y2="${bnd.h}" class="gmap-grid"/>` }),
-      ...[5, 0, -5, -10].map(la => { const [, y] = idProj(la, 100); return `<line x1="0" y1="${y.toFixed(1)}" x2="${bnd.w}" y2="${y.toFixed(1)}" class="gmap-grid ${la === 0 ? "eq" : ""}"/>` }),
+      ...[100, 105, 110, 115, 120, 125].map(lo => { const [x] = idProj(0, lo); return `<line x1="${x.toFixed(1)}" y1="0" x2="${x.toFixed(1)}" y2="${ID_BOUNDS.h}" class="gmap-grid"/>` }),
+      ...[5, 0, -5, -10].map(la => { const [, y] = idProj(la, 100); return `<line x1="0" y1="${y.toFixed(1)}" x2="${ID_BOUNDS.w}" y2="${y.toFixed(1)}" class="gmap-grid ${la === 0 ? "eq" : ""}"/>` }),
     ].join("");
 
     /* Indonesia landmass ONLY */
@@ -659,7 +610,7 @@ NODE.pages.geomap = async v => {
     const svgLinks = orientedLinks.map(({ l, li, src, dst, pa, pb, bendBias }) => {
       const k = `${l.a}||${l.b}`, idx = pairSeen[k] || 0; pairSeen[k] = idx + 1;
       const obstacles = mapped.filter(s => s.name !== src.name && s.name !== dst.name).map(s => pinPts[s.name]);
-      const { d } = mapCurve(pa, pb, idx, pairCount[k], bendBias || 0, obstacles, clearR, bnd);
+      const { d } = mapCurve(pa, pb, idx, pairCount[k], bendBias || 0, obstacles, clearR);
       const c = mapLinkColor(l);
       const isLit = sel && (l.a === sel || l.b === sel);
       const isDim = sel && !isLit;
@@ -720,7 +671,7 @@ NODE.pages.geomap = async v => {
           let pen = ci * 0.25 + (c.far ? 6 : 0);
           for (const pb of pinBoxes) pen += boxArea(box, pb) * 6;
           for (const lb of placedBoxes) pen += boxArea(box, lb) * 10;
-          if (x0 < 6 || x1 > bnd.w - 6 || y0 < 6 || y1 > bnd.h - 6) pen += 500;
+          if (x0 < 6 || x1 > ID_BOUNDS.w - 6 || y0 < 6 || y1 > ID_BOUNDS.h - 6) pen += 500;
           if (pen < bestScore) { bestScore = pen; best = c; bestBox = box }
           if (pen < 1.2) break;
         }
@@ -862,9 +813,6 @@ NODE.pages.geomap = async v => {
           <button class="btn sm" id="gmzo" title="${t("Zoom out")}"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
           <button class="btn sm" id="gmzf" title="${t("Reset view")}"><svg viewBox="0 0 24 24"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8"/></svg></button>
           <button class="btn sm" id="gmfs" title="${t("Fullscreen")}">${ic("fit")}</button>
-          <div class="gmap-ctl-sep" aria-hidden="true"></div>
-          <button type="button" class="btn sm gmap-scope-btn" data-map-scope="west" title="${t("Sumatera – Sulawesi Map")}">REG</button>
-          <button type="button" class="btn sm gmap-scope-btn" data-map-scope="full" title="${t("All Indonesia Map")}">ID</button>
         </div>
         <aside class="gmap-alert-box" id="gmalert" hidden></aside>
         <div class="leg gmap-leg">
@@ -966,8 +914,6 @@ NODE.pages.geomap = async v => {
   $("#gmzi", v).onclick = () => zoom(1.35);
   $("#gmzo", v).onclick = () => zoom(1 / 1.35);
   $("#gmzf", v).onclick = () => { fitMap(); draw() };
-  $$("[data-map-scope]", v).forEach(btn => btn.onclick = () => setMapScope(btn.dataset.mapScope));
-  syncScopeUi();
 
   sv.addEventListener("pointerdown", e => {
     if (!pickMode && (e.target.closest("[data-ms]") || e.target.closest("[data-li]"))) return;
@@ -998,8 +944,7 @@ NODE.pages.geomap = async v => {
       const [sx, sy] = loc(e);
       const mapX = (sx - vp.x) / vp.k, mapY = (sy - vp.y) / vp.k;
       const [lat, lon] = idUnproj(mapX, mapY);
-      const pk = curScope().pick;
-      if (lat < pk.latMin || lat > pk.latMax || lon < pk.lonMin || lon > pk.lonMax) return toast(t("Click inside Indonesia territory"), true);
+      if (lat < -12.0 || lat > 7.5 || lon < 94 || lon > 126.5) return toast(t("Click inside Indonesia territory"), true);
       const draft = { ...(pickMode.draft || {}), lat, lon };
       pickMode = false;
       updatePickBanner();
@@ -1016,7 +961,7 @@ NODE.pages.geomap = async v => {
   const ro = new ResizeObserver(entries => {
     const cr = entries[0]?.contentRect;
     if (!cr || cr.width < 50 || cr.height < 50) return;
-    if (!pts.size && (Math.abs(cr.width - lastW) > 2 || Math.abs(cr.height - lastH) > 2)) {
+    if (!pts.size && (Math.abs(cr.width - lastW) > 10 || Math.abs(cr.height - lastH) > 10)) {
       lastW = cr.width; lastH = cr.height;
       fitMap(); draw();
     }
@@ -1029,8 +974,7 @@ NODE.pages.geomap = async v => {
     if (document.fullscreenElement === card) { try { document.exitFullscreen() } catch { } }
   };
 
-  rawRings = await loadIdRings();
-  landPaths = buildLandPaths(rawRings, mapScope);
+  landPaths = await loadIdPolygons();
   await load(true, true);
   every(6, async () => { if (!pts.size && !pickMode) await load(false) });
 };

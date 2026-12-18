@@ -22,7 +22,7 @@ def normalize_link(a_dev: int, b_dev: int, a_port: str = "", b_port: str = "", l
 
 
 def load():
-    devs = {d["id"]: d for d in db.q("SELECT id,name,ip,role,site,status,vendor,model,enabled,tags,(snmp_cred IS NOT NULL) AS has_snmp FROM devices")}
+    devs = {d["id"]: d for d in db.q("SELECT id,name,ip,role,site,status,vendor,model,enabled,tags FROM devices")}
     adj = {i: {} for i in devs}
     links = db.q("SELECT * FROM links")
     for l in links:

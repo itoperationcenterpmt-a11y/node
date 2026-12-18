@@ -77,12 +77,7 @@ def cred(cid):
     if not cid:
         return None
     r = db.q1("SELECT data_enc FROM credentials WHERE id=%s", (cid,))
-    if not r:
-        return None
-    try:
-        return security.dec(r["data_enc"])
-    except Exception:
-        raise snmp.SnmpError("SNMP credential cannot be decrypted (SECRET_KEY changed?). Re-enter it in Admin > Credentials.")
+    return security.dec(r["data_enc"]) if r else None
 
 
 # ---------- real devices ----------
@@ -173,11 +168,7 @@ def poll_real(dev, tick):
         if r["open"]:
             ok, ms, loss = True, r["ms"], 0.0
     s = {"reachable": ok, "ping_ms": ms, "loss": loss}
-    try:
-        c = cred(dev["snmp_cred"])
-    except snmp.SnmpError as e:
-        s["snmp_error"] = str(e)
-        return s
+    c = cred(dev["snmp_cred"])
     if ok and c:
         prof = db.q1("SELECT cpu_oid FROM os_profiles WHERE key=%s", (dev["os_profile"],))
         try:
