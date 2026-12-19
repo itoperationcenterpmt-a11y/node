@@ -677,12 +677,12 @@
               <div class="soc-card">
                 <div class="soc-chd"><h3>${t("GLOBALPROTECT & IPSEC VPN STATUS")}</h3></div>
                 <div class="soc-vpn-grid">
-                  <div class="soc-vpn-box click" data-kq="category:globalprotect" title="Filter GlobalProtect VPN logs">
+                  <div class="soc-vpn-box click" id="socVpnUsersBtn" title="Click to view connected VPN users">
                     <div class="soc-vpn-usr">
                       <div>
                         <div class="soc-vpn-big">${num(d.vpn.active_users)}</div>
                         <div class="sm mute">${t("Active VPN Users")}</div>
-                        <div class="soc-vpn-sub">GlobalProtect connected</div>
+                        <div class="soc-vpn-sub">Click to view connected users ↗</div>
                       </div>
                       <div class="soc-vpn-ico">${ic("users")}</div>
                     </div>
@@ -919,6 +919,44 @@
         $("#socTbody", v)?.addEventListener("click", e => {
           const tr = e.target.closest("tr[data-ei]");
           if (tr && lastData?.recent) openEventModal(lastData.recent[+tr.dataset.ei]);
+        });
+        $("#socVpnUsersBtn", v)?.addEventListener("click", () => {
+          const list = lastData?.vpn?.users || [];
+          const renderRows = q => {
+            const ql = (q || "").trim().toLowerCase();
+            const flt = ql ? list.filter(u => `${u.username} ${u.src_ip} ${u.src_country} ${u.observer} ${u.subtype}`.toLowerCase().includes(ql)) : list;
+            return flt.length ? flt.map(u => html`<tr>
+              <td class="mono"><b>${u.username}</b></td>
+              <td class="mono nowrap">${u.src_ip || "-"}${u.src_country ? html` <span class="mute sm">(${u.src_country})</span>` : ""}</td>
+              <td class="mono nowrap">${u.observer || "-"}${u.dst_ip ? html` <span class="mute sm">· ${u.dst_ip}</span>` : ""}</td>
+              <td class="mono sm">${u.subtype || "-"}</td>
+              <td class="mono nowrap sm" title="${dt(u.ts)}">${ago(u.ts)}</td>
+              <td><button type="button" class="btn sm" data-vuser="${u.username}">Logs</button></td>
+            </tr>`) : html`<tr><td colspan="6" class="empty">${t("No active VPN users in this time range.")}</td></tr>`;
+          };
+          const m = openModalFs(html`
+            <div class="row" style="margin-bottom:10px">
+              <div>
+                <h3 style="margin:0">${t("Active VPN Users")} (${num(list.length)})</h3>
+                <div class="sm mute">GlobalProtect users whose latest session event is connected (excluding logged-out sessions)</div>
+              </div>
+              <button type="button" class="btn sm right" data-act="closeModal">${ic("close")}</button>
+            </div>
+            <div class="row" style="margin-bottom:10px;gap:8px">
+              <input id="socVpnQ" type="search" placeholder="Search username, IP, country, or gateway…" style="flex:1;min-height:32px;padding:4px 10px">
+              <button type="button" class="btn sm" id="socVpnAllLogs">All GlobalProtect Logs</button>
+            </div>
+            <div class="tw" style="max-height:58vh;overflow:auto">
+              <table class="soc-tab">
+                <thead><tr><th>Username</th><th>Client IP</th><th>Gateway / Firewall</th><th>Last Event</th><th>Last Seen</th><th></th></tr></thead>
+                <tbody id="socVpnTb">${renderRows("")}</tbody>
+              </table>
+            </div>
+          `);
+          const bindUserBtns = () => $$("[data-vuser]", m).forEach(b => b.onclick = () => { m.remove(); f.q = `user:${b.dataset.vuser}`; draw(true) });
+          bindUserBtns();
+          $("#socVpnQ", m).oninput = e => { $("#socVpnTb", m).innerHTML = html`${renderRows(e.target.value)}`.s; bindUserBtns() };
+          $("#socVpnAllLogs", m).onclick = () => { m.remove(); f.q = "category:globalprotect"; draw(true) };
         });
       } catch (err) {
         if (!lastData) throw err;

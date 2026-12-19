@@ -647,15 +647,17 @@ def soc_dashboard(hours: int = 24, host: str = "", zone: str = "", action: str =
     url_cats = db.q(f"""SELECT url_category AS category, count(*) n
         FROM soc_events WHERE {wh} AND url_category <> '' GROUP BY 1 ORDER BY 2 DESC LIMIT 7""", args)
 
-    # GlobalProtect & IPSec VPN status (count only users whose latest event is active, excluding logged-out sessions)
-    vpn_users = db.q1(f"""SELECT count(*) n FROM (
-            SELECT DISTINCT ON (username) username, subtype, action
+    # GlobalProtect & IPSec VPN status (list & count only users whose latest event is active, excluding logged-out sessions)
+    vpn_user_rows = db.q(f"""SELECT username, src_ip, src_country, observer, dst_ip, subtype, ts FROM (
+            SELECT DISTINCT ON (username) username, src_ip, src_country, observer, dst_ip, subtype, action, ts
             FROM soc_events
             WHERE {wh} AND log_type='globalprotect' AND username <> ''
             ORDER BY username, ts DESC
         ) latest
         WHERE lower(action) NOT LIKE '%%fail%%'
-          AND lower(subtype) NOT IN ('gateway-logout', 'gateway-config-release')""", args)["n"]
+          AND lower(subtype) NOT IN ('gateway-logout', 'gateway-config-release')
+        ORDER BY ts DESC LIMIT 200""", args)
+    vpn_users = len(vpn_user_rows)
     vpn_tunnels = db.q1(f"""SELECT
         count(DISTINCT observer) FILTER (WHERE log_type='globalprotect' AND lower(action) NOT LIKE '%%fail%%') up_n,
         count(DISTINCT src_ip) FILTER (WHERE log_type='globalprotect' AND lower(action) LIKE '%%fail%%') fail_n
@@ -761,6 +763,7 @@ def soc_dashboard(hours: int = 24, host: str = "", zone: str = "", action: str =
         "url_categories": url_cats,
         "vpn": {
             "active_users": vpn_users,
+            "users": vpn_user_rows,
             "tunnels_up": vpn_tunnels["up_n"],
             "tunnels_fail": vpn_tunnels["fail_n"],
         },
