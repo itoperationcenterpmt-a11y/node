@@ -177,13 +177,13 @@ function mapCurve(a, b, idx = 0, total = 1, bendBias = 0, obstacles = [], clearR
 
 NODE.pages.geomap = async v => {
   let data = { sites: [], links: [] }, rawRings = [], landPaths = [], sel = null, pickMode = false, showLabels = true, alertMin = false, lastAlertKey = "", lastSig = "", busyLoad = false;
-  let mapScope = lsGet("node.map.scope") === "full" ? "full" : "west";
+  const mapScope = "full";
   let vp = { x: 0, y: 0, k: 1 };
   const pts = new Map(); let drag = null, pinch = 0;
   const canEdit = S.user && S.user.role !== "viewer" && S.user.scope !== "own";
   const siteBy = () => Object.fromEntries((data.sites || []).map(s => [s.name, s]));
   const linkBy = () => Object.fromEntries((data.links || []).filter(l => l.id != null).map(l => [l.id, l]));
-  const curScope = () => MAP_SCOPES[mapScope] || MAP_SCOPES.west;
+  const curScope = () => MAP_SCOPES.full;
   const curBounds = () => curScope().bounds;
   const idProj = (lat, lon) => idProjB(lat, lon, curBounds());
   const idUnproj = (x, y) => idUnprojB(x, y, curBounds());
@@ -922,9 +922,6 @@ NODE.pages.geomap = async v => {
           <button class="btn sm" id="gmzi" title="${t("Zoom in")}">${ic("plus")}</button>
           <button class="btn sm" id="gmzo" title="${t("Zoom out")}"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
           <button class="btn sm" id="gmzf" title="${t("Reset view")}"><svg viewBox="0 0 24 24"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8"/></svg></button>
-          <div class="gmap-ctl-sep" aria-hidden="true"></div>
-          <button type="button" class="btn sm gmap-scope-btn" data-map-scope="west" title="${t("Regional Operations (Sumatera – Sulawesi)")}">Regional</button>
-          <button type="button" class="btn sm gmap-scope-btn" data-map-scope="full" title="${t("All Indonesia Map")}">Indonesia</button>
         </div>
         <aside class="gmap-alert-box" id="gmalert" hidden></aside>
         <div class="leg gmap-leg">
@@ -1025,8 +1022,6 @@ NODE.pages.geomap = async v => {
   $("#gmzi", v).onclick = () => zoom(1.35);
   $("#gmzo", v).onclick = () => zoom(1 / 1.35);
   $("#gmzf", v).onclick = () => { fitMap(); draw() };
-  $$("[data-map-scope]", v).forEach(btn => btn.onclick = () => setMapScope(btn.dataset.mapScope));
-  syncScopeUi();
 
   sv.addEventListener("pointerdown", e => {
     if (!pickMode && (e.target.closest("[data-ms]") || e.target.closest("[data-li]"))) return;
@@ -1092,4 +1087,144 @@ NODE.pages.geomap = async v => {
   landPaths = buildLandPaths(rawRings, mapScope);
   await load(true, true);
   every(6, async () => { if (!pts.size && !pickMode) await load(false) });
+};
+
+/* Dashboard Site Map Widget: identical visual rendering to Network Map (Indonesia-only, animated links, pins & smart labels) */
+NODE.renderSiteMapWidget = async (b, c) => {
+  const [ov, rings] = await Promise.all([api("/map/overview"), loadIdRings()]);
+  const sc = MAP_SCOPES.full, bnd = sc.bounds;
+  const proj = (lat, lon) => idProjB(lat, lon, bnd);
+  const sites = (ov.sites || []).filter(s => s.lat != null && s.lon != null && (!c.site || s.name === c.site));
+  if (!sites.length) {
+    b.innerHTML = `<div class="empty">${esc(t("No site has coordinates yet. Set latitude and longitude in Sites."))}</div>`;
+    return;
+  }
+  const SMap = Object.fromEntries(sites.map(s => [s.name, s]));
+  const isHub = s => /head\s*office|\bho\b/i.test(s.name || "");
+  const landPaths = buildLandPaths(rings, "full");
+  const grat = [
+    ...sc.lons.map(lo => { const [x] = proj(0, lo); return `<line class="gmap-grid" x1="${x.toFixed(1)}" y1="0" x2="${x.toFixed(1)}" y2="${bnd.h}"/>` }),
+    ...[5, 0, -5, -10].map(la => { const [, y] = proj(la, 110); return `<line class="gmap-grid ${la === 0 ? "eq" : ""}" x1="0" y1="${y.toFixed(1)}" x2="${bnd.w}" y2="${y.toFixed(1)}"/>` }),
+  ].join("");
+  const land = landPaths.map(d => `<path class="gmap-land" d="${d}"/>`).join("");
+
+  const pinPts = Object.fromEntries(sites.map(s => [s.name, proj(s.lat, s.lon)]));
+  const links = (ov.links || []).filter(l => SMap[l.a] && SMap[l.b]);
+  const pairCount = {}, pairSeen = {};
+  links.forEach(l => { const k = `${l.a}||${l.b}`; pairCount[k] = (pairCount[k] || 0) + 1 });
+  const svgLinks = links.map(l => {
+    const k = `${l.a}||${l.b}`, idx = pairSeen[k] || 0; pairSeen[k] = idx + 1;
+    const pa = pinPts[l.a], pb = pinPts[l.b];
+    const obstacles = sites.filter(s => s.name !== l.a && s.name !== l.b).map(s => pinPts[s.name]);
+    const { d } = mapCurve(pa, pb, idx, pairCount[k], 0, obstacles, 24, bnd);
+    const col = mapLinkColor(l);
+    return `<g class="gmap-lk ${l.down ? "dn" : "up"}">
+      <path class="gmap-lk-glow ${l.down ? "dn" : ""}" d="${d}" stroke="${col}" style="stroke-width:2.2"/>
+      <path class="gmap-lk-flow ${l.down ? "dn" : ""}" d="${d}" stroke="${col}" style="stroke-width:0.95"/>
+    </g>`;
+  }).join("");
+
+  const boxArea = (a, b2) => {
+    const ox = Math.min(a[2], b2[2]) - Math.max(a[0], b2[0]);
+    const oy = Math.min(a[3], b2[3]) - Math.max(a[1], b2[1]);
+    return ox > 0 && oy > 0 ? ox * oy : 0;
+  };
+  const pinBoxes = sites.map(s => { const [px, py] = pinPts[s.name], pr = isHub(s) ? 10 : 8; return [px - pr, py - pr, px + pr, py + pr] });
+  const placedBoxes = [], labelPos = {};
+  const labelOrder = [...sites].sort((a, b2) => (b2.down > 0 ? 1 : 0) - (a.down > 0 ? 1 : 0) || (isHub(b2) ? 1 : 0) - (isHub(a) ? 1 : 0) || pinPts[a.name][1] - pinPts[b2.name][1]);
+  labelOrder.forEach(s => {
+    const [x, y] = pinPts[s.name], r = isHub(s) ? 9 : 7;
+    const shortName = s.name.replace(/^Branch\s+/i, "").replace(/^Kawasan\s+/i, "");
+    const w = Math.max(36, shortName.length * 6.3 + 8), h = 13;
+    const cands = [
+      { dx: 0, dy: r + 15, anc: "middle", far: false },
+      { dx: 0, dy: -(r + 8), anc: "middle", far: false },
+      { dx: r + 9, dy: 3.5, anc: "start", far: false },
+      { dx: -(r + 9), dy: 3.5, anc: "end", far: false },
+      { dx: r + 8, dy: -(r + 5), anc: "start", far: false },
+      { dx: -(r + 8), dy: -(r + 5), anc: "end", far: false },
+      { dx: r + 8, dy: r + 14, anc: "start", far: false },
+      { dx: -(r + 8), dy: r + 14, anc: "end", far: false },
+    ];
+    let best = cands[0], bestScore = Infinity, bestBox = null;
+    for (let ci = 0; ci < cands.length; ci++) {
+      const ca = cands[ci];
+      const x0 = ca.anc === "middle" ? x + (ca.dx - w / 2) : ca.anc === "start" ? x + ca.dx : x + (ca.dx - w);
+      const x1 = x0 + w, y0 = y + (ca.dy - h + 2), y1 = y + (ca.dy + 3);
+      const box = [x0 - 2, y0 - 1.5, x1 + 2, y1 + 1.5];
+      let pen = ci * 0.25;
+      for (const pb of pinBoxes) pen += boxArea(box, pb) * 6;
+      for (const lb of placedBoxes) pen += boxArea(box, lb) * 10;
+      if (x0 < 6 || x1 > bnd.w - 6 || y0 < 6 || y1 > bnd.h - 6) pen += 500;
+      if (pen < bestScore) { bestScore = pen; best = ca; bestBox = box }
+      if (pen < 1.2) break;
+    }
+    if (bestScore >= 120 && s.down === 0 && !(s.degraded > 0) && !isHub(s)) return;
+    labelPos[s.name] = best;
+    if (bestBox) placedBoxes.push(bestBox);
+  });
+
+  const orderedSites = [...sites].sort((a, b2) => (a.down > 0 ? 1 : 0) - (b2.down > 0 ? 1 : 0));
+  const svgPins = orderedSites.map(s => {
+    const [x, y] = pinPts[s.name], col = mapSiteColor(s), hub = isHub(s), r = hub ? 9 : 7;
+    const isDown = s.down > 0, isDeg = !isDown && (s.degraded > 0 || s.open_alerts > 0), isEmpty = !s.total;
+    const shortName = s.name.replace(/^Branch\s+/i, "").replace(/^Kawasan\s+/i, "");
+    const lp = labelPos[s.name];
+    const triPts = `0,${-(r + 2).toFixed(1)} ${(r + 2.2).toFixed(1)},${(r + 1.2).toFixed(1)} ${-(r + 2.2).toFixed(1)},${(r + 1.2).toFixed(1)}`;
+    const shapeSvg = isDeg
+      ? `<polygon class="pin-core" points="${triPts}" fill="${col}" stroke="#0b1322" stroke-width="1.2"/>`
+      : isEmpty
+        ? `<circle class="pin-core" r="${r}" fill="${col}" fill-opacity="0.22" stroke="${col}" stroke-width="1.8"/>`
+        : `<circle class="pin-core" r="${r}" fill="${col}"/>`;
+    const glyphSvg = isDown
+      ? `<text class="pin-glyph" x="0" y="3.3" text-anchor="middle">${s.down > 9 ? "!" : s.down}</text>`
+      : isDeg
+        ? `<text class="pin-glyph dark" x="0" y="3.5" text-anchor="middle">!</text>`
+        : !isEmpty
+          ? `<circle class="pin-spec" r="${(r * 0.34).toFixed(1)}" fill="#fff"/>`
+          : "";
+    const tip = `${s.name} · ${s.up}/${s.total} up${s.down ? ` · ${s.down} down` : ""}${s.open_alerts ? ` · ${s.open_alerts} alerts` : ""}`;
+    return `<g class="gmap-pin ${isDown ? "is-down" : isDeg ? "is-deg" : "is-ok"} ${hub ? "hub" : ""}" data-s="${esc(s.name)}" data-tip="${esc(tip)}" transform="translate(${x.toFixed(1)} ${y.toFixed(1)})">
+      ${isDown ? `<circle class="pin-radar r1" r="10.5" fill="none" stroke="#ef4444"/><circle class="pin-radar r2" r="10.5" fill="none" stroke="#ef4444"/>` : `<circle class="pin-halo" r="${r + 6}" fill="${col}"/>`}
+      ${!isDeg ? `<circle class="pin-ring" r="${r + 2.5}" fill="none" stroke="${col}"/>` : ""}
+      ${shapeSvg}${glyphSvg}
+      ${lp ? `<text class="pin-lbl ${isDown ? "dn" : isDeg ? "deg" : ""}" x="${lp.dx.toFixed(1)}" y="${lp.dy.toFixed(1)}" text-anchor="${lp.anc}">${esc(shortName)}</text>` : ""}
+    </g>`;
+  }).join("");
+
+  const gid = "smId" + Math.random().toString(36).slice(2, 6);
+  const mapH = Math.max(260, Math.min(420, (c.px || 340) - 8));
+  b.innerHTML = `<div class="sm-wrap">
+    <div class="sm-stage" style="height:${mapH}px">
+      <svg class="sm-svg" viewBox="0 0 ${bnd.w} ${bnd.h}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Pelindo Multi Terminal Indonesia Map">
+        <defs>
+          <linearGradient id="${gid}G" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="var(--gmap-land-a)"/><stop offset="100%" stop-color="var(--gmap-land-b)"/></linearGradient>
+          <filter id="${gid}F" x="-4%" y="-4%" width="108%" height="108%"><feDropShadow dx="0" dy="2" stdDeviation="2.5" flood-color="#000" flood-opacity="0.45"/></filter>
+        </defs>
+        <g class="gmap-grid-g">${grat}</g>
+        <g class="gmap-land-g" style="filter:url(#${gid}F)">${land.replaceAll('class="gmap-land"', `class="gmap-land" style="fill:url(#${gid}G)"`)}</g>
+        <g class="gmap-links-g">${svgLinks}</g>
+        <g class="gmap-pins-g">${svgPins}</g>
+      </svg>
+      <div class="leg gmap-leg">
+        <span style="color:#10b981">● ${esc(t("Healthy"))}</span>
+        <span style="color:#f59e0b">▲ ${esc(t("Degraded"))}</span>
+        <span style="color:#ef4444">◉ ${esc(t("Device Down"))}</span>
+        <span style="color:#38bdf8">○ ${esc(t("No devices"))}</span>
+      </div>
+      <div class="sm-tip" hidden></div>
+    </div>
+  </div>`;
+  const stage = $(".sm-stage", b), tipEl = $(".sm-tip", b);
+  $$(".gmap-pin", b).forEach(el => {
+    const move = e => {
+      const sr = stage.getBoundingClientRect();
+      tipEl.style.left = `${Math.min(sr.width - 220, Math.max(8, e.clientX - sr.left + 10))}px`;
+      tipEl.style.top = `${Math.max(8, e.clientY - sr.top - 34)}px`;
+    };
+    el.addEventListener("mouseenter", e => { tipEl.textContent = el.dataset.tip; tipEl.hidden = false; move(e) });
+    el.addEventListener("mousemove", move);
+    el.addEventListener("mouseleave", () => { tipEl.hidden = true });
+    el.addEventListener("click", () => { (NODE.F.devices ||= {}).site = el.dataset.s; location.hash = "#/devices" });
+  });
 };

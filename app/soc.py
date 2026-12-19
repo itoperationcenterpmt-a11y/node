@@ -567,7 +567,46 @@ def compile_kql(q: str) -> tuple[str, list]:
     return "(" + " OR ".join(or_sqls) + ")", params
 
 
-def _build_where(hours: int, host: str = "", zone: str = "", action: str = "", q: str = "", offset_hours: int = 0) -> tuple[str, list]:
+def _location_observers(hours: int = 168) -> dict[str, list[str]]:
+    """Map each site/location name to its Panorama firewall/observer hostnames."""
+    devs = db.q("SELECT name, sys_name, site FROM devices WHERE enabled AND site <> ''")
+    dmap: dict[str, str] = {}
+    for d in devs:
+        if d["name"]:
+            dmap[d["name"].lower()] = d["site"]
+        if d["sys_name"]:
+            dmap[d["sys_name"].lower()] = d["site"]
+    sites = [r["name"] for r in db.q("SELECT name FROM sites WHERE name <> '' AND lower(name) <> 'default' ORDER BY name")]
+    obs_rows = db.q(
+        "SELECT DISTINCT observer FROM soc_events WHERE ts >= now() - (%s * interval '1 hour') AND observer <> '' AND observer <> '0' ORDER BY 1 LIMIT 120",
+        (max(hours, 168),),
+    )
+    loc_obs: dict[str, list[str]] = {}
+    for r in obs_rows:
+        obs = r["observer"]
+        ol = obs.lower()
+        site_name = dmap.get(ol, "")
+        if not site_name:
+            if "mdn-lt5" in ol or "pan-m300" in ol:
+                site_name = "Head Office"
+            else:
+                for sn in sites:
+                    sl = sn.lower()
+                    if sl in ol or sl.replace(" ", "-") in ol or sl.replace(" ", "") in ol:
+                        site_name = sn
+                        break
+                if not site_name:
+                    for sn in sites:
+                        words = [w for w in re.split(r"[\s\-_]+", sn.lower()) if len(w) >= 5]
+                        if any(w in ol for w in words):
+                            site_name = sn
+                            break
+        if site_name:
+            loc_obs.setdefault(site_name, []).append(obs)
+    return loc_obs
+
+
+def _build_where(hours: int, host: str = "", zone: str = "", action: str = "", q: str = "", offset_hours: int = 0, site: str = "", loc_obs: dict[str, list[str]] | None = None) -> tuple[str, list]:
     w = []
     a = []
     if offset_hours:
@@ -576,6 +615,14 @@ def _build_where(hours: int, host: str = "", zone: str = "", action: str = "", q
     else:
         w.append("ts >= now() - (%s * interval '1 hour')")
         a.append(hours)
+    if site:
+        lmap = loc_obs if loc_obs is not None else _location_observers(hours)
+        obs_list = lmap.get(site) or []
+        if obs_list:
+            w.append("observer = ANY(%s)")
+            a.append(obs_list)
+        else:
+            w.append("1=0")
     if host:
         w.append("observer = %s")
         a.append(host)
@@ -594,10 +641,11 @@ def _build_where(hours: int, host: str = "", zone: str = "", action: str = "", q
 
 # ---------- API Endpoints ----------
 @router.get("/soc/dashboard")
-def soc_dashboard(hours: int = 24, host: str = "", zone: str = "", action: str = "", q: str = "", u=R):
+def soc_dashboard(hours: int = 24, site: str = "", host: str = "", zone: str = "", action: str = "", q: str = "", u=R):
     hours = max(1, min(hours, 720))
-    wh, args = _build_where(hours, host, zone, action, q)
-    wh_prev, args_prev = _build_where(hours, host, zone, action, q, offset_hours=hours)
+    loc_obs = _location_observers(hours)
+    wh, args = _build_where(hours, host, zone, action, q, site=site, loc_obs=loc_obs)
+    wh_prev, args_prev = _build_where(hours, host, zone, action, q, offset_hours=hours, site=site, loc_obs=loc_obs)
 
     # Panorama integration status + firewall inventory count
     pan_src = db.q1("SELECT id, name, url, enabled, interval_min, last_at, last_ok, last_detail, options FROM integrations WHERE kind='panorama' ORDER BY id LIMIT 1")
@@ -704,6 +752,28 @@ def soc_dashboard(hours: int = 24, host: str = "", zone: str = "", action: str =
         FROM ranked WHERE rn <= 12
         ORDER BY sr, ts DESC LIMIT 80""", args + [list(DENY_ACTIONS)])
 
+    # Enrich each triage row with real branch/location mapping and persistent L2 triage status
+    obs_to_site = {}
+    for sname, olist in loc_obs.items():
+        for o in olist:
+            obs_to_site[o.lower()] = sname
+    enriched_recent = []
+    rec_fps = []
+    for r in recent:
+        item = dict(r)
+        fp = _incident_fp(item)
+        item["fp"] = fp
+        item["branch"] = obs_to_site.get((item.get("observer") or "").lower(), "")
+        rec_fps.append(fp)
+        enriched_recent.append(item)
+    tmap = {}
+    if rec_fps:
+        for tr in db.q("SELECT fp, status FROM soc_triage WHERE fp = ANY(%s)", (rec_fps,)):
+            tmap[tr["fp"]] = tr["status"]
+    for item in enriched_recent:
+        item["triage_status"] = tmap.get(item["fp"], "open")
+    recent = enriched_recent
+
     # Facets for dropdowns
     hosts = [r["observer"] for r in db.q("SELECT DISTINCT observer FROM soc_events WHERE ts >= now() - (%s * interval '1 hour') AND observer <> '' ORDER BY 1 LIMIT 80", (max(hours, 168),))]
     zones = [r["z"] for r in db.q("""SELECT DISTINCT z FROM (
@@ -769,14 +839,14 @@ def soc_dashboard(hours: int = 24, host: str = "", zone: str = "", action: str =
         },
         "geo": geo,
         "recent": recent,
-        "facets": {"hosts": hosts, "zones": zones, "actions": actions},
+        "facets": {"locations": sorted(loc_obs.keys()), "hosts": hosts, "zones": zones, "actions": actions},
     }
 
 
 @router.get("/soc/events")
-def soc_events(hours: int = 24, host: str = "", zone: str = "", action: str = "", q: str = "", limit: int = 200, offset: int = 0, format: str = "", u=R):
+def soc_events(hours: int = 24, site: str = "", host: str = "", zone: str = "", action: str = "", q: str = "", limit: int = 200, offset: int = 0, format: str = "", u=R):
     hours = max(1, min(hours, 720))
-    wh, args = _build_where(hours, host, zone, action, q)
+    wh, args = _build_where(hours, host, zone, action, q, site=site)
     rows = db.q(f"""SELECT id, ts, source, log_type, subtype, observer, src_ip, dst_ip, src_port, dst_port,
         src_zone, dst_zone, src_country, app, url_category, rule, threat_name, username, severity, action, bytes, raw
         FROM soc_events WHERE {wh} ORDER BY ts DESC LIMIT %s OFFSET %s""", args + [min(limit, 5000 if format == "csv" else 500), offset])

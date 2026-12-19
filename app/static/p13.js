@@ -70,69 +70,8 @@ const WID = {
     const s = await api("/clients/summary");
     const row = c.site ? s.sites.find(x => x.site === c.site) : null, n = c.site ? (row ? row.clients : null) : s.total;
     b.innerHTML = html`<div class="big1" data-go="clients" data-f="${JSON.stringify(c.site ? { site: c.site } : {})}"><b>${n ?? "-"}</b><span>${n == null ? t("No core switch or router with SNMP at this site answers yet") : t("clients online")}</span></div>`.s } },
-  site_map: { name: "Site map", desc: "Indonesia branch map showing device availability and outage status", w: 12, h: 6, site: 1, async draw(b, c) {
-    const [rowsAll, rings] = await Promise.all([api("/overview/sites"), mapIdRings()]);
-    const rows = rowsAll.filter(r => r.lat != null && r.lon != null && r.devices && (!c.site || r.name === c.site));
-    if (!rows.length) { b.innerHTML = `<div class="empty">${esc(t("No site has coordinates yet. Set latitude and longitude in Sites."))}</div>`; return }
-    const W = 960, H = 350, lonMin = 94.5, lonMax = 141.5, latMax = 6.4, latMin = -11.4;
-    const proj = (lat, lon) => [
-      ((lon - lonMin) / (lonMax - lonMin)) * W,
-      ((latMax - lat) / (latMax - latMin)) * H,
-    ];
-    const land = rings.map(ring => {
-      let d = "";
-      for (let i = 0; i < ring.length; i++) {
-        const [x, y] = proj(ring[i][1], ring[i][0]);
-        d += (i ? "L" : "M") + x.toFixed(1) + " " + y.toFixed(1);
-      }
-      return `<path d="${d}Z" class="sm-land"/>`;
-    }).join("");
-    const col = a => a >= .99 ? "#10b981" : a >= .95 ? "#f59e0b" : "#ef4444";
-    const pins = [...rows].sort((x, y) => (x.down ? 1 : 0) - (y.down ? 1 : 0) || y.devices - x.devices).map(r => {
-      const [x, y] = proj(r.lat, r.lon);
-      const avail = 1 - (r.down || 0) / r.devices;
-      const rad = Math.min(13, 5.5 + Math.sqrt(r.devices) * 1.05);
-      const fill = col(avail);
-      const tip = `${r.name} · ${r.devices} devices · ${r.down || 0} down · ${num(avail * 100, 1)}% up`;
-      return `<g class="sm-pin click" data-s="${esc(r.name)}" data-tip="${esc(tip)}" transform="translate(${x.toFixed(1)} ${y.toFixed(1)})">
-        ${r.down ? `<circle r="${(rad + 5).toFixed(1)}" fill="none" stroke="#ef4444" stroke-width="2" class="sm-pulse"/>` : ""}
-        <circle r="${(rad + 2.5).toFixed(1)}" fill="${fill}" opacity=".22"/>
-        <circle r="${rad.toFixed(1)}" fill="${fill}" stroke="${r.down ? "#ef4444" : "#fff"}" stroke-width="${r.down ? 2.2 : 1.2}"/>
-      </g>`;
-    }).join("");
-    const mapH = Math.max(220, Math.min(360, (c.px || 320) - 34));
-    b.innerHTML = `<div class="sm-wrap">
-      <div class="legend" style="margin:6px 12px 4px">
-        <span><b style="background:#10b981"></b>${esc(t("Up 99% or more"))}</span>
-        <span><b style="background:#f59e0b"></b>95 - 99%</span>
-        <span><b style="background:#ef4444"></b>${esc(t("below 95%"))}</span>
-        <span>${esc(t("Size = number of devices, red ring = some are down"))}</span>
-      </div>
-      <div class="sm-stage" style="height:${mapH}px">
-        <svg class="sm-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Indonesia Site Map">
-          <g>${land}</g>
-          <g>${pins}</g>
-        </svg>
-        <div class="sm-tip" hidden></div>
-      </div>
-    </div>`;
-    const stage = $(".sm-stage", b), tipEl = $(".sm-tip", b);
-    $$(".sm-pin", b).forEach(el => {
-      el.addEventListener("mouseenter", e => {
-        tipEl.textContent = el.dataset.tip;
-        tipEl.hidden = false;
-        const sr = stage.getBoundingClientRect();
-        tipEl.style.left = `${Math.min(sr.width - 210, Math.max(8, e.clientX - sr.left + 10))}px`;
-        tipEl.style.top = `${Math.max(8, e.clientY - sr.top - 32)}px`;
-      });
-      el.addEventListener("mousemove", e => {
-        const sr = stage.getBoundingClientRect();
-        tipEl.style.left = `${Math.min(sr.width - 210, Math.max(8, e.clientX - sr.left + 10))}px`;
-        tipEl.style.top = `${Math.max(8, e.clientY - sr.top - 32)}px`;
-      });
-      el.addEventListener("mouseleave", () => { tipEl.hidden = true });
-      el.addEventListener("click", () => { (NODE.F.devices ||= {}).site = el.dataset.s; location.hash = "#/devices" });
-    });
+  site_map: { name: "Site map", desc: "Pelindo Multi Terminal Indonesia network map with live status & inter-site links", w: 12, h: 6, site: 1, async draw(b, c) {
+    if (NODE.renderSiteMapWidget) await NODE.renderSiteMapWidget(b, c);
   } },
   clients_sites: { name: "Clients per site", desc: "Clients online, site by site", w: 6, h: 0, async draw(b) {
     const s = await api("/clients/summary"), mx = Math.max(1, ...s.sites.map(r => r.clients));

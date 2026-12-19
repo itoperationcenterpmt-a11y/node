@@ -1,28 +1,5 @@
-/* SOC Monitoring Dashboard: Palo Alto Panorama SIEM & Real-Time Threat Telemetry */
+/* SOC Monitoring Dashboard: Palo Alto Panorama Command Center & Threat Analyst L2 */
 (() => {
-  const WMAP = { lonMin: -168, lonMax: 180, latMax: 78, latMin: -56, w: 960, h: 430 };
-  const worldProj = (lat, lon) => [
-    Math.max(4, Math.min(WMAP.w - 4, ((lon - WMAP.lonMin) / (WMAP.lonMax - WMAP.lonMin)) * WMAP.w)),
-    Math.max(4, Math.min(WMAP.h - 4, ((WMAP.latMax - lat) / (WMAP.latMax - WMAP.latMin)) * WMAP.h)),
-  ];
-  const loadWorldMap = () => loadWorldMap.p ||= fetch("/static/world-map.json")
-    .then(r => r.ok ? r.json() : null)
-    .then(j => {
-      if (!j || !Array.isArray(j.countries)) return [];
-      return j.countries.map(c => {
-        const d = (c.r || []).map(ring => {
-          let s = "";
-          for (let i = 0; i < ring.length; i++) {
-            const [x, y] = worldProj(ring[i][1], ring[i][0]);
-            s += (i ? "L" : "M") + x.toFixed(1) + " " + y.toFixed(1);
-          }
-          return s + "Z";
-        }).join("");
-        return { n: c.n, iso: (c.c || "").toUpperCase(), d };
-      });
-    })
-    .catch(() => []);
-
   const fmtCompact = n => {
     n = Number(n || 0);
     if (n >= 1_000_000) return (n / 1_000_000).toFixed(2) + "M";
@@ -30,10 +7,10 @@
     return num(n);
   };
 
-  const sparkSvg = (vals, color, h = 42) => {
+  const sparkSvg = (vals, color, h = 40) => {
     const arr = (vals && vals.length >= 2) ? vals : [0, 0, 0, 0, 0];
-    const maxV = Math.max(1, ...arr), W = 140;
-    const pts = arr.map((v, i) => [4 + (i / (arr.length - 1)) * (W - 8), h - 5 - (v / maxV) * (h - 11)]);
+    const maxV = Math.max(1, ...arr), W = 180;
+    const pts = arr.map((v, i) => [4 + (i / (arr.length - 1)) * (W - 8), h - 5 - (v / maxV) * (h - 10)]);
     const path = pts.reduce((acc, p, i) => {
       if (!i) return `M${p[0].toFixed(1)} ${p[1].toFixed(1)}`;
       const prev = pts[i - 1], cx = ((prev[0] + p[0]) / 2).toFixed(1);
@@ -42,10 +19,22 @@
     const area = `${path} L${pts.at(-1)[0].toFixed(1)} ${h} L${pts[0][0].toFixed(1)} ${h} Z`;
     const gid = "sg" + Math.random().toString(36).slice(2, 7);
     return raw(`<svg class="soc-spark" viewBox="0 0 ${W} ${h}" preserveAspectRatio="none">
-      <defs><linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${color}" stop-opacity=".35"/><stop offset="100%" stop-color="${color}" stop-opacity="0"/></linearGradient></defs>
+      <defs><linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${color}" stop-opacity=".28"/><stop offset="100%" stop-color="${color}" stop-opacity="0"/></linearGradient></defs>
       <path d="${area}" fill="url(#${gid})"/>
       <path d="${path}" fill="none" stroke="${color}" stroke-width="2" stroke-linecap="round"/>
     </svg>`);
+  };
+
+  const miniBarsSvg = (vals, color = "#F59E0B", h = 48) => {
+    const arr = (vals && vals.length) ? vals.slice(-12) : [0, 0, 0, 0, 0, 0, 0];
+    const maxV = Math.max(1, ...arr), W = 220, gap = 4;
+    const bw = Math.max(6, (W - gap * (arr.length - 1)) / arr.length);
+    const bars = arr.map((v, i) => {
+      const bh = Math.max(2, (v / maxV) * (h - 6));
+      const x = i * (bw + gap), y = h - bh;
+      return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="2" fill="${color}" fill-opacity=".62" stroke="${color}" stroke-width="1"><title>${num(v)}</title></rect>`;
+    }).join("");
+    return raw(`<svg class="soc-minibars" viewBox="0 0 ${W} ${h}" preserveAspectRatio="none">${bars}</svg>`);
   };
 
   const trendChartSvg = (trends, hiddenSet = new Set(), logScale = false) => {
@@ -131,93 +120,54 @@
     };
   };
 
-  const threatMapSvg = (geo, worldCountries) => {
-    const target = worldProj(-2.5, 118.0); // Indonesia HQ target
-    const grat = [
-      ...[-120, -60, 0, 60, 120].map(lo => { const [x] = worldProj(0, lo); return `<line x1="${x.toFixed(1)}" y1="0" x2="${x.toFixed(1)}" y2="${WMAP.h}" class="soc-wgrid"/>` }),
-      ...[60, 30, 0, -30].map(la => { const [, y] = worldProj(la, 0); return `<line x1="0" y1="${y.toFixed(1)}" x2="${WMAP.w}" y2="${y.toFixed(1)}" class="soc-wgrid ${la === 0 ? "eq" : ""}"/>` }),
-    ].join("");
-    const rankByIso = {}, rankByName = {}, geoByIso = {}, geoByName = {};
-    (geo || []).forEach((g, i) => {
-      if (g.iso) { rankByIso[g.iso] = i; geoByIso[g.iso] = g; }
-      if (g.country) { rankByName[g.country.toLowerCase()] = i; geoByName[g.country.toLowerCase()] = g; }
-    });
-    const land = (worldCountries || []).map(c => {
-      const idx = rankByIso[c.iso] ?? rankByName[c.n.toLowerCase()];
-      const gm = geoByIso[c.iso] || geoByName[c.n.toLowerCase()];
-      let cls = "soc-wland";
-      if (c.iso === "ID") cls += " is-hq";
-      else if (idx === 0) cls += " is-hot1";
-      else if (idx === 1 || idx === 2) cls += " is-hot2";
-      else if (idx != null) cls += " is-hot3";
-      const attrs = gm
-        ? ` data-geo-c="${esc(gm.country)}" data-geo-n="${gm.n}" data-geo-hi="${gm.hi || 0}" data-geo-pct="${gm.pct}"`
-        : ` data-geo-name="${esc(c.n)}"`;
-      return `<path d="${c.d}" class="${cls}"${attrs}></path>`;
-    }).join("");
-    const maxN = Math.max(1, ...(geo || []).map(g => g.n));
-    const arcs = (geo || []).slice(0, 10).map((g, i) => {
-      const [sx, sy] = worldProj(g.lat, g.lon);
-      const dist = Math.hypot(target[0] - sx, target[1] - sy);
-      const isLocal = dist < 30;
-      const mx = (sx + target[0]) / 2, my = Math.min(sy, target[1]) - Math.max(38, dist * 0.26);
-      const col = i === 0 ? "#ef4444" : i < 3 ? "#f97316" : "#fbbf24";
-      const r = 4.5 + (g.n / maxN) * 5.0;
-      const lblTxt = `${g.country} (${g.pct}%)`;
-      const bw = Math.max(54, lblTxt.length * 6.2 + 12);
-      const ly = sy < 36 ? sy + r + 15 : sy - r - 11;
-      const lx = Math.max(bw / 2 + 6, Math.min(WMAP.w - bw / 2 - 6, sx));
-      const callout = i < 5 ? `<g class="soc-wtag click" data-kq="country:${esc(g.country)}" transform="translate(${lx.toFixed(1)} ${ly.toFixed(1)})">
-        <rect x="${(-bw / 2).toFixed(1)}" y="-9" width="${bw.toFixed(1)}" height="17" rx="4" stroke="${col}"/>
-        <text y="3" text-anchor="middle">${esc(lblTxt)}</text>
-      </g>` : "";
-      return `<g class="soc-wpin" data-geo-c="${esc(g.country)}" data-geo-n="${g.n}" data-geo-hi="${g.hi || 0}" data-geo-pct="${g.pct}">
-        ${!isLocal ? `<path d="M${sx.toFixed(1)} ${sy.toFixed(1)} Q${mx.toFixed(1)} ${my.toFixed(1)} ${target[0].toFixed(1)} ${target[1].toFixed(1)}" class="soc-arc-glow" stroke="${col}"/><path d="M${sx.toFixed(1)} ${sy.toFixed(1)} Q${mx.toFixed(1)} ${my.toFixed(1)} ${target[0].toFixed(1)} ${target[1].toFixed(1)}" class="soc-arc" stroke="${col}"/>` : ""}
-        ${i < 2 ? `<circle cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" r="${(r + 8).toFixed(1)}" fill="none" stroke="${col}" class="soc-wradar"/>` : ""}
-        <circle cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" r="${(r + 5).toFixed(1)}" fill="${col}" opacity=".22"/>
-        <circle cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" r="${r.toFixed(1)}" fill="${col}" stroke="#070d18" stroke-width="1.3" class="click" data-kq="country:${esc(g.country)}"/>
-        ${callout}
-      </g>`;
-    }).join("");
-    return raw(`<svg class="soc-wmap" viewBox="0 0 ${WMAP.w} ${WMAP.h}" preserveAspectRatio="xMidYMid meet">
-      ${grat}${land}${arcs}
-      <g transform="translate(${target[0].toFixed(1)} ${target[1].toFixed(1)})">
-        <circle r="11" fill="#10b981" opacity=".24"/>
-        <circle r="4.5" fill="#10b981" stroke="#fff" stroke-width="1.2"/>
-        <text x="10" y="14" class="soc-whq">INDONESIA (HQ)</text>
-      </g>
-    </svg>`);
-  };
-
   NODE.pages.soc = async v => {
-    const f = NODE.F.soc ||= { hours: 24, host: "", zone: "", action: "", q: "" };
+    const f = NODE.F.soc = Object.assign({ hours: 24, site: "", host: "", zone: "", action: "", q: "" }, NODE.F.soc || {});
     const savedRef = lsGet("node.soc.refresh");
     let refreshSec = savedRef != null && !isNaN(+savedRef) ? +savedRef : 15;
-    let busy = false, lastData = null, worldCountries = [];
-    const REFRESH_OPTS = [[0, "OFF"], [5, "5s"], [15, "15s"], [30, "30s"], [60, "1m"], [300, "5m"]];
-    const applyRefreshTimer = () => {
-      clearInterval(NODE.timer);
-      NODE.timer = null;
-      if (refreshSec > 0) every(refreshSec, async () => { if (!$(".modal")) await draw(false) });
+    let countdownSec = refreshSec;
+    let busy = false, lastData = null, lastSyncStr = "--:--:-- WIB";
+    const REFRESH_OPTS = [[0, "Off"], [5, "5s"], [15, "15s"], [30, "30s"], [60, "1m"], [300, "5m"]];
+    let cdTimer = null;
+    const startCountdown = () => {
+      clearInterval(cdTimer);
+      cdTimer = null;
+      countdownSec = refreshSec;
+      const cdEl = $("#socCd", shell);
+      if (cdEl) cdEl.textContent = refreshSec === 0 ? "OFF" : `${countdownSec}s`;
+      if (refreshSec > 0) {
+        cdTimer = setInterval(async () => {
+          if (document.hidden || $(".modal") || !v.isConnected) return;
+          countdownSec--;
+          if (countdownSec <= 0) {
+            countdownSec = refreshSec;
+            await draw(false);
+          }
+          const el = $("#socCd", shell);
+          if (el) el.textContent = `${countdownSec}s`;
+        }, 1000);
+      }
     };
-    const savedSlideDur = +(lsGet("node.soc.slidedur") || 15);
-    let slideIdx = 0, slideAuto = true, slideTimer = null, slideDurSec = [10, 15, 20, 30].includes(savedSlideDur) ? savedSlideDur : 15, slideElapsedMs = 0, slideHover = false;
+    const savedSlideDur = +(lsGet("node.soc.slidedur") || 20);
+    let slideIdx = 0, slideAuto = true, slideTimer = null, slideDurSec = [10, 15, 20, 30].includes(savedSlideDur) ? savedSlideDur : 20, slideElapsedMs = 0, slideHover = false;
     let trendLogScale = lsGet("node.soc.logscale") === "1";
     const trendHidden = new Set();
-    let kqlHelpOpen = false;
     const SLIDES = [
-      { id: 0, label: t("Overview, Trends & VPN") },
-      { id: 1, label: t("GeoIP Threat Map") },
-      { id: 2, label: t("Live Triage") },
+      { id: 0, label: "Overview, KPI, Trends, App-ID, URL & VPN" },
+      { id: 1, label: "Real-Time Triage & L2 Escalation" },
     ];
     const isAdmin = S.user?.role === "admin";
     const canOpNow = S.user && S.user.role !== "viewer";
 
-    v.innerHTML = `<div class="soc-shell" id="socShell"></div>`;
+    v.innerHTML = `<div class="soc-shell soc-cmd" id="socShell"></div>`;
     const shell = $("#socShell", v);
 
     const openModalFs = content => {
       const m = modal(content);
+      if (document.fullscreenElement) document.fullscreenElement.append(m);
+      return m;
+    };
+    const openDrawerFs = content => {
+      const m = drawer(content);
       if (document.fullscreenElement) document.fullscreenElement.append(m);
       return m;
     };
@@ -226,10 +176,12 @@
     const updateSlideProg = () => {
       const bar = $("#socSlideProg", shell);
       if (bar) bar.style.width = `${Math.min(100, (slideElapsedMs / (slideDurSec * 1000)) * 100).toFixed(1)}%`;
+      const ind = $("#socSlideInd", shell);
+      if (ind) ind.textContent = `Slide ${slideIdx + 1} / ${SLIDES.length}`;
+      const pbd = $("#socPauseBd", shell);
+      if (pbd) pbd.hidden = !(slideAuto && slideHover);
       const tg = $("#socSlideTg", shell);
-      if (tg) tg.innerHTML = !slideAuto ? `▶ ${esc(t("Auto-Slide"))}: <b>OFF</b>`
-        : slideHover ? `⏸ ${esc(t("Paused (hover)"))}`
-          : `⏸ ${esc(t("Auto-Slide"))}: <b>${slideDurSec}s</b>`;
+      if (tg) tg.innerHTML = !slideAuto ? `▶ Auto: <b>OFF</b>` : `⏸ Auto: <b>${slideDurSec}s</b>`;
     };
     const applySlide = () => {
       slideElapsedMs = 0;
@@ -245,7 +197,7 @@
       if (isFs() && slideAuto) {
         slideTimer = setInterval(() => {
           if (!document.hidden && !$(".modal") && isFs() && !slideHover) {
-            slideElapsedMs += 250;
+            slideElapsedMs += 200;
             if (slideElapsedMs >= slideDurSec * 1000) {
               slideIdx = (slideIdx + 1) % SLIDES.length;
               applySlide();
@@ -253,7 +205,7 @@
               updateSlideProg();
             }
           }
-        }, 250);
+        }, 200);
       }
     };
     const syncFsBtn = () => {
@@ -261,10 +213,10 @@
       shell.classList.toggle("is-fs-active", on);
       const b = $("#socFsBtn", shell);
       if (b) {
-        b.title = on ? t("Exit fullscreen") : t("Fullscreen");
+        b.title = on ? "Exit TV Mode" : "TV Mode (Auto-Slide)";
         b.innerHTML = on
-          ? `<svg viewBox="0 0 24 24"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></svg><span>${esc(t("Exit fullscreen"))}</span>`
-          : `${ic("fit").s}<span>${esc(t("Fullscreen"))}</span>`;
+          ? `<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg><span>Exit TV</span>`
+          : `${ic("tv").s}<span>TV Mode</span>`;
       }
       applySlide();
       startSlideTimer();
@@ -300,12 +252,13 @@
     document.addEventListener("keydown", onKey);
     NODE.cleanup = () => {
       clearInterval(slideTimer);
+      clearInterval(cdTimer);
       document.removeEventListener("fullscreenchange", onFsChange);
       document.removeEventListener("keydown", onKey);
       if (document.fullscreenElement === shell) { try { document.exitFullscreen() } catch { } }
     };
 
-    const qs = () => `hours=${f.hours}&host=${encodeURIComponent(f.host || "")}&zone=${encodeURIComponent(f.zone || "")}&action=${encodeURIComponent(f.action || "")}&q=${encodeURIComponent(f.q || "")}`;
+    const qs = () => `hours=${f.hours}&site=${encodeURIComponent(f.site || "")}&host=${encodeURIComponent(f.host || "")}&zone=${encodeURIComponent(f.zone || "")}&action=${encodeURIComponent(f.action || "")}&q=${encodeURIComponent(f.q || "")}`;
 
     const openPanoramaModal = async () => {
       if (!isAdmin) return toast(t("Admin access required to configure Panorama"), true);
@@ -392,39 +345,72 @@
       };
     };
 
-    const openEventModal = ev => {
-      if (!ev) return;
+    const openKqlHelpModal = () => {
       const m = openModalFs(html`
         <div class="row" style="margin-bottom:10px">
-          <h3 style="margin:0">${t("Security Event Detail")}</h3>
-          <span class="soc-sev sev-${ev.severity}">${(ev.severity || "low").toUpperCase()}</span>
-          <span class="soc-act act-${(ev.action || "").replace(/[^a-z-]/gi, "")}">${(ev.action || "-").toUpperCase()}</span>
+          <h3 style="margin:0">${t("KQL Syntax Cheat-Sheet")}</h3>
           <button type="button" class="btn sm right" data-act="closeModal">${ic("close")}</button>
         </div>
-        <div class="soc-ev-grid">
-          <div><span>${t("Timestamp")}</span><b class="mono">${new Date(ev.ts).toLocaleString()}</b></div>
-          <div><span>${t("Observer / Host")}</span><b>${ev.observer || "-"}</b></div>
-          <div><span>${t("Log Type")}</span><b class="mono">${ev.log_type}${ev.subtype ? " / " + ev.subtype : ""}</b></div>
-          <div><span>${t("Application")}</span><b class="mono">${ev.app || "-"}</b></div>
-          <div><span>${t("Source IP")}</span><b class="mono">${ev.src_ip || "-"}${ev.src_port ? ":" + ev.src_port : ""}</b></div>
-          <div><span>${t("Destination IP")}</span><b class="mono">${ev.dst_ip || "-"}${ev.dst_port ? ":" + ev.dst_port : ""}</b></div>
-          <div><span>${t("Zones")}</span><b class="mono">${ev.src_zone || "—"} → ${ev.dst_zone || "—"}</b></div>
-          <div><span>${t("Source Country")}</span><b>${ev.src_country || "-"}</b></div>
-          <div><span>${t("Rule")}</span><b class="mono">${ev.rule || "-"}</b></div>
-          <div><span>${t("URL Category")}</span><b class="mono">${ev.url_category || "-"}</b></div>
-          <div><span>${t("User")}</span><b class="mono">${ev.username || "-"}</b></div>
-          <div><span>${t("Source")}</span><b class="mono">${ev.source || "-"}</b></div>
+        <p class="sm mute" style="margin:0 0 12px">Click any example query below to apply it immediately to Live Monitoring:</p>
+        <div class="soc-kql-modal-list">
+          ${[
+            ["severity:critical", "Show all Critical threat alerts across all locations"],
+            ["severity:critical OR severity:high", "Filter Critical and High severity security events"],
+            ["action:allow AND severity:high", "Find High severity events that were allowed through"],
+            ["action:deny OR action:drop OR action:reset-both", "Show all blocked, dropped, and reset sessions"],
+            ["app:globalprotect", "Filter GlobalProtect VPN & portal activity"],
+            ["event.category:intrusion_detection", "Show Threat & URL Filtering detections only"],
+            ["zone:INTERNET", "Filter traffic originating from or targeting INTERNET zone"],
+          ].map(([qExpr, desc]) => html`
+            <button type="button" class="soc-kql-ex click" data-exq="${qExpr}">
+              <code class="mono">${qExpr}</code>
+              <span class="sm mute">${desc}</span>
+            </button>`)}
         </div>
-        <div style="margin:12px 0">
-          <div class="sm mute" style="margin-bottom:4px">${t("Threat / Description")}</div>
-          <div class="soc-ev-msg">${ev.threat_name || ev.rule || "-"}</div>
+        <div class="sm mute mono" style="margin-top:12px">Supported fields: src, dst, app, severity, action, zone, country, user, rule, threat, category</div>
+      `);
+      $$("[data-exq]", m).forEach(b => b.onclick = () => { m.remove(); f.q = b.dataset.exq; draw(true) });
+    };
+
+    const openEventDrawer = ev => {
+      if (!ev) return;
+      const kqlStr = `severity:${ev.severity || "high"}${ev.src_ip ? ` AND src:${ev.src_ip}` : ""}${ev.app ? ` AND app:${ev.app}` : ""}`;
+      const m = openDrawerFs(html`
+        <div class="row" style="margin-bottom:14px">
+          <div>
+            <h3 style="margin:0">${t("Event Detail & Triage Analysis")}</h3>
+            <div class="sm mute mono">${ev.id ? `#${ev.id} · ` : ""}${new Date(ev.ts).toLocaleString()}</div>
+          </div>
+          <button type="button" class="btn sm right" data-act="closeModal">${ic("close")}</button>
         </div>
-        <div class="row" style="flex-wrap:wrap;gap:6px;margin-top:12px">
-          ${ev.id ? html`<button type="button" class="btn sm pri" id="seAnalyze">${ic("soc")}${t("Analyze in SOC Analyst L2")}</button>` : ""}
+        <div class="soc-drw-sig">
+          <div class="row" style="justify-content:space-between;margin-bottom:6px">
+            <span class="sm mute" style="text-transform:uppercase;letter-spacing:.05em;font-weight:700">Signature / Rule</span>
+            <div class="row" style="gap:6px">
+              <span class="soc-sev sev-${ev.severity}">${(ev.severity || "low").toUpperCase()}</span>
+              <span class="soc-act act-${(ev.action || "").replace(/[^a-z-]/gi, "")}">${(ev.action || "-").toUpperCase()}</span>
+            </div>
+          </div>
+          <div style="font-size:14.5px;font-weight:700;color:var(--ink);line-height:1.4">${ev.threat_name || ev.rule || "-"}</div>
+          <div class="sm mute mono" style="margin-top:4px">${ev.log_type}${ev.subtype ? " · " + ev.subtype : ""}${ev.url_category ? " · " + ev.url_category : ""}</div>
+        </div>
+        <div class="soc-ev-grid" style="margin:12px 0">
+          <div><span>Source IP</span><b class="mono">${ev.src_ip || "-"}${ev.src_port ? ":" + ev.src_port : ""}</b></div>
+          <div><span>Destination IP</span><b class="mono" style="color:#60a5fa">${ev.dst_ip || "-"}${ev.dst_port ? ":" + ev.dst_port : ""}</b></div>
+          <div><span>Observer / Firewall</span><b class="mono">${ev.observer || "-"}</b></div>
+          <div><span>Branch / Location</span><b>${ev.branch || "-"}</b></div>
+          <div><span>Zones</span><b class="mono">${ev.src_zone || "—"} → ${ev.dst_zone || "—"}</b></div>
+          <div><span>Application (App-ID)</span><b class="mono" style="color:#22d3ee">${ev.app || "-"}</b></div>
+          <div><span>Triage Status</span><b>${(ev.triage_status || "open").replace("_", " ").toUpperCase()}</b></div>
+          <div><span>Source Country</span><b>${ev.src_country || "-"}</b></div>
+          <div><span>Matched Policy Rule</span><b class="mono">${ev.rule || "-"}</b></div>
+          <div><span>User / Source</span><b class="mono">${ev.username || "-"} · ${ev.source || "-"}</b></div>
+        </div>
+        <div class="row" style="flex-wrap:wrap;gap:6px;margin-top:14px">
           ${ev.src_ip ? html`<button type="button" class="btn sm" id="seFltSrc">${t("Filter Source IP")}</button>` : ""}
           ${ev.app ? html`<button type="button" class="btn sm" id="seFltApp">${t("Filter App")}</button>` : ""}
-          ${ev.observer ? html`<button type="button" class="btn sm" id="seFltHost">${t("Filter Host")}</button>` : ""}
-          <button type="button" class="btn sm right" data-act="closeModal">${t("Close")}</button>
+          <button type="button" class="btn sm" id="seCopyKql">${ic("copy")}Copy KQL</button>
+          ${ev.id ? html`<button type="button" class="btn sm dng right" id="seAnalyze">${ic("socana")}Escalate to Threat Analyst (L2)</button>` : ""}
         </div>
       `);
       $("#seAnalyze", m)?.addEventListener("click", () => {
@@ -433,9 +419,48 @@
         (NODE.F.socanalyst ||= {}).event_id = ev.id;
         location.hash = "#/socanalyst";
       });
+      $("#seCopyKql", m)?.addEventListener("click", () => navigator.clipboard?.writeText(kqlStr).then(() => toast(`KQL copied: ${kqlStr}`)));
       $("#seFltSrc", m)?.addEventListener("click", () => { m.remove(); f.q = `src:${ev.src_ip}`; draw(true) });
       $("#seFltApp", m)?.addEventListener("click", () => { m.remove(); f.q = `app:${ev.app}`; draw(true) });
-      $("#seFltHost", m)?.addEventListener("click", () => { m.remove(); f.host = ev.observer; draw(true) });
+    };
+
+    const openVpnDrawer = () => {
+      const list = lastData?.vpn?.users || [];
+      const renderRows = q => {
+        const ql = (q || "").trim().toLowerCase();
+        const flt = ql ? list.filter(u => `${u.username} ${u.src_ip} ${u.src_country} ${u.observer} ${u.subtype}`.toLowerCase().includes(ql)) : list;
+        return flt.length ? flt.map(u => html`<tr>
+          <td class="mono"><b>${u.username}</b></td>
+          <td class="mono nowrap">${u.src_ip || "-"}${u.src_country ? html` <span class="mute sm">(${u.src_country})</span>` : ""}</td>
+          <td class="mono nowrap">${u.observer || "-"}${u.dst_ip ? html` <span class="mute sm">· ${u.dst_ip}</span>` : ""}</td>
+          <td class="mono sm">${u.subtype || "-"}</td>
+          <td class="mono nowrap sm" title="${dt(u.ts)}">${ago(u.ts)}</td>
+          <td><button type="button" class="btn sm" data-vuser="${u.username}">Logs</button></td>
+        </tr>`) : html`<tr><td colspan="6" class="empty">No active VPN users in this time range.</td></tr>`;
+      };
+      const m = openDrawerFs(html`
+        <div class="row" style="margin-bottom:12px">
+          <div>
+            <h3 style="margin:0">Active VPN Users (GlobalProtect) · ${num(list.length)}</h3>
+            <div class="sm mute">Live connected users whose latest session event is active (excluding logged-out sessions)</div>
+          </div>
+          <button type="button" class="btn sm right" data-act="closeModal">${ic("close")}</button>
+        </div>
+        <div class="row" style="margin-bottom:10px;gap:8px">
+          <input id="socVpnQ" type="search" placeholder="Search username, Client IP, country, or gateway…" style="flex:1;min-height:32px;padding:4px 10px">
+          <button type="button" class="btn sm" id="socVpnAllLogs">All GlobalProtect Logs</button>
+        </div>
+        <div class="tw" style="max-height:calc(100vh - 180px);overflow:auto">
+          <table class="soc-tab">
+            <thead><tr><th>Username</th><th>Client IP</th><th>Gateway / Firewall</th><th>Last Event</th><th>Last Seen</th><th></th></tr></thead>
+            <tbody id="socVpnTb">${renderRows("")}</tbody>
+          </table>
+        </div>
+      `);
+      const bindUserBtns = () => $$("[data-vuser]", m).forEach(b => b.onclick = () => { m.remove(); f.q = `user:${b.dataset.vuser}`; draw(true) });
+      bindUserBtns();
+      $("#socVpnQ", m).oninput = e => { $("#socVpnTb", m).innerHTML = html`${renderRows(e.target.value)}`.s; bindUserBtns() };
+      $("#socVpnAllLogs", m).onclick = () => { m.remove(); f.q = "category:globalprotect"; draw(true) };
     };
 
     const draw = async (force = false) => {
@@ -444,6 +469,8 @@
       try {
         const d = await api(`/soc/dashboard?${qs()}`);
         lastData = d;
+        lastSyncStr = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }) + " WIB";
+        countdownSec = refreshSec;
         const st = d.status, k = d.kpis, tr = d.trends || [];
         const threatSpark = tr.map(x => (x.critical || 0) + (x.high || 0) + (x.medium || 0));
         const denySpark = tr.map(x => x.denied || 0);
@@ -453,214 +480,288 @@
         const authPeak = Math.max(0, ...authSpark);
         const vpnTotalAll = vpnOkTotal + (k.failed_auth || 0);
         const vpnSuccessPct = vpnTotalAll > 0 ? Math.round((vpnOkTotal / vpnTotalAll) * 100) : 100;
-        const ingSpark = tr.map(x => x.total || 0);
         const maxApp = Math.max(1, ...(d.top_apps || []).map(a => a.n));
         const { svg: urlDonut, colors: urlCols } = donutSvg(d.url_categories);
-        const totTunnels = Math.max(1, (d.vpn.tunnels_up || 0) + (d.vpn.tunnels_fail || 0));
-        const stLabel = st.state === "connected" ? t("Connected") : st.state === "degraded" ? t("Degraded") : st.state === "error" ? t("Error") : t("Standby");
-        const stHealthTxt = st.state === "error" ? "ERROR" : st.health_pct >= 90 ? "HEALTHY" : st.state === "standby" ? "STANDBY" : "DEGRADED";
-        const fmtDelta = v => v == null ? "" : `${v >= 0 ? "+" : ""}${v}% ${t("vs previous")}`;
+        const deniedPct = k.total_events > 0 ? ((k.denied / k.total_events) * 100).toFixed(1) : "0.0";
+        const fwPct = st.firewalls_total > 0 ? Math.min(100, Math.round((st.firewalls_reporting / st.firewalls_total) * 100)) : 0;
+        const stLabel = st.state === "connected" ? "Connected" : st.state === "degraded" ? "Degraded" : st.state === "error" ? "Error" : "Standby";
+        const stHealthTxt = st.state === "error" ? "ERROR" : st.health_pct >= 90 ? "Healthy" : st.state === "standby" ? "Standby" : "Degraded";
+        const fmtDelta = v => v == null ? "" : `${v >= 0 ? "+" : ""}${v}%`;
+        const activeChips = [];
+        if (f.site) activeChips.push(["site", `Location: ${f.site}`]);
+        if (f.host) activeChips.push(["host", `Host: ${f.host}`]);
+        if (f.zone) activeChips.push(["zone", `Zone: ${f.zone}`]);
+        if (f.action) activeChips.push(["action", `Action: ${f.action}`]);
+        if (f.q) activeChips.push(["q", `KQL: ${f.q}`]);
 
         shell.innerHTML = html`
-            <header class="soc-hero">
+            <div class="soc-slide-bar" id="socSlideBar">
+              <div class="soc-slide-prog"><i id="socSlideProg"></i></div>
+              <div class="row" style="gap:10px;flex-wrap:wrap">
+                <div class="soc-logo sm">${ic("tv")}</div>
+                <b style="font-size:13px;letter-spacing:.03em">PANORAMA SOC — TV COMMAND MODE</b>
+                <span class="soc-tv-ind mono" id="socSlideInd">Slide ${slideIdx + 1} / ${SLIDES.length}</span>
+                <span class="soc-tv-pause mono" id="socPauseBd" hidden>⏸ Paused on Hover</span>
+              </div>
+              <div class="row" style="gap:6px;flex-wrap:wrap">
+                <div class="soc-slide-tabs">
+                  ${SLIDES.map(s => html`<button type="button" class="soc-stab ${s.id === slideIdx ? "on" : ""}" data-sgo="${s.id}">${s.id + 1}. ${s.label}</button>`)}
+                </div>
+                <button type="button" class="btn sm" id="socSlidePrev" title="Previous slide">◀</button>
+                <button type="button" class="btn sm" id="socSlideNext" title="Next slide">▶</button>
+                <button type="button" class="btn sm" id="socSlideTg"></button>
+                <select id="socSlideDur" class="soc-dur-sel" aria-label="Slide duration">
+                  ${[10, 15, 20, 30].map(sec => html`<option value="${sec}" ${slideDurSec === sec ? "selected" : ""}>${sec}s</option>`)}
+                </select>
+                <button type="button" class="btn sm dng" id="socTvExit">${ic("close")}Exit</button>
+              </div>
+            </div>
+
+            <header class="soc-cmd-top">
               <div class="soc-brand">
                 <div class="soc-logo">${ic("soc")}</div>
                 <div>
                   <div class="soc-title">
-                    <span>SIEM</span>
-                    <span class="soc-sep">·</span>
-                    <span class="soc-pan-badge">PALO ALTO PANORAMA</span>
-                    ${st.has_sample ? html`<span class="soc-demo-tag">${t("DEMO DATA")}</span>` : ""}
+                    <span>PANORAMA <b style="color:#60a5fa">SOC</b></span>
+                    <span class="soc-ver-pill mono">PAN-OS</span>
+                    ${st.has_sample ? html`<span class="soc-demo-tag">DEMO</span>` : ""}
                   </div>
-                  <div class="soc-sub">${t("SOC MONITORING DASHBOARD · LIVE NETWORK TELEMETRY")}</div>
+                  <div class="soc-sub">Palo Alto Networks Command Center</div>
                 </div>
               </div>
+
+              <div class="soc-sync-pills">
+                <button type="button" class="soc-spill" id="socPanCfg" title="Configure Panorama Integration">
+                  <i class="soc-sdot ${st.state === "error" ? "bad" : st.state === "standby" ? "warn" : "ok"}"></i>
+                  <span>XML API</span>
+                  <b class="mono ${st.state === "error" ? "bad" : st.state === "standby" ? "warn" : "ok"}">${stLabel}</b>
+                </button>
+                <span class="soc-sdiv"></span>
+                <button type="button" class="soc-spill" data-open-pan="1">
+                  <i class="soc-sdot ok"></i>
+                  <span>Syslog 514</span>
+                  <b class="mono ok">Real-Time</b>
+                </button>
+                <span class="soc-sdiv"></span>
+                <button type="button" class="soc-spill" data-open-pan="1">
+                  <i class="soc-sdot ok"></i>
+                  <span>HTTP Forward</span>
+                  <b class="mono ok">Active</b>
+                </button>
+                ${isAdmin ? html`<span class="soc-sdiv"></span><button type="button" class="soc-spill icon-only" data-open-pan="1" title="Configure Panorama">${ic("cfg")}</button>` : ""}
+              </div>
+
               <div class="soc-meta">
-                <span>${t("System Status")}: <b class="soc-st-${st.state}">${stLabel}</b></span>
-                <span class="soc-dot">·</span>
-                <span>EPS: <b class="mono">${num(st.eps, 1)}</b></span>
-                <span class="soc-dot">·</span>
-                <label class="soc-ref-sel">${t("Auto-Refresh")}:
-                  <select id="socAutoSel" aria-label="${t("Auto-Refresh")}">
+                <div class="soc-last-sync">
+                  <span>LAST SYNCED</span>
+                  <b class="mono" id="socLastSync">${lastSyncStr}</b>
+                </div>
+                ${canOpNow && st.panorama ? html`<button type="button" class="btn sm" id="socSyncBtn">${ic("refresh")}<span>Sync Manual</span></button>` : ""}
+                <div class="soc-cd-wrap">
+                  <select id="socAutoSel" aria-label="Auto-Refresh">
                     ${REFRESH_OPTS.map(([sec, lbl]) => html`<option value="${sec}" ${refreshSec === sec ? "selected" : ""}>${lbl}</option>`)}
                   </select>
-                </label>
-                <span class="soc-dot">·</span>
-                <span>${t("User")}: <b>${S.user?.name || S.user?.username || "SOC Analyst"}</b></span>
-                ${canOpNow && st.panorama ? html`<button type="button" class="btn sm" id="socSyncBtn">${ic("refresh")}${t("Sync")}</button>` : ""}
-                ${isAdmin ? html`<button type="button" class="btn sm pri" id="socPanCfg">${ic("cfg")}${t("Panorama")}</button>` : ""}
-                <button type="button" class="btn sm" id="socFsBtn" title="${t("Fullscreen")}">${ic("fit")}<span>${t("Fullscreen")}</span></button>
+                  <span class="soc-cd-pill mono" id="socCd">${refreshSec === 0 ? "OFF" : `${countdownSec}s`}</span>
+                </div>
+                <button type="button" class="btn sm pri" id="socFsBtn" title="TV Mode (Auto-Slide)">${ic("tv")}<span>TV Mode</span></button>
               </div>
             </header>
 
-            <form class="soc-filters" id="socFltForm">
-              <label class="soc-chip-sel">
-                <span>${ic("clock")}${t("Time")}:</span>
-                <select id="socHours">
-                  ${[[1, t("Last 1 Hour")], [6, t("Last 6 Hours")], [24, t("Last 24 Hours")], [168, t("Last 7 Days")], [720, t("Last 30 Days")]].map(([h, lbl]) => html`<option value="${h}" ${f.hours == h ? "selected" : ""}>${lbl}</option>`)}
-                </select>
-              </label>
-              <label class="soc-chip-sel">
-                <span>${ic("dev")}${t("Host")}:</span>
-                <select id="socHost">
-                  <option value="">${t("All Hosts")}</option>
-                  ${(d.facets.hosts || []).map(h => html`<option value="${h}" ${f.host === h ? "selected" : ""}>${h}</option>`)}
-                </select>
-              </label>
-              <label class="soc-chip-sel">
-                <span>${ic("pin")}${t("Zone")}:</span>
-                <select id="socZone">
-                  <option value="">${t("All Zones")}</option>
-                  ${(d.facets.zones || []).map(z => html`<option value="${z}" ${f.zone === z ? "selected" : ""}>${z}</option>`)}
-                </select>
-              </label>
-              <label class="soc-chip-sel">
-                <span>${ic("filter")}${t("Action")}:</span>
-                <select id="socAct">
-                  <option value="">${t("All")}</option>
-                  ${(d.facets.actions || []).map(a => html`<option value="${a}" ${f.action === a ? "selected" : ""}>${a}</option>`)}
-                </select>
-              </label>
-              <div class="soc-kql-wrap">
-                <input id="socQ" value="${f.q || ""}" maxlength="300" placeholder="KQL: severity:critical OR action:allow OR app:globalprotect" autocomplete="off">
-                ${f.q || f.host || f.zone || f.action ? html`<button type="button" class="soc-kql-clr" id="socClr" title="${t("Clear filters")}">✕</button>` : ""}
-              </div>
-              <button type="button" class="btn sm ${kqlHelpOpen ? "pri" : ""}" id="socKqlHelpBtn" title="KQL syntax reference & quick filters">? KQL</button>
-              <button class="btn sm pri" type="submit">${t("Search")}</button>
-              <a class="btn sm" href="/api/soc/events?${qs()}&format=csv">${ic("dl")}CSV</a>
-              ${isAdmin && !k.total_events ? html`<button type="button" class="btn sm" id="socDemoLoad">${t("Load Demo")}</button>` : ""}
-              ${isAdmin && st.has_sample ? html`<button type="button" class="btn sm dng" id="socDemoClr">${t("Clear Demo")}</button>` : ""}
-            </form>
-            <div class="soc-kql-help" id="socKqlHelp" ${raw(kqlHelpOpen ? "" : "hidden")}>
-              <span class="sm mute" style="font-weight:700">Quick KQL:</span>
-              ${[
-                ["severity:critical", "Critical Only"],
-                ["severity:critical OR severity:high", "Critical + High"],
-                ["action:allow", "Allowed Sessions"],
-                ["action:deny OR action:drop OR action:reset-both", "Blocked / Reset"],
-                ["app:globalprotect", "GlobalProtect VPN"],
-                ["event.category:intrusion_detection", "Threats & URLs"],
-                ["country:USA", "Origin: USA"],
-              ].map(([qExpr, lbl]) => html`<button type="button" class="soc-kql-chip" data-kq="${qExpr}" title="${qExpr}">${lbl}</button>`)}
-              <span class="sm mute right mono">Fields: src, dst, app, severity, action, zone, country, user, rule, threat</span>
-            </div>
-            <div class="soc-kql-err sm" id="socKqlErr" hidden></div>
-
-            <div class="soc-jump-bar" id="socJumpBar">
-              <span class="sm mute">Jump to:</span>
-              <button type="button" class="soc-jbtn" data-jump="#socSecTrends">KPI &amp; Trends</button>
-              <button type="button" class="soc-jbtn" data-jump="#socSecUrl">URL &amp; VPN</button>
-              <button type="button" class="soc-jbtn" data-jump="#socSecGeo">GeoIP Threat Map</button>
-              <button type="button" class="soc-jbtn" data-jump="#socSecTriage">Live Triage (${(d.recent || []).length})</button>
-            </div>
+            <section class="soc-flt-band">
+              <form class="soc-filters" id="socFltForm">
+                <label class="soc-chip-sel">
+                  <span>${ic("clock")}Time:</span>
+                  <select id="socHours">
+                    ${[[1, "1 Hour"], [6, "6 Hours"], [24, "24 Hours"], [168, "7 Days"], [720, "30 Days"]].map(([h, lbl]) => html`<option value="${h}" ${f.hours == h ? "selected" : ""}>${lbl}</option>`)}
+                  </select>
+                </label>
+                <label class="soc-chip-sel">
+                  <span>${ic("pin")}Location:</span>
+                  <select id="socSite">
+                    <option value="">All Locations</option>
+                    ${(d.facets.locations || []).map(loc => html`<option value="${loc}" ${f.site === loc ? "selected" : ""}>${loc}</option>`)}
+                  </select>
+                </label>
+                <label class="soc-chip-sel">
+                  <span>Zone:</span>
+                  <select id="socZone">
+                    <option value="">All Zones</option>
+                    ${(d.facets.zones || []).map(z => html`<option value="${z}" ${f.zone === z ? "selected" : ""}>${z}</option>`)}
+                  </select>
+                </label>
+                <label class="soc-chip-sel">
+                  <span>Action:</span>
+                  <select id="socAct">
+                    <option value="">All Actions</option>
+                    ${(d.facets.actions || []).map(a => html`<option value="${a}" ${f.action === a ? "selected" : ""}>${a}</option>`)}
+                  </select>
+                </label>
+                <div class="soc-kql-wrap">
+                  <span class="soc-kql-ico">${ic("term")}</span>
+                  <input id="socQ" value="${f.q || ""}" maxlength="300" placeholder="KQL: severity:critical AND zone:INTERNET | src:185.220.* | app:globalprotect" autocomplete="off">
+                  ${f.q ? html`<button type="button" class="soc-kql-clr" id="socQClr" title="Clear KQL">Clear</button>` : ""}
+                </div>
+                <button type="button" class="btn sm" id="socKqlHelpBtn" title="KQL Syntax Cheat-Sheet">? KQL</button>
+                <button class="btn sm pri" type="submit">Search</button>
+                <a class="btn sm soc-csv-btn" href="/api/soc/events?${qs()}&format=csv">${ic("dl")}Export CSV</a>
+                ${isAdmin && !k.total_events ? html`<button type="button" class="btn sm" id="socDemoLoad">Load Demo</button>` : ""}
+                ${isAdmin && st.has_sample ? html`<button type="button" class="btn sm dng" id="socDemoClr">Clear Demo</button>` : ""}
+              </form>
+              <div class="soc-kql-err sm" id="socKqlErr" hidden></div>
+              ${activeChips.length ? html`
+                <div class="soc-act-chips">
+                  <span class="sm mute">Active Filters:</span>
+                  ${activeChips.map(([ck, cl]) => html`<span class="soc-fchip">${cl}<button type="button" data-rmf="${ck}" title="Remove filter">×</button></span>`)}
+                  <button type="button" class="soc-reset-lnk" id="socClr">Reset all</button>
+                </div>` : ""}
+            </section>
 
             ${!st.panorama && !k.total_events ? html`
               <div class="soc-onboard">
                 <div>
-                  <b>${t("Palo Alto Panorama is not connected yet")}</b>
-                  <div class="sm mute">${t("Configure Panorama XML API credentials or point PAN-OS Syslog forwarding to")} <span class="mono">${location.hostname}:514</span> ${t("to stream live threats, denied traffic, URL categories, and GlobalProtect VPN telemetry.")}</div>
+                  <b>Palo Alto Panorama is not connected yet</b>
+                  <div class="sm mute">Configure Panorama XML API credentials or forward PAN-OS Syslog to <span class="mono">${location.hostname}:514</span>.</div>
                 </div>
                 <div class="row">
-                  ${isAdmin ? html`<button type="button" class="btn sm pri" id="socPanCfg2">${ic("cfg")}${t("Configure Panorama")}</button><button type="button" class="btn sm" id="socDemoLoad2">${t("Preview with Demo Data")}</button>` : ""}
+                  ${isAdmin ? html`<button type="button" class="btn sm pri" id="socPanCfg2">${ic("cfg")}Configure Panorama</button><button type="button" class="btn sm" id="socDemoLoad2">Preview with Demo Data</button>` : ""}
                 </div>
               </div>` : ""}
 
-            <div class="soc-slide-bar" id="socSlideBar">
-              <button type="button" class="btn sm" id="socSlidePrev" title="${t("Previous slide")}">◀</button>
-              <div class="soc-slide-tabs">
-                ${SLIDES.map(s => html`<button type="button" class="soc-stab ${s.id === slideIdx ? "on" : ""}" data-sgo="${s.id}">${s.id + 1}. ${s.label}</button>`)}
-              </div>
-              <button type="button" class="btn sm" id="socSlideNext" title="${t("Next slide")}">▶</button>
-              <button type="button" class="btn sm" id="socSlideTg"></button>
-              <select id="socSlideDur" class="soc-dur-sel" aria-label="Slide duration" title="Auto-slide duration">
-                ${[10, 15, 20, 30].map(sec => html`<option value="${sec}" ${slideDurSec === sec ? "selected" : ""}>${sec}s</option>`)}
-              </select>
-              <div class="soc-slide-prog"><i id="socSlideProg"></i></div>
-            </div>
-
-            <section class="soc-kpis">
-              <div class="soc-card soc-kpi k-red click" data-kq="severity:critical OR severity:high">
-                <div class="soc-khd"><span>${t("TOTAL THREAT ALERTS")}</span><i class="soc-lamp red"></i></div>
-                <div class="soc-kbody">
+            <section class="soc-kpis soc-pane" data-pane="0">
+              <div class="soc-card soc-kpi click" data-kq="severity:critical OR severity:high">
+                <div class="soc-kpi-top">
                   <div>
-                    <div class="soc-kval red">${fmtCompact(k.threats)}</div>
-                    <div class="soc-kdelta">${fmtDelta(k.threats_delta) || `${t("Last")} ${f.hours}h`}</div>
-                    <div class="soc-kfoot">Critical: <b>${num(k.critical)}</b> | High: <b>${num(k.high)}</b></div>
+                    <div class="soc-klbl">TOTAL THREAT ALERTS</div>
+                    <div class="soc-knum-row">
+                      <span class="soc-kval mono">${fmtCompact(k.threats)}</span>
+                      ${k.threats_delta != null ? html`<span class="soc-delta red">${fmtDelta(k.threats_delta)}</span>` : ""}
+                    </div>
                   </div>
-                  ${sparkSvg(threatSpark, "#ef4444")}
+                  <div class="soc-kico red">${ic("bell")}</div>
                 </div>
-              </div>
-
-              <div class="soc-card soc-kpi k-org click" data-kq="action:deny OR action:drop OR action:block-url">
-                <div class="soc-khd"><span>${t("TRAFFIC DENIED (BLOCKED)")}</span><i class="soc-lamp org"></i></div>
-                <div class="soc-kbody">
-                  <div>
-                    <div class="soc-kval org">${fmtCompact(k.denied)}</div>
-                    <div class="soc-kdelta">${fmtDelta(k.denied_delta) || t("Policy enforcement")}</div>
-                    <div class="soc-kfoot">${t("Sessions Dropped")}</div>
-                  </div>
-                  ${sparkSvg(denySpark, "#f97316")}
+                <div class="soc-kmeta">
+                  <span>vs previous ${f.hours}h</span>
+                  <b class="mono" style="color:#f87171">${num(k.critical)} Critical</b>
                 </div>
+                <div class="soc-kspark">${sparkSvg(threatSpark, "#EF4444", 36)}</div>
               </div>
 
-              <div class="soc-card soc-kpi k-amb click" data-kq="category:globalprotect OR action:auth-failed">
-                <div class="soc-khd"><span>${t("FAILED AUTH / VPN")}</span><i class="soc-lamp amb"></i></div>
-                <div class="soc-kbody">
+              <div class="soc-card soc-kpi click" data-kq="action:deny OR action:drop OR action:block-url OR action:reset-both">
+                <div class="soc-kpi-top">
                   <div>
-                    <div class="soc-kval amb">${fmtCompact(k.failed_auth)}</div>
-                    <div class="soc-kdelta">${fmtDelta(k.failed_auth_delta) || t("Auth monitoring")}</div>
-                    <div class="soc-kfoot">${t("GlobalProtect & Portal")}</div>
+                    <div class="soc-klbl">TRAFFIC DENIED / DROP</div>
+                    <div class="soc-knum-row">
+                      <span class="soc-kval mono">${fmtCompact(k.denied)}</span>
+                      ${k.denied_delta != null ? html`<span class="soc-delta org">${fmtDelta(k.denied_delta)}</span>` : ""}
+                    </div>
                   </div>
-                  ${sparkSvg(authSpark, "#eab308")}
+                  <div class="soc-kico org">${ic("soc")}</div>
                 </div>
+                <div class="soc-kmeta">
+                  <span>Policy Enforcement</span>
+                  <b class="mono" style="color:#fb923c">${deniedPct}% blocked</b>
+                </div>
+                <div class="soc-kspark">${sparkSvg(denySpark, "#F97316", 36)}</div>
               </div>
 
-              <div class="soc-card soc-kpi k-grn">
-                <div class="soc-khd"><span>${t("LOG INGESTION STATUS")}</span><i class="soc-lamp grn"></i></div>
-                <div class="soc-kbody">
+              <div class="soc-card soc-kpi is-warn click" data-kq="category:globalprotect OR action:auth-failed">
+                <div class="soc-kpi-top">
                   <div>
-                    <div class="soc-kval grn">${st.health_pct}% <small>${stHealthTxt}</small></div>
-                    <div class="soc-kfoot">${st.firewalls_reporting}/${st.firewalls_total} ${t("Firewalls Reporting")}</div>
-                    <div class="soc-kfoot">EPS Avg: <b class="mono">${num(st.eps_avg, 2)}</b></div>
+                    <div class="soc-klbl">FAILED AUTH / VPN <i class="soc-ping-dot"></i></div>
+                    <div class="soc-knum-row">
+                      <span class="soc-kval mono">${fmtCompact(k.failed_auth)}</span>
+                      ${k.failed_auth > 0 ? html`<span class="soc-delta amb">${k.failed_auth >= 500 ? "High" : "Active"}</span>` : ""}
+                    </div>
                   </div>
-                  ${sparkSvg(ingSpark, "#10b981")}
+                  <div class="soc-kico amb">${ic("key")}</div>
+                </div>
+                <div class="soc-kmeta">
+                  <span>GlobalProtect &amp; Portal</span>
+                  <b class="mono" style="color:#fbbf24">${num(d.vpn.tunnels_fail)} Source IPs</b>
+                </div>
+                <div class="soc-kspark">${sparkSvg(authSpark, "#F59E0B", 36)}</div>
+              </div>
+
+              <div class="soc-card soc-kpi">
+                <div class="soc-kpi-top">
+                  <div>
+                    <div class="soc-klbl">LOG INGESTION &amp; EPS</div>
+                    <div class="soc-knum-row">
+                      <span class="soc-kval mono">${num(st.eps, 1)}</span>
+                      <span class="sm mute mono">EPS</span>
+                    </div>
+                  </div>
+                  <span class="soc-health-pill ${st.state === "error" ? "bad" : "ok"}"><i class="soc-sdot ${st.state === "error" ? "bad" : "ok"}"></i>${stHealthTxt}</span>
+                </div>
+                <div class="soc-ing-body">
+                  <div class="soc-kmeta">
+                    <span>Firewalls Reporting</span>
+                    <b class="mono" style="color:#34d399">${st.firewalls_reporting}/${st.firewalls_total} (${fwPct}%)</b>
+                  </div>
+                  <div class="soc-ing-bar"><i style="width:${fwPct}%"></i></div>
+                  <div class="soc-kmeta mono" style="font-size:10.5px;margin-top:4px">
+                    <span>Avg EPS: ${num(st.eps_avg, 2)}</span>
+                    <span>Events: ${fmtCompact(k.total_events)}</span>
+                  </div>
                 </div>
               </div>
             </section>
 
-            <section class="soc-row-mid soc-pane" id="socSecTrends" data-pane="0">
-              <div class="soc-card">
-                <div class="soc-chd">
-                  <h3>${t("THREAT & ALERT TRENDS BY SEVERITY")} (${t("LAST")} ${f.hours}H)</h3>
+            <section class="soc-card soc-trend-full soc-pane" data-pane="0">
+              <div class="soc-chd">
+                <div>
+                  <h3>Interactive Severity Trend (${f.hours}h)</h3>
+                  <div class="sm mute">Threat distribution by severity level (real-time time series)</div>
+                </div>
+                <div class="row" style="gap:8px;flex-wrap:wrap">
                   <div class="soc-legend">
                     ${[
                       ["critical", "Critical", "#ef4444"],
                       ["high", "High", "#f97316"],
-                      ["medium", "Medium", "#eab308"],
-                      ["low", "Low", "#38bdf8"],
-                    ].map(([sk, sl, sc]) => html`<button type="button" class="soc-leg-btn ${trendHidden.has(sk) ? "off" : ""}" data-sev-toggle="${sk}" title="Click to toggle ${sl}"><i style="background:${sc}"></i>${sl}</button>`)}
-                    <button type="button" class="soc-scale-btn ${trendLogScale ? "on" : ""}" id="socScaleTg" title="Toggle Linear vs Logarithmic Y-axis so Critical spikes stay visible alongside high Low volume">${trendLogScale ? "Log Scale" : "Linear"}</button>
+                      ["medium", "Medium", "#f59e0b"],
+                      ["low", "Low", "#3b82f6"],
+                    ].map(([sk, sl, sc]) => html`<button type="button" class="soc-leg-pill p-${sk} ${trendHidden.has(sk) ? "off" : ""}" data-sev-toggle="${sk}"><i style="background:${sc}"></i>${sl}</button>`)}
+                  </div>
+                  <div class="soc-scale-seg">
+                    <button type="button" class="${!trendLogScale ? "on" : ""}" data-scale="linear">Linear</button>
+                    <button type="button" class="${trendLogScale ? "on" : ""}" data-scale="log">Log</button>
                   </div>
                 </div>
-                <div class="soc-trend-wrap" id="socTrendBox">${trendChartSvg(tr, trendHidden, trendLogScale)}</div>
               </div>
-
-              <div class="soc-card">
-                <div class="soc-chd"><h3>${t("TOP APP-ID & BLOCKED APPLICATIONS")}</h3></div>
-                <div class="soc-apps">
-                  ${(d.top_apps || []).length ? d.top_apps.map(a => html`
-                    <div class="soc-app-row click" data-kq="app:${a.app}" title="${a.blocked} ${t("blocked")}">
-                      <span class="soc-app-nm mono">${a.app}</span>
-                      <div class="soc-app-bar"><i style="width:${Math.max(4, Math.round((a.n / maxApp) * 100))}%"></i></div>
-                      <span class="soc-app-val mono">${num(a.n)}</span>
-                    </div>`) : html`<div class="soc-empty-sm">${t("No application telemetry yet")}</div>`}
-                </div>
-              </div>
+              <div class="soc-trend-wrap" id="socTrendBox">${trendChartSvg(tr, trendHidden, trendLogScale)}</div>
             </section>
 
-            <section class="soc-row-2 soc-pane" id="socSecUrl" data-pane="0">
+            <section class="soc-row-3 soc-pane" data-pane="0">
               <div class="soc-card">
-                <div class="soc-chd"><h3>${t("BLOCKED URL CATEGORIES")}</h3></div>
+                <div class="soc-chd">
+                  <div>
+                    <h3>Top App-ID Detected</h3>
+                    <div class="sm mute">Applications by session volume &amp; blocked count</div>
+                  </div>
+                </div>
+                <div class="soc-apps">
+                  ${(d.top_apps || []).length ? d.top_apps.slice(0, 7).map((a, idx) => {
+                    const isRisky = a.blocked > 0 && (a.blocked / Math.max(1, a.n)) > 0.3;
+                    const barCol = isRisky ? "#ef4444" : idx === 0 ? "#3b82f6" : idx === 1 ? "#06b6d4" : "#f59e0b";
+                    return html`
+                      <div class="soc-app-item click" data-kq="app:${a.app}" title="${num(a.blocked)} blocked">
+                        <div class="soc-app-top">
+                          <span class="row" style="gap:6px"><b class="mono">${a.app}</b>${a.blocked > 0 ? html`<span class="soc-app-bd">${fmtCompact(a.blocked)} blocked</span>` : ""}</span>
+                          <span class="mono sm mute">${fmtCompact(a.n)} events</span>
+                        </div>
+                        <div class="soc-app-bar"><i style="width:${Math.max(4, Math.round((a.n / maxApp) * 100))}%;background:${barCol}"></i></div>
+                      </div>`;
+                  }) : html`<div class="soc-empty-sm">No application telemetry yet</div>`}
+                </div>
+              </div>
+
+              <div class="soc-card">
+                <div class="soc-chd">
+                  <div>
+                    <h3>Blocked URL Categories</h3>
+                    <div class="sm mute">Click any category to filter triage table</div>
+                  </div>
+                </div>
                 <div class="soc-url-wrap">
                   ${urlDonut}
                   <div class="soc-url-leg">
@@ -668,146 +769,130 @@
                       <div class="soc-url-item click" data-kq="url:${c.category}">
                         <i style="background:${urlCols[i % urlCols.length]}"></i>
                         <span>${c.category}</span>
-                        <b class="mono">${num(c.n)}</b>
-                      </div>`) : html`<div class="sm mute">${t("No blocked URLs")}</div>`}
+                        <b class="mono">${fmtCompact(c.n)}</b>
+                      </div>`) : html`<div class="sm mute">No blocked URLs</div>`}
                   </div>
                 </div>
               </div>
 
-              <div class="soc-card">
-                <div class="soc-chd"><h3>${t("GLOBALPROTECT & IPSEC VPN STATUS")}</h3></div>
-                <div class="soc-vpn-grid">
-                  <div class="soc-vpn-box click" id="socVpnUsersBtn" title="Click to view connected VPN users">
-                    <div class="soc-vpn-usr">
-                      <div>
-                        <div class="soc-vpn-big">${num(d.vpn.active_users)}</div>
-                        <div class="sm mute">${t("Active VPN Users")}</div>
-                        <div class="soc-vpn-sub">Click to view connected users ↗</div>
-                      </div>
-                      <div class="soc-vpn-ico">${ic("users")}</div>
+              <div class="soc-card soc-vpn-card">
+                <div class="soc-chd">
+                  <div>
+                    <h3>GlobalProtect &amp; IPSec VPN</h3>
+                    <div class="sm mute">Gateway status, active users &amp; auth trend</div>
+                  </div>
+                  <span class="soc-vpn-pill ${d.vpn.tunnels_up > 0 ? "ok" : "warn"}">${d.vpn.tunnels_up > 0 ? `${num(d.vpn.tunnels_up)} GW UP` : "STANDBY"}</span>
+                </div>
+
+                <button type="button" class="soc-vpn-hero click" id="socVpnUsersBtn">
+                  <div>
+                    <div class="soc-vpn-hlbl">ACTIVE VPN USERS</div>
+                    <div class="row" style="align-items:baseline;gap:8px;margin-top:2px">
+                      <span class="soc-vpn-big mono">${num(d.vpn.active_users)}</span>
+                      <span class="sm mute">active sessions</span>
                     </div>
                   </div>
-                  <div class="soc-vpn-box click" data-kq="category:globalprotect" title="Filter successful GlobalProtect VPN activity">
-                    <div class="soc-vpn-top">
-                      <span class="sm mute">${t("VPN Gateway Activity")}</span>
-                      <span class="soc-vpn-pill ${d.vpn.tunnels_up > 0 ? "ok" : "warn"}">${d.vpn.tunnels_up > 0 ? `${num(d.vpn.tunnels_up)} ONLINE` : "STANDBY"}</span>
-                    </div>
-                    <div class="soc-vpn-trend-row">
-                      <div>
-                        <div class="soc-vpn-num ok mono">${fmtCompact(vpnOkTotal)}</div>
-                        <div class="soc-vpn-sub">successful events</div>
-                      </div>
-                      ${sparkSvg(vpnSpark, "#10b981", 34)}
-                    </div>
+                  <span class="soc-vpn-cta">View List →</span>
+                </button>
+
+                <div class="soc-vpn-mini-grid">
+                  <div class="soc-vpn-mini click" data-kq="category:globalprotect">
+                    <span class="sm mute">VPN Events</span>
+                    <b class="mono" style="color:#34d399">${fmtCompact(vpnOkTotal)}</b>
                   </div>
-                  <div class="soc-vpn-box">
-                    <div class="soc-vpn-top">
-                      <span class="sm mute">${t("VPN Auth Summary")}</span>
-                      <span class="mono sm" style="color:${vpnSuccessPct >= 70 ? "#34d399" : "#fbbf24"}">${vpnSuccessPct}% ok</span>
-                    </div>
-                    <div class="soc-vpn-kv">
-                      <div class="soc-vpn-kvr"><span><i style="background:#10b981"></i>Active Gateways</span><b class="mono">${num(d.vpn.tunnels_up)}</b></div>
-                      <div class="soc-vpn-kvr click" data-kq="action:auth-failed" title="Filter failed auth source IPs"><span><i style="background:#f97316"></i>Failed Source IPs</span><b class="mono" style="color:${d.vpn.tunnels_fail ? "#fb923c" : "var(--ink)"}">${num(d.vpn.tunnels_fail)}</b></div>
-                    </div>
-                    <div class="soc-ind-bar" style="margin-top:6px"><i class="g" style="width:${vpnSuccessPct}%"></i></div>
+                  <div class="soc-vpn-mini click" data-kq="action:auth-failed">
+                    <span class="sm mute">Failed IPs</span>
+                    <b class="mono" style="color:${d.vpn.tunnels_fail ? "#fb923c" : "var(--ink)"}">${num(d.vpn.tunnels_fail)}</b>
                   </div>
-                  <div class="soc-vpn-box click" data-kq="action:auth-failed" title="Filter failed VPN authentication attempts">
-                    <div class="soc-vpn-top">
-                      <span class="sm mute">${t("Failed Auth Trend")}</span>
-                      <span class="soc-vpn-pill warn">Peak ${fmtCompact(authPeak)}</span>
-                    </div>
-                    <div class="soc-vpn-trend-row">
-                      <div>
-                        <div class="soc-vpn-num warn mono">${fmtCompact(k.failed_auth)}</div>
-                        <div class="soc-vpn-sub">failed attempts</div>
-                      </div>
-                      ${sparkSvg(authSpark, "#eab308", 34)}
-                    </div>
+                  <div class="soc-vpn-mini">
+                    <span class="sm mute">Auth OK</span>
+                    <b class="mono" style="color:${vpnSuccessPct >= 70 ? "#34d399" : "#fbbf24"}">${vpnSuccessPct}%</b>
                   </div>
+                </div>
+
+                <div class="soc-vpn-foot">
+                  <div class="row" style="justify-content:space-between;font-size:11px;margin-bottom:4px">
+                    <span class="mute">Failed Auth Trend</span>
+                    <span class="mono" style="color:#fbbf24">${fmtCompact(k.failed_auth)} failed · Peak ${fmtCompact(authPeak)}</span>
+                  </div>
+                  ${miniBarsSvg(authSpark, "#F59E0B", 44)}
                 </div>
               </div>
             </section>
 
-            <section class="soc-card soc-geo-pane soc-pane" id="socSecGeo" data-pane="1">
+            <section class="soc-card soc-triage soc-pane" data-pane="1">
               <div class="soc-chd">
-                <h3>${t("GEOIP THREAT MAP")} — ${t("GLOBAL ATTACK ORIGINS")}</h3>
+                <div>
+                  <div class="row" style="gap:8px">
+                    <h3>Real-Time Triage &amp; L2 Escalation</h3>
+                    <span class="soc-cnt-pill mono">${(d.recent || []).length} Alerts</span>
+                  </div>
+                  <div class="sm mute">Auto-prioritized (Critical → Low). Click a row for Event Detail Drawer &amp; raw metadata.</div>
+                </div>
                 <div class="soc-legend">
-                  <span><i style="background:#ef4444"></i>Top #1</span>
+                  <span><i style="background:#ef4444"></i>Critical</span>
                   <span><i style="background:#f97316"></i>High</span>
-                  <span><i style="background:#fbbf24"></i>Elevated</span>
-                  <span><i style="background:#10b981"></i>Indonesia (HQ)</span>
+                  <span><i style="background:#f59e0b"></i>Medium</span>
+                  <span><i style="background:#3b82f6"></i>Low</span>
                 </div>
-              </div>
-              <div class="soc-geo-stage">
-                <div class="soc-geo-map-box" id="socGeoBox">
-                  ${threatMapSvg(d.geo, worldCountries)}
-                  <div class="soc-geo-tip" id="socGeoTip" hidden></div>
-                </div>
-                <aside class="soc-geo-side">
-                  <div class="sm mute" style="font-weight:700;margin-bottom:6px">${t("TOP THREAT SOURCE COUNTRIES")}</div>
-                  <div class="soc-geo-rank">
-                    ${(d.geo || []).length ? d.geo.slice(0, 10).map((g, i) => {
-                      const col = i === 0 ? "#ef4444" : i < 3 ? "#f97316" : "#fbbf24";
-                      const maxG = Math.max(1, d.geo[0]?.n || 1);
-                      return html`<div class="soc-geo-rrow click" data-kq="country:${g.country}" data-geo-c="${g.country}">
-                        <div class="soc-geo-rtop">
-                          <span><b class="mono" style="color:${col}">#${i + 1}</b> ${g.country}</span>
-                          <span class="mono sm"><b>${num(g.n)}</b> <span class="mute">(${g.pct}%)</span></span>
-                        </div>
-                        <div class="soc-geo-rbar"><i style="width:${Math.max(4, Math.round((g.n / maxG) * 100))}%;background:${col}"></i></div>
-                      </div>`;
-                    }) : html`<div class="sm mute">${t("No GeoIP threat sources")}</div>`}
-                  </div>
-                </aside>
-              </div>
-            </section>
-
-            <section class="soc-card soc-triage soc-pane" id="socSecTriage" data-pane="2">
-              <div class="soc-chd">
-                <h3>${t("RECENT ALERTS & BLOCKED SESSIONS (REAL-TIME TRIAGE)")}</h3>
-                <span class="sm mute mono">${(d.recent || []).length} ${t("events shown")}</span>
               </div>
               <div class="tw">
                 <table class="soc-tab">
                   <thead>
                     <tr>
-                      <th>${t("TIMESTAMP")}</th>
-                      <th>${t("OBSERVER / HOST")}</th>
-                      <th>${t("SOURCE IP")}</th>
-                      <th>${t("DESTINATION IP")}</th>
-                      <th>${t("APPLICATION")}</th>
-                      <th>${t("THREAT / RULE")}</th>
-                      <th>${t("SEVERITY")}</th>
-                      <th>${t("ACTION")}</th>
+                      <th>TIME (WIB)</th>
+                      <th>SEVERITY</th>
+                      <th>THREAT NAME / SIGNATURE</th>
+                      <th>SOURCE IP → DEST IP</th>
+                      <th>BRANCH / ZONE</th>
+                      <th>APP-ID</th>
+                      <th>ACTION</th>
+                      <th>STATUS</th>
+                      <th style="text-align:right">ESCALATE</th>
                     </tr>
                   </thead>
                   <tbody id="socTbody">
-                    ${(d.recent || []).map((r, i) => html`
+                    ${(d.recent || []).map((r, i) => {
+                      const ts = r.triage_status || "open";
+                      const stLbl = ts === "escalated" ? "ESCALATED" : ts === "reviewed" ? "REVIEWED" : ts === "false_positive" ? "FALSE POS" : "OPEN";
+                      const stCls = ts === "escalated" ? "tr-esc" : ts === "reviewed" ? "tr-rev" : ts === "false_positive" ? "tr-fp" : "tr-open";
+                      return html`
                       <tr class="click" data-ei="${i}">
-                        <td class="mono nowrap">${new Date(r.ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false })}</td>
-                        <td class="mono nowrap"><b>${r.observer || "-"}</b></td>
-                        <td class="mono nowrap">${r.src_ip || "-"}</td>
-                        <td class="mono nowrap">${r.dst_ip || "-"}</td>
-                        <td class="mono">${r.app || "-"}</td>
-                        <td class="soc-thr-cell">${r.threat_name || r.rule || "-"}</td>
+                        <td class="mono nowrap mute">${new Date(r.ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false })}</td>
                         <td><span class="soc-sev sev-${r.severity}">${(r.severity || "low").toUpperCase()}</span></td>
+                        <td class="soc-thr-cell">
+                          <div class="soc-thr-nm">${r.threat_name || r.rule || "-"}</div>
+                          <div class="soc-thr-sub mono">${r.log_type}${r.rule && r.rule !== r.threat_name ? ` · ${r.rule}` : ""}${r.url_category ? ` · ${r.url_category}` : ""}</div>
+                        </td>
+                        <td class="mono nowrap">
+                          <span>${r.src_ip || "-"}</span><span class="mute"> → </span><span style="color:#93c5fd">${r.dst_ip || "-"}</span>
+                        </td>
+                        <td class="nowrap">
+                          <div style="font-size:12px;font-weight:600;color:var(--ink)">${r.branch || r.observer || "-"}</div>
+                          <div class="mono mute" style="font-size:10.5px">${r.src_zone || "—"} → ${r.dst_zone || "—"}</div>
+                        </td>
+                        <td class="mono" style="color:#67e8f9">${r.app || "-"}</td>
                         <td><span class="soc-act act-${(r.action || "").replace(/[^a-z-]/gi, "")}">${(r.action || "-").toUpperCase()}</span></td>
-                      </tr>`)}
+                        <td><span class="soca-tr-pill ${stCls}">${stLbl}</span></td>
+                        <td style="text-align:right"><button type="button" class="soc-esc-btn" data-esc-id="${r.id}">Escalate L2</button></td>
+                      </tr>`;
+                    })}
                   </tbody>
                 </table>
               </div>
-              ${!(d.recent || []).length ? html`<div class="empty">${t("No security alerts or blocked sessions match the current filter.")}</div>` : ""}
+              ${!(d.recent || []).length ? html`<div class="empty">No security alerts match the current filter / KQL query.</div>` : ""}
             </section>
         `.s;
 
         /* Bind controls */
         syncFsBtn();
         $("#socFsBtn", shell).onclick = toggleFs;
+        $("#socTvExit", shell).onclick = toggleFs;
         $("#socSlidePrev", shell).onclick = () => { slideIdx = (slideIdx + SLIDES.length - 1) % SLIDES.length; applySlide(); startSlideTimer() };
         $("#socSlideNext", shell).onclick = () => { slideIdx = (slideIdx + 1) % SLIDES.length; applySlide(); startSlideTimer() };
         $("#socSlideTg", shell).onclick = () => { slideAuto = !slideAuto; applySlide(); startSlideTimer() };
         $("#socSlideDur", shell).onchange = e => {
-          slideDurSec = +e.target.value || 15;
+          slideDurSec = +e.target.value || 20;
           lsSet("node.soc.slidedur", String(slideDurSec));
           startSlideTimer();
         };
@@ -816,7 +901,6 @@
           pn.addEventListener("mouseleave", () => { if (slideHover) { slideHover = false; updateSlideProg() } });
         });
         $$("[data-sgo]", shell).forEach(b => b.onclick = () => { slideIdx = +b.dataset.sgo; applySlide(); startSlideTimer() });
-        $$("[data-jump]", shell).forEach(b => b.onclick = () => $(b.dataset.jump, shell)?.scrollIntoView({ behavior: "smooth", block: "start" }));
         const redrawTrend = () => {
           const tb = $("#socTrendBox", shell);
           if (tb) tb.innerHTML = trendChartSvg(tr, trendHidden, trendLogScale).s;
@@ -827,24 +911,17 @@
           b.classList.toggle("off", trendHidden.has(sk));
           redrawTrend();
         });
-        $("#socScaleTg", shell)?.addEventListener("click", e => {
-          trendLogScale = !trendLogScale;
+        $$("[data-scale]", shell).forEach(b => b.onclick = () => {
+          trendLogScale = b.dataset.scale === "log";
           lsSet("node.soc.logscale", trendLogScale ? "1" : "0");
-          e.currentTarget.classList.toggle("on", trendLogScale);
-          e.currentTarget.textContent = trendLogScale ? "Log Scale" : "Linear";
+          $$("[data-scale]", shell).forEach(x => x.classList.toggle("on", (x.dataset.scale === "log") === trendLogScale));
           redrawTrend();
         });
-        $("#socKqlHelpBtn", shell)?.addEventListener("click", e => {
-          kqlHelpOpen = !kqlHelpOpen;
-          e.currentTarget.classList.toggle("pri", kqlHelpOpen);
-          const hp = $("#socKqlHelp", shell);
-          if (hp) hp.hidden = !kqlHelpOpen;
-        });
+        $("#socKqlHelpBtn", shell).onclick = openKqlHelpModal;
         const validateKql = qStr => {
           const err = $("#socKqlErr", shell);
           if (!err) return true;
-          const quotes = (qStr.match(/"/g) || []).length;
-          if (quotes % 2 !== 0) {
+          if (((qStr.match(/"/g) || []).length) % 2 !== 0) {
             err.textContent = "⚠ Unclosed quote (\") in KQL query.";
             err.hidden = false;
             return false;
@@ -853,38 +930,10 @@
           return true;
         };
         $("#socQ", shell)?.addEventListener("input", e => validateKql(e.target.value));
-        /* GeoIP Threat Map hover tooltip + cross-highlighting with leaderboard */
-        const geoBox = $("#socGeoBox", shell), geoTip = $("#socGeoTip", shell);
-        const setGeoHl = cname => {
-          $$(".soc-geo-rrow[data-geo-c], .soc-wpin[data-geo-c], .soc-wland[data-geo-c]", shell).forEach(el => {
-            el.classList.toggle("is-hl", Boolean(cname && el.dataset.geoC === cname));
-          });
-        };
-        if (geoBox && geoTip) {
-          geoBox.addEventListener("mousemove", e => {
-            const hit = e.target.closest("[data-geo-c], [data-geo-name]");
-            if (!hit) { geoTip.hidden = true; setGeoHl(""); return }
-            const r = geoBox.getBoundingClientRect();
-            const c = hit.dataset.geoC || hit.dataset.geoName;
-            if (hit.dataset.geoC) {
-              setGeoHl(c);
-              geoTip.innerHTML = `<b>${esc(c)}</b><div class="mono sm">${num(+hit.dataset.geoN)} events (${esc(hit.dataset.geoPct)}%) · <span style="color:#f87171">${num(+hit.dataset.geoHi)} Crit/High</span></div>`;
-            } else {
-              setGeoHl("");
-              geoTip.innerHTML = `<b>${esc(c)}</b><div class="sm mute">No threat events</div>`;
-            }
-            geoTip.hidden = false;
-            geoTip.style.left = `${Math.min(r.width - 175, Math.max(8, e.clientX - r.left + 12))}px`;
-            geoTip.style.top = `${Math.max(8, e.clientY - r.top - 48)}px`;
-          });
-          geoBox.addEventListener("mouseleave", () => { geoTip.hidden = true; setGeoHl("") });
-        }
-        $$(".soc-geo-rrow[data-geo-c]", shell).forEach(row => {
-          row.addEventListener("mouseenter", () => setGeoHl(row.dataset.geoC));
-          row.addEventListener("mouseleave", () => setGeoHl(""));
-        });
+        $("#socQClr", shell)?.addEventListener("click", () => { f.q = ""; draw(true) });
+        $$("[data-rmf]", shell).forEach(b => b.onclick = () => { f[b.dataset.rmf] = ""; draw(true) });
         $("#socHours", v).onchange = e => { f.hours = +e.target.value; draw(true) };
-        $("#socHost", v).onchange = e => { f.host = e.target.value; draw(true) };
+        $("#socSite", v).onchange = e => { f.site = e.target.value; f.host = ""; draw(true) };
         $("#socZone", v).onchange = e => { f.zone = e.target.value; draw(true) };
         $("#socAct", v).onchange = e => { f.action = e.target.value; draw(true) };
         $("#socFltForm", v).onsubmit = e => {
@@ -894,69 +943,41 @@
           f.q = qv;
           draw(true);
         };
-        $("#socClr", v)?.addEventListener("click", () => { Object.assign(f, { host: "", zone: "", action: "", q: "" }); draw(true) });
+        $("#socClr", v)?.addEventListener("click", () => { Object.assign(f, { site: "", host: "", zone: "", action: "", q: "" }); draw(true) });
         $("#socAutoSel", v).onchange = e => {
           refreshSec = +e.target.value;
           lsSet("node.soc.refresh", String(refreshSec));
-          applyRefreshTimer();
+          startCountdown();
         };
         $("#socPanCfg", v)?.addEventListener("click", openPanoramaModal);
         $("#socPanCfg2", v)?.addEventListener("click", openPanoramaModal);
+        $$("[data-open-pan]", v).forEach(b => b.onclick = openPanoramaModal);
         $("#socSyncBtn", v)?.addEventListener("click", async e => {
           const b = e.currentTarget; b.disabled = true;
-          try { const res = await post("/soc/panorama/sync"); toast(res.detail || t("Synced"), !res.ok); await draw(true) } catch (er) { fail(er) }
+          try { const res = await post("/soc/panorama/sync"); toast(res.detail || "Synced", !res.ok); await draw(true) } catch (er) { fail(er) }
           if (b.isConnected) b.disabled = false;
         });
         const loadDemo = async () => {
-          try { const res = await post("/soc/sample"); toast(`${t("Demo telemetry loaded")}: ${res.inserted} ${t("events")}`); await draw(true) } catch (er) { fail(er) }
+          try { const res = await post("/soc/sample"); toast(`Demo telemetry loaded: ${res.inserted} events`); await draw(true) } catch (er) { fail(er) }
         };
         $("#socDemoLoad", v)?.addEventListener("click", loadDemo);
         $("#socDemoLoad2", v)?.addEventListener("click", loadDemo);
-        $("#socDemoClr", v)?.addEventListener("click", () => confirmBox(t("Clear all demo SOC telemetry?"), async () => {
-          try { await api("/soc/sample", { method: "DELETE" }); toast(t("Demo data cleared")); await draw(true) } catch (er) { fail(er) }
+        $("#socDemoClr", v)?.addEventListener("click", () => confirmBox("Clear all demo SOC telemetry?", async () => {
+          try { await api("/soc/sample", { method: "DELETE" }); toast("Demo data cleared"); await draw(true) } catch (er) { fail(er) }
         }));
         $$("[data-kq]", v).forEach(el => el.onclick = () => { f.q = el.dataset.kq; draw(true) });
+        $("#socVpnUsersBtn", v)?.addEventListener("click", openVpnDrawer);
         $("#socTbody", v)?.addEventListener("click", e => {
-          const tr = e.target.closest("tr[data-ei]");
-          if (tr && lastData?.recent) openEventModal(lastData.recent[+tr.dataset.ei]);
-        });
-        $("#socVpnUsersBtn", v)?.addEventListener("click", () => {
-          const list = lastData?.vpn?.users || [];
-          const renderRows = q => {
-            const ql = (q || "").trim().toLowerCase();
-            const flt = ql ? list.filter(u => `${u.username} ${u.src_ip} ${u.src_country} ${u.observer} ${u.subtype}`.toLowerCase().includes(ql)) : list;
-            return flt.length ? flt.map(u => html`<tr>
-              <td class="mono"><b>${u.username}</b></td>
-              <td class="mono nowrap">${u.src_ip || "-"}${u.src_country ? html` <span class="mute sm">(${u.src_country})</span>` : ""}</td>
-              <td class="mono nowrap">${u.observer || "-"}${u.dst_ip ? html` <span class="mute sm">· ${u.dst_ip}</span>` : ""}</td>
-              <td class="mono sm">${u.subtype || "-"}</td>
-              <td class="mono nowrap sm" title="${dt(u.ts)}">${ago(u.ts)}</td>
-              <td><button type="button" class="btn sm" data-vuser="${u.username}">Logs</button></td>
-            </tr>`) : html`<tr><td colspan="6" class="empty">${t("No active VPN users in this time range.")}</td></tr>`;
-          };
-          const m = openModalFs(html`
-            <div class="row" style="margin-bottom:10px">
-              <div>
-                <h3 style="margin:0">${t("Active VPN Users")} (${num(list.length)})</h3>
-                <div class="sm mute">GlobalProtect users whose latest session event is connected (excluding logged-out sessions)</div>
-              </div>
-              <button type="button" class="btn sm right" data-act="closeModal">${ic("close")}</button>
-            </div>
-            <div class="row" style="margin-bottom:10px;gap:8px">
-              <input id="socVpnQ" type="search" placeholder="Search username, IP, country, or gateway…" style="flex:1;min-height:32px;padding:4px 10px">
-              <button type="button" class="btn sm" id="socVpnAllLogs">All GlobalProtect Logs</button>
-            </div>
-            <div class="tw" style="max-height:58vh;overflow:auto">
-              <table class="soc-tab">
-                <thead><tr><th>Username</th><th>Client IP</th><th>Gateway / Firewall</th><th>Last Event</th><th>Last Seen</th><th></th></tr></thead>
-                <tbody id="socVpnTb">${renderRows("")}</tbody>
-              </table>
-            </div>
-          `);
-          const bindUserBtns = () => $$("[data-vuser]", m).forEach(b => b.onclick = () => { m.remove(); f.q = `user:${b.dataset.vuser}`; draw(true) });
-          bindUserBtns();
-          $("#socVpnQ", m).oninput = e => { $("#socVpnTb", m).innerHTML = html`${renderRows(e.target.value)}`.s; bindUserBtns() };
-          $("#socVpnAllLogs", m).onclick = () => { m.remove(); f.q = "category:globalprotect"; draw(true) };
+          const escBtn = e.target.closest("[data-esc-id]");
+          if (escBtn) {
+            e.stopPropagation();
+            if (document.fullscreenElement) { try { document.exitFullscreen() } catch { } }
+            (NODE.F.socanalyst ||= {}).event_id = +escBtn.dataset.escId;
+            location.hash = "#/socanalyst";
+            return;
+          }
+          const trEl = e.target.closest("tr[data-ei]");
+          if (trEl && lastData?.recent) openEventDrawer(lastData.recent[+trEl.dataset.ei]);
         });
       } catch (err) {
         if (!lastData) throw err;
@@ -965,9 +986,8 @@
       }
     };
 
-    worldCountries = await loadWorldMap();
     await draw(true);
-    applyRefreshTimer();
+    startCountdown();
   };
 
   /* ================= SOC › Threat Analyst (L2 Triage & 5W+1H Decision Engine) ================= */
