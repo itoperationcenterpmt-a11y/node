@@ -449,6 +449,10 @@
         const denySpark = tr.map(x => x.denied || 0);
         const authSpark = tr.map(x => x.auth_fail || 0);
         const vpnSpark = tr.map(x => x.vpn_ok || 0);
+        const vpnOkTotal = vpnSpark.reduce((a, b) => a + b, 0);
+        const authPeak = Math.max(0, ...authSpark);
+        const vpnTotalAll = vpnOkTotal + (k.failed_auth || 0);
+        const vpnSuccessPct = vpnTotalAll > 0 ? Math.round((vpnOkTotal / vpnTotalAll) * 100) : 100;
         const ingSpark = tr.map(x => x.total || 0);
         const maxApp = Math.max(1, ...(d.top_apps || []).map(a => a.n));
         const { svg: urlDonut, colors: urlCols } = donutSvg(d.url_categories);
@@ -673,27 +677,52 @@
               <div class="soc-card">
                 <div class="soc-chd"><h3>${t("GLOBALPROTECT & IPSEC VPN STATUS")}</h3></div>
                 <div class="soc-vpn-grid">
-                  <div class="soc-vpn-box">
+                  <div class="soc-vpn-box click" data-kq="category:globalprotect" title="Filter GlobalProtect VPN logs">
                     <div class="soc-vpn-usr">
                       <div>
                         <div class="soc-vpn-big">${num(d.vpn.active_users)}</div>
                         <div class="sm mute">${t("Active VPN Users")}</div>
+                        <div class="soc-vpn-sub">GlobalProtect connected</div>
                       </div>
                       <div class="soc-vpn-ico">${ic("users")}</div>
                     </div>
                   </div>
-                  <div class="soc-vpn-box">
-                    <div class="sm mute" style="margin-bottom:4px">${t("VPN Tunnel Status")}</div>
-                    ${sparkSvg(vpnSpark, "#10b981", 36)}
+                  <div class="soc-vpn-box click" data-kq="category:globalprotect" title="Filter successful GlobalProtect VPN activity">
+                    <div class="soc-vpn-top">
+                      <span class="sm mute">${t("VPN Gateway Activity")}</span>
+                      <span class="soc-vpn-pill ${d.vpn.tunnels_up > 0 ? "ok" : "warn"}">${d.vpn.tunnels_up > 0 ? `${num(d.vpn.tunnels_up)} ONLINE` : "STANDBY"}</span>
+                    </div>
+                    <div class="soc-vpn-trend-row">
+                      <div>
+                        <div class="soc-vpn-num ok mono">${fmtCompact(vpnOkTotal)}</div>
+                        <div class="soc-vpn-sub">successful events</div>
+                      </div>
+                      ${sparkSvg(vpnSpark, "#10b981", 34)}
+                    </div>
                   </div>
                   <div class="soc-vpn-box">
-                    <div class="sm mute" style="margin-bottom:6px">${t("Sessions Indicators")}</div>
-                    <div class="soc-ind-row"><div class="soc-ind-bar"><i class="g" style="width:${Math.round(((d.vpn.tunnels_up || 0) / totTunnels) * 100)}%"></i></div><span class="mono sm"><b style="color:#10b981">●</b> ${d.vpn.tunnels_up}</span></div>
-                    <div class="soc-ind-row"><div class="soc-ind-bar"><i class="b" style="width:${Math.round(((d.vpn.tunnels_fail || 0) / totTunnels) * 100)}%"></i></div><span class="mono sm"><b style="color:#f97316">▸</b> ${d.vpn.tunnels_fail}</span></div>
+                    <div class="soc-vpn-top">
+                      <span class="sm mute">${t("VPN Auth Summary")}</span>
+                      <span class="mono sm" style="color:${vpnSuccessPct >= 70 ? "#34d399" : "#fbbf24"}">${vpnSuccessPct}% ok</span>
+                    </div>
+                    <div class="soc-vpn-kv">
+                      <div class="soc-vpn-kvr"><span><i style="background:#10b981"></i>Active Gateways</span><b class="mono">${num(d.vpn.tunnels_up)}</b></div>
+                      <div class="soc-vpn-kvr click" data-kq="action:auth-failed" title="Filter failed auth source IPs"><span><i style="background:#f97316"></i>Failed Source IPs</span><b class="mono" style="color:${d.vpn.tunnels_fail ? "#fb923c" : "var(--ink)"}">${num(d.vpn.tunnels_fail)}</b></div>
+                    </div>
+                    <div class="soc-ind-bar" style="margin-top:6px"><i class="g" style="width:${vpnSuccessPct}%"></i></div>
                   </div>
-                  <div class="soc-vpn-box">
-                    <div class="sm mute" style="margin-bottom:4px">${t("Failed Authentication Trend")}</div>
-                    ${sparkSvg(authSpark, "#eab308", 36)}
+                  <div class="soc-vpn-box click" data-kq="action:auth-failed" title="Filter failed VPN authentication attempts">
+                    <div class="soc-vpn-top">
+                      <span class="sm mute">${t("Failed Auth Trend")}</span>
+                      <span class="soc-vpn-pill warn">Peak ${fmtCompact(authPeak)}</span>
+                    </div>
+                    <div class="soc-vpn-trend-row">
+                      <div>
+                        <div class="soc-vpn-num warn mono">${fmtCompact(k.failed_auth)}</div>
+                        <div class="soc-vpn-sub">failed attempts</div>
+                      </div>
+                      ${sparkSvg(authSpark, "#eab308", 34)}
+                    </div>
                   </div>
                 </div>
               </div>

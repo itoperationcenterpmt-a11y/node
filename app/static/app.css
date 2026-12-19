@@ -939,9 +939,25 @@ tr.st-warn td:first-child{box-shadow:inset 3px 0 0 var(--amber)}
 .soc-url-item span{flex:1;color:var(--ink);text-transform:capitalize;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .soc-url-item b{color:var(--mute);font-size:11.5px}
 .soc-vpn-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-.soc-vpn-box{background:var(--soc-card2);border:1px solid var(--soc-border);border-radius:9px;padding:10px 11px}
+.soc-vpn-box{background:var(--soc-card2);border:1px solid var(--soc-border);border-radius:9px;padding:10px 11px;display:flex;flex-direction:column;justify-content:space-between;transition:border-color .15s}
+.soc-vpn-box.click:hover{border-color:rgba(56,189,248,.45)}
 .soc-vpn-usr{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .soc-vpn-big{font:800 24px/1.1 var(--f-body);color:var(--ink)}
+.soc-vpn-sub{font-size:10.8px;color:var(--mute);margin-top:2px}
+.soc-vpn-top{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px}
+.soc-vpn-pill{font:700 9.5px/1 var(--f-mono);padding:3px 6px;border-radius:99px;letter-spacing:.04em}
+.soc-vpn-pill.ok{background:rgba(16,185,129,.18);border:1px solid rgba(16,185,129,.48);color:#6ee7b7}
+.soc-vpn-pill.warn{background:rgba(245,158,11,.18);border:1px solid rgba(245,158,11,.48);color:#fde047}
+:root[data-theme=light] .soc-vpn-pill.ok{color:#047857}:root[data-theme=light] .soc-vpn-pill.warn{color:#a16207}
+.soc-vpn-trend-row{display:flex;align-items:flex-end;justify-content:space-between;gap:8px}
+.soc-vpn-trend-row .soc-spark{width:92px;height:34px}
+.soc-vpn-num{font:800 18px/1.1 var(--f-mono)}
+.soc-vpn-num.ok{color:#34d399}.soc-vpn-num.warn{color:#facc15}
+:root[data-theme=light] .soc-vpn-num.ok{color:#059669}:root[data-theme=light] .soc-vpn-num.warn{color:#ca8a04}
+.soc-vpn-kv{display:flex;flex-direction:column;gap:4px}
+.soc-vpn-kvr{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.8px;color:var(--ink)}
+.soc-vpn-kvr span{display:inline-flex;align-items:center;gap:6px;color:var(--mute)}
+.soc-vpn-kvr i{width:7px;height:7px;border-radius:50%;flex:none}
 .soc-vpn-ico{width:34px;height:34px;border-radius:8px;display:grid;place-items:center;color:var(--mute);background:color-mix(in srgb,var(--soc-border) 35%,transparent)}
 .soc-vpn-ico svg{width:20px;height:20px;stroke:currentColor;fill:none;stroke-width:1.7}
 .soc-ind-row{display:flex;align-items:center;gap:8px;margin-top:6px}
