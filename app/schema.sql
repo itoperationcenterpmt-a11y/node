@@ -325,3 +325,10 @@ CREATE INDEX IF NOT EXISTS soc_events_ts ON soc_events(ts DESC);
 CREATE INDEX IF NOT EXISTS soc_events_type_ts ON soc_events(log_type, ts DESC);
 CREATE INDEX IF NOT EXISTS soc_events_sev_ts ON soc_events(severity, ts DESC);
 CREATE INDEX IF NOT EXISTS soc_events_obs_ts ON soc_events(observer, ts DESC);
+CREATE TABLE IF NOT EXISTS soc_triage (
+  fp text PRIMARY KEY,
+  status text NOT NULL DEFAULT 'open' CHECK (status IN ('open','reviewed','escalated','false_positive')),
+  note text NOT NULL DEFAULT '',
+  updated_by text NOT NULL DEFAULT '',
+  updated_at timestamptz NOT NULL DEFAULT now()
+);

@@ -724,6 +724,9 @@ NODE.pages.geomap = async v => {
           if (pen < bestScore) { bestScore = pen; best = c; bestBox = box }
           if (pen < 1.2) break;
         }
+        if (bestScore >= 120 && vp.k < 1.8 && s.down === 0 && !(s.degraded > 0) && !isHub(s) && sel !== s.name) {
+          return; /* suppress overlapping low-priority healthy label at low zoom; shows automatically when zooming in */
+        }
         labelPos[s.name] = best;
         if (bestBox) placedBoxes.push(bestBox);
       });
@@ -732,22 +735,39 @@ NODE.pages.geomap = async v => {
     const orderedSites = [...mapped].sort((a, b) => (a.down > 0 ? 1 : 0) - (b.down > 0 ? 1 : 0));
     const svgPins = orderedSites.map(s => {
       const [x, y] = pinPts[s.name];
-      const c = mapSiteColor(s), hub = isHub(s), r = hub ? 8.5 : 6.5;
+      const c = mapSiteColor(s), hub = isHub(s), r = hub ? 9 : 7;
       const isSel = sel === s.name;
+      const isDown = s.down > 0;
+      const isDeg = !isDown && (s.degraded > 0 || s.open_alerts > 0);
+      const isEmpty = !s.total;
       const shortName = s.name.replace(/^Branch\s+/i, "").replace(/^Kawasan\s+/i, "");
-      const lp = labelPos[s.name] || { dx: 0, dy: r + 15, anc: "middle", far: false };
-      const ldr = showLabels && lp.far
+      const lp = labelPos[s.name];
+      const hasLbl = showLabels && Boolean(lp);
+      const ldr = hasLbl && lp.far
         ? `<line class="pin-ldr" x1="0" y1="0" x2="${(lp.dx + (lp.anc === "start" ? -3 : lp.anc === "end" ? 3 : 0)).toFixed(1)}" y2="${(lp.dy - 3).toFixed(1)}"/>`
         : "";
-      return `<g class="gmap-pin ${s.down > 0 ? "is-down" : "is-ok"} ${isSel ? "sel" : ""} ${hub ? "hub" : ""}" data-ms="${esc(s.name)}" transform="translate(${x.toFixed(1)} ${y.toFixed(1)}) scale(${invK.toFixed(3)})">
+      const triPts = `0,${-(r + 2).toFixed(1)} ${(r + 2.2).toFixed(1)},${(r + 1.2).toFixed(1)} ${-(r + 2.2).toFixed(1)},${(r + 1.2).toFixed(1)}`;
+      const shapeSvg = isDeg
+        ? `<polygon class="pin-core" points="${triPts}" fill="${c}" stroke="#0b1322" stroke-width="1.2"/>`
+        : isEmpty
+          ? `<circle class="pin-core" r="${r}" fill="${c}" fill-opacity="0.22" stroke="${c}" stroke-width="1.8"/>`
+          : `<circle class="pin-core" r="${r}" fill="${c}"/>`;
+      const glyphSvg = isDown
+        ? `<text class="pin-glyph" x="0" y="3.3" text-anchor="middle">${s.down > 9 ? "!" : s.down}</text>`
+        : isDeg
+          ? `<text class="pin-glyph dark" x="0" y="3.5" text-anchor="middle">!</text>`
+          : !isEmpty
+            ? `<circle class="pin-spec" r="${(r * 0.34).toFixed(1)}" fill="#fff"/>`
+            : "";
+      return `<g class="gmap-pin ${isDown ? "is-down" : isDeg ? "is-deg" : "is-ok"} ${isSel ? "sel" : ""} ${hub ? "hub" : ""}" data-ms="${esc(s.name)}" transform="translate(${x.toFixed(1)} ${y.toFixed(1)}) scale(${invK.toFixed(3)})">
         ${ldr}
-        ${s.down > 0
-          ? `<circle class="pin-radar r1" r="10" fill="none" stroke="#ef4444"/><circle class="pin-radar r2" r="10" fill="none" stroke="#ef4444"/>`
+        ${isDown
+          ? `<circle class="pin-radar r1" r="10.5" fill="none" stroke="#ef4444"/><circle class="pin-radar r2" r="10.5" fill="none" stroke="#ef4444"/>`
           : `<circle class="pin-halo" r="${r + 6}" fill="${c}"/>`}
-        <circle class="pin-ring" r="${r + 2.5}" fill="none" stroke="${c}"/>
-        <circle class="pin-core ${s.down > 0 ? "blink" : ""}" r="${r}" fill="${c}"/>
-        <circle class="pin-spec" r="${(r * 0.35).toFixed(1)}" fill="#fff"/>
-        ${showLabels ? `<text class="pin-lbl ${s.down > 0 ? "dn" : ""}" x="${lp.dx.toFixed(1)}" y="${lp.dy.toFixed(1)}" text-anchor="${lp.anc}">${esc(shortName)}</text>` : ""}
+        ${!isDeg ? `<circle class="pin-ring" r="${r + 2.5}" fill="none" stroke="${c}"/>` : ""}
+        ${shapeSvg}
+        ${glyphSvg}
+        ${hasLbl ? `<text class="pin-lbl ${isDown ? "dn" : isDeg ? "deg" : ""}" x="${lp.dx.toFixed(1)}" y="${lp.dy.toFixed(1)}" text-anchor="${lp.anc}">${esc(shortName)}</text>` : ""}
       </g>`;
     }).join("");
 
@@ -786,12 +806,45 @@ NODE.pages.geomap = async v => {
       el.addEventListener("mousemove", moveTip);
       el.addEventListener("mouseleave", hideTip);
       el.addEventListener("click", e => {
-        if (pickMode) return;
+        if (pickMode || !editMap) return;
         e.stopPropagation();
         if (canEdit && lk?.source === "manual") openLinkModal(lk);
         else if (canEdit && lk) openLinkModal({ a: lk.a, b: lk.b, link_type: lk.link_type, label: lk.label });
       });
     });
+  };
+
+  let editMap = false;
+  const syncEditUi = () => {
+    const tools = $("#gmEditTools", v), btn = $("#gmEditToggle", v), cardEl = $("#gmcard", v), badge = $("#gmEditBadge", v);
+    if (tools) tools.hidden = !editMap;
+    if (badge) badge.hidden = !editMap;
+    if (cardEl) cardEl.classList.toggle("is-editing", editMap);
+    if (btn) {
+      btn.classList.toggle("pri", editMap);
+      btn.innerHTML = editMap ? `${ic("close").s}${esc(t("Done Editing"))}` : `${ic("edit").s}${esc(t("Edit Map"))}`;
+    }
+    if (!editMap && pickMode) { pickMode = false; updatePickBanner() }
+  };
+  const syncJumpList = () => {
+    const jmp = $("#gmJump", v);
+    if (!jmp || !data?.sites) return;
+    const mapped = data.sites.filter(s => s.lat != null && s.lon != null).sort((a, b) => (b.down > 0 ? 1 : 0) - (a.down > 0 ? 1 : 0) || a.name.localeCompare(b.name));
+    jmp.innerHTML = `<option value="">${esc(t("Jump to Branch…"))}</option>` + mapped.map(s => `<option value="${esc(s.name)}">${s.down > 0 ? "● [DOWN] " : s.degraded > 0 ? "▲ " : ""}${esc(s.name)}</option>`).join("");
+  };
+  const focusBranch = name => {
+    if (!name || !data?.sites) return;
+    const s = data.sites.find(x => x.name === name && x.lat != null && x.lon != null);
+    if (!s) return;
+    const [mx, my] = idProj(s.lat, s.lon);
+    const r = $("#gmwrap", v).getBoundingClientRect();
+    const k = Math.max(vp.k, 2.4);
+    vp.k = k;
+    vp.x = r.width / 2 - mx * k;
+    vp.y = r.height / 2 - my * k;
+    sel = s.name;
+    draw();
+    renderSide();
   };
 
   const load = async (first, force = false) => {
@@ -803,6 +856,7 @@ NODE.pages.geomap = async v => {
       if (!first && !force && sig === lastSig) return;
       lastSig = sig;
       data = fresh;
+      syncJumpList();
       if (first) fitMap();
       draw();
       if (sel) renderSide();
@@ -813,11 +867,20 @@ NODE.pages.geomap = async v => {
 
   v.innerHTML = html`
     <div class="bar topo-bar">
-      ${canEdit ? html`<button class="btn pri" id="gmAddSite">${ic("plus")}${t("Add branch location")}</button>` : ""}
-      ${canEdit ? html`<button class="btn" id="gmAddLink">${ic("topo")}${t("Add branch link")}</button>` : ""}
-      ${canEdit ? html`<button class="btn" id="gmPickToggle">${ic("pin")}${t("Pick on map")}</button>` : ""}
+      <label class="topo-flt" title="${t("Jump to a branch location")}">
+        ${ic("pin")}
+        <select id="gmJump" aria-label="${t("Jump to Branch")}">
+          <option value="">${t("Jump to Branch…")}</option>
+        </select>
+      </label>
       <button class="btn" id="gmLblToggle">${t("Labels")}: ON</button>
       <button class="btn" id="gmRef">${ic("refresh")}${t("Refresh")}</button>
+      ${canEdit ? html`<button class="btn" id="gmEditToggle">${ic("edit")}${t("Edit Map")}</button>` : ""}
+      ${canEdit ? html`<span class="row gmap-edit-tools" id="gmEditTools" hidden>
+        <button class="btn pri" id="gmAddSite">${ic("plus")}${t("Add branch location")}</button>
+        <button class="btn" id="gmAddLink">${ic("topo")}${t("Add branch link")}</button>
+        <button class="btn" id="gmPickToggle">${ic("pin")}${t("Pick on map")}</button>
+      </span>` : ""}
       <button class="btn right" id="gmFsTop">${ic("fit")}<span>${t("Fullscreen")}</span></button>
     </div>
     <section class="topo-site-card gmap-card" id="gmcard">
@@ -825,14 +888,12 @@ NODE.pages.geomap = async v => {
         <div class="topo-site-id">
           <div class="topo-site-ico">${ic("map")}</div>
           <div>
-            <h3>Network dan Gate System</h3>
+            <div class="row" style="gap:8px"><h3>Pelindo Multi Terminal</h3><span class="gmap-edit-badge" id="gmEditBadge" hidden>EDIT MODE</span></div>
             <div class="topo-site-sub">${t("Branch monitoring & live outage links across Indonesia")}</div>
           </div>
         </div>
         <div class="gmap-hd-right">
           <div class="gmap-fs-acts">
-            ${canEdit ? html`<button class="btn sm" id="gmFsAddSite">${ic("plus")}${t("Add branch location")}</button>` : ""}
-            ${canEdit ? html`<button class="btn sm" id="gmFsAddLink">${ic("topo")}${t("Add branch link")}</button>` : ""}
             <button class="btn sm" id="gmFsLbl">${t("Labels")}: ON</button>
             <button class="btn sm" id="gmFsRef" title="${t("Refresh")}">${ic("refresh")}</button>
             <button class="btn sm pri" id="gmFsExit">${ic("close")}${t("Exit fullscreen")}</button>
@@ -861,17 +922,16 @@ NODE.pages.geomap = async v => {
           <button class="btn sm" id="gmzi" title="${t("Zoom in")}">${ic("plus")}</button>
           <button class="btn sm" id="gmzo" title="${t("Zoom out")}"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
           <button class="btn sm" id="gmzf" title="${t("Reset view")}"><svg viewBox="0 0 24 24"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8"/></svg></button>
-          <button class="btn sm" id="gmfs" title="${t("Fullscreen")}">${ic("fit")}</button>
           <div class="gmap-ctl-sep" aria-hidden="true"></div>
-          <button type="button" class="btn sm gmap-scope-btn" data-map-scope="west" title="${t("Sumatera – Sulawesi Map")}">REG</button>
-          <button type="button" class="btn sm gmap-scope-btn" data-map-scope="full" title="${t("All Indonesia Map")}">ID</button>
+          <button type="button" class="btn sm gmap-scope-btn" data-map-scope="west" title="${t("Regional Operations (Sumatera – Sulawesi)")}">Regional</button>
+          <button type="button" class="btn sm gmap-scope-btn" data-map-scope="full" title="${t("All Indonesia Map")}">Indonesia</button>
         </div>
         <aside class="gmap-alert-box" id="gmalert" hidden></aside>
         <div class="leg gmap-leg">
           <span style="color:#10b981">● ${t("Healthy")}</span>
-          <span style="color:#f59e0b">● ${t("Degraded")}</span>
-          <span style="color:#ef4444">● ${t("Device Down (blinking)")}</span>
-          <span style="color:#38bdf8">● ${t("No devices")}</span>
+          <span style="color:#f59e0b">▲ ${t("Degraded")}</span>
+          <span style="color:#ef4444">◉ ${t("Device Down")}</span>
+          <span style="color:#38bdf8">○ ${t("No devices")}</span>
         </div>
       </div>
       <footer class="topo-site-ft">
@@ -938,10 +998,10 @@ NODE.pages.geomap = async v => {
   };
 
   /* Toolbar & Fullscreen header events */
+  $("#gmEditToggle", v)?.addEventListener("click", () => { editMap = !editMap; syncEditUi() });
+  $("#gmJump", v)?.addEventListener("change", e => { if (e.target.value) { focusBranch(e.target.value); e.target.value = "" } });
   $("#gmAddSite", v)?.addEventListener("click", () => openSiteModal({}));
-  $("#gmFsAddSite", v)?.addEventListener("click", () => openSiteModal({}));
   $("#gmAddLink", v)?.addEventListener("click", () => openLinkModal(null, sel));
-  $("#gmFsAddLink", v)?.addEventListener("click", () => openLinkModal(null, sel));
   $("#gmPickToggle", v)?.addEventListener("click", () => { pickMode = pickMode ? false : { draft: {} }; updatePickBanner() });
   $("#gmPickCancel", v)?.addEventListener("click", () => { pickMode = false; updatePickBanner() });
   $("#gmLblToggle", v).onclick = toggleLabels;
@@ -949,7 +1009,6 @@ NODE.pages.geomap = async v => {
   $("#gmRef", v).onclick = () => load(false, true);
   $("#gmFsRef", v).onclick = () => load(false, true);
   $("#gmFsTop", v).onclick = toggleFs;
-  $("#gmfs", v).onclick = toggleFs;
   $("#gmFsExit", v).onclick = toggleFs;
 
   /* Zoom & Pan on Indonesia Map */

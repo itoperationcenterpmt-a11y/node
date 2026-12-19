@@ -3,7 +3,7 @@
 - Parses real-time PAN-OS CSV syslog lines arriving on UDP/TCP 514
 - Accepts Panorama HTTP Log Forwarding / SIEM JSON via POST /api/soc/ingest
 - Provides KQL-style search & structured telemetry for the SOC Monitoring Dashboard."""
-import csv, datetime as dt, io, json, random, re, threading, time
+import csv, datetime as dt, hashlib, io, json, random, re, threading, time
 from collections import deque
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
@@ -51,6 +51,40 @@ COUNTRY_COORDS: dict[str, tuple[float, float]] = {
     "ireland": (53.4, -8.2), "ie": (53.4, -8.2),
     "south africa": (-30.5, 22.9), "za": (-30.5, 22.9),
     "mexico": (23.6, -102.5), "mx": (23.6, -102.5),
+    "czech republic": (49.8, 15.5), "czechia": (49.8, 15.5), "cz": (49.8, 15.5),
+    "bulgaria": (42.7, 25.5), "bg": (42.7, 25.5),
+    "lithuania": (55.2, 23.9), "lt": (55.2, 23.9),
+    "latvia": (56.9, 24.6), "lv": (56.9, 24.6),
+    "estonia": (58.6, 25.0), "ee": (58.6, 25.0),
+    "finland": (61.9, 25.7), "fi": (61.9, 25.7),
+    "norway": (60.5, 8.5), "no": (60.5, 8.5),
+    "denmark": (56.3, 9.5), "dk": (56.3, 9.5),
+    "belgium": (50.5, 4.5), "be": (50.5, 4.5),
+    "switzerland": (46.8, 8.2), "ch": (46.8, 8.2),
+    "austria": (47.5, 14.6), "at": (47.5, 14.6),
+    "italy": (41.9, 12.6), "it": (41.9, 12.6),
+    "spain": (40.5, -3.7), "es": (40.5, -3.7),
+    "portugal": (39.4, -8.2), "pt": (39.4, -8.2),
+    "greece": (39.1, 21.8), "gr": (39.1, 21.8),
+    "hungary": (47.2, 19.5), "hu": (47.2, 19.5),
+    "slovakia": (48.7, 19.7), "sk": (48.7, 19.7),
+    "serbia": (44.0, 21.0), "rs": (44.0, 21.0),
+    "moldova": (47.4, 28.4), "md": (47.4, 28.4),
+    "belarus": (53.7, 27.9), "by": (53.7, 27.9),
+    "kazakhstan": (48.0, 66.9), "kz": (48.0, 66.9),
+    "united arab emirates": (23.4, 53.8), "ae": (23.4, 53.8),
+    "saudi arabia": (23.9, 45.1), "sa": (23.9, 45.1),
+    "israel": (31.0, 34.9), "il": (31.0, 34.9),
+    "egypt": (26.8, 30.8), "eg": (26.8, 30.8),
+    "nigeria": (9.1, 8.7), "ng": (9.1, 8.7),
+    "philippines": (12.9, 121.8), "ph": (12.9, 121.8),
+    "pakistan": (30.4, 69.3), "pk": (30.4, 69.3),
+    "bangladesh": (23.7, 90.4), "bd": (23.7, 90.4),
+    "argentina": (-38.4, -63.6), "ar": (-38.4, -63.6),
+    "chile": (-35.7, -71.5), "cl": (-35.7, -71.5),
+    "colombia": (4.6, -74.3), "co": (4.6, -74.3),
+    "peru": (-9.2, -75.0), "pe": (-9.2, -75.0),
+    "new zealand": (-40.9, 174.9), "nz": (-40.9, 174.9),
 }
 
 COUNTRY_DISPLAY: dict[str, str] = {
@@ -62,6 +96,16 @@ COUNTRY_DISPLAY: dict[str, str] = {
     "hk": "Hong Kong", "tw": "Taiwan", "au": "Australia", "ca": "Canada",
     "ir": "Iran", "kp": "North Korea", "ua": "Ukraine", "tr": "Turkey",
     "my": "Malaysia", "th": "Thailand", "pl": "Poland", "ro": "Romania",
+    "cz": "Czech Republic", "czechia": "Czech Republic", "bg": "Bulgaria",
+    "lt": "Lithuania", "lv": "Latvia", "ee": "Estonia", "fi": "Finland",
+    "no": "Norway", "dk": "Denmark", "be": "Belgium", "ch": "Switzerland",
+    "at": "Austria", "it": "Italy", "es": "Spain", "pt": "Portugal",
+    "gr": "Greece", "hu": "Hungary", "sk": "Slovakia", "rs": "Serbia",
+    "md": "Moldova", "by": "Belarus", "kz": "Kazakhstan", "ae": "UAE",
+    "sa": "Saudi Arabia", "il": "Israel", "eg": "Egypt", "ng": "Nigeria",
+    "ph": "Philippines", "pk": "Pakistan", "bd": "Bangladesh", "ar": "Argentina",
+    "cl": "Chile", "co": "Colombia", "pe": "Peru", "nz": "New Zealand",
+    "ie": "Ireland", "se": "Sweden", "za": "South Africa", "mx": "Mexico",
 }
 
 DENY_ACTIONS = ("deny", "drop", "drop-packet", "drop-all-packets", "reset-both", "reset-client", "reset-server", "block-url", "block-ip", "block-continue", "sinkhole")
@@ -87,9 +131,27 @@ def norm_sev(val: str | int | None) -> str:
 
 def norm_country(val: str) -> str:
     s = (val or "").strip()
-    if not s or s.lower() in ("10.0.0.0-10.255.255.255", "172.16.0.0-172.31.255.255", "192.168.0.0-192.168.255.255", "reserved", "unknown", "none"):
+    if not s or s.lower() in ("10.0.0.0-10.255.255.255", "172.16.0.0-172.31.255.255", "192.168.0.0-192.168.255.255", "reserved", "unknown", "none", "0.0.0.0"):
+        return ""
+    if re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", s) or ":" in s:
         return ""
     return COUNTRY_DISPLAY.get(s.lower(), s)
+
+
+def _extract_ip(text: str) -> str:
+    """Extract an actual IPv4 address if literally present in a field (e.g. 'GP-36.92.90.130'); returns '' otherwise."""
+    m = re.search(r"\b(\d{1,3}(?:\.\d{1,3}){3})\b", text or "")
+    if not m or m.group(1) == "0.0.0.0":
+        return ""
+    return m.group(1)
+
+
+def _clean_ip(v: str) -> str:
+    s = (v or "").strip()
+    return "" if s in ("", "0.0.0.0", "::") else s
+
+
+COUNTRY_TO_ISO: dict[str, str] = {v.lower(): k.upper() for k, v in COUNTRY_DISPLAY.items() if len(k) == 2}
 
 
 def _to_int(v) -> int | None:
@@ -124,14 +186,12 @@ def parse_pan_xml(kind: str, e: dict, ts: dt.datetime | None = None) -> dict:
     observer = (e.get("device_name") or e.get("dvc") or e.get("serial") or "Panorama").strip()
     action = (e.get("action") or e.get("status") or e.get("result") or "").strip().lower()
     app = (e.get("app") or "").strip().lower()
-    if app in ("incomplete", "not-applicable", "insufficient-data"):
-        app = app
     url_cat = (e.get("category") or e.get("url_category") or "").strip().lower()
     if url_cat in ("any", "unknown", "not-resolved"):
         url_cat = ""
     rule = (e.get("rule") or "").strip()
-    src_ip = (e.get("src") or e.get("public_ip") or e.get("client_ip") or "").strip()
-    dst_ip = (e.get("dst") or e.get("private_ip") or "").strip()
+    src_ip = _clean_ip(e.get("src") or e.get("public_ip") or e.get("client_ip") or "")
+    dst_ip = _clean_ip(e.get("dst") or e.get("private_ip") or "") or _extract_ip(e.get("portal") or e.get("gateway") or e.get("machinename") or "")
     src_zone = (e.get("from") or e.get("srczone") or "").strip()
     dst_zone = (e.get("to") or e.get("dstzone") or "").strip()
     src_country = norm_country(e.get("srcloc") or e.get("src_region") or e.get("location") or "")
@@ -277,28 +337,38 @@ def parse_pan_syslog(msg: str, host: str = "", src_ip: str = "", ts: dt.datetime
         }
 
     if ltype == "GLOBALPROTECT":
-        status_s = g(21).lower() or g(12).lower()
-        is_fail = "fail" in status_s or "fail" in subtype or "fail" in msg.lower()
+        ev_id = g(8) or subtype or "gateway"
+        stage = g(9)
+        usr = g(12)
+        srcregion = g(13)
+        pub_ip = _clean_ip(g(15))
+        priv_ip = _clean_ip(g(17))
+        err_msg = g(26)
+        status_s = (g(28) or g(21) or "").lower()
+        portal = g(33) or g(10)
+        dst_ip = priv_ip or _extract_ip(portal)
+        dev_nm = g(47) or g(29) or observer
+        is_fail = "fail" in status_s or "fail" in err_msg.lower() or "fail" in stage.lower()
         return {
             "ts": ts or dt.datetime.now(dt.timezone.utc),
             "source": "syslog",
             "log_type": "globalprotect",
-            "subtype": (subtype or g(11) or "gateway").lower()[:60],
-            "observer": (g(29) or observer)[:120],
+            "subtype": (ev_id or "gateway").lower()[:60],
+            "observer": dev_nm[:120],
             "device_id": device_id,
-            "src_ip": (g(16) or g(13) or src_ip)[:64],
-            "dst_ip": g(17)[:64],
+            "src_ip": (pub_ip or _clean_ip(src_ip))[:64],
+            "dst_ip": dst_ip[:64],
             "src_port": None,
             "dst_port": None,
             "src_zone": "external",
             "dst_zone": "vpn",
-            "src_country": norm_country(g(15))[:64],
-            "dst_country": "",
+            "src_country": norm_country(srcregion)[:64],
+            "dst_country": "Indonesia",
             "app": "globalprotect",
             "url_category": "",
-            "rule": g(10)[:120],
-            "threat_name": (g(22) or f"GlobalProtect {subtype}: {status_s or 'event'}")[:280],
-            "username": g(14)[:120],
+            "rule": portal[:120],
+            "threat_name": (err_msg or f"GlobalProtect {ev_id} {stage}: {status_s or 'ok'}").strip()[:280],
+            "username": usr[:120],
             "severity": "high" if is_fail else "low",
             "action": "auth-failed" if is_fail else "allow",
             "bytes": 0,
@@ -385,7 +455,8 @@ def store_batch(rows: list[dict]):
 
 
 def purge():
-    db.purge_batched("soc_events", "ts < now() - (%s * interval '1 day')", (int(settings.get("siem_retention_days")),))
+    days = max(1, int(settings.get("siem_retention_days") or 30))
+    db.purge_batched("soc_events", "ts < now() - (%s * interval '1 day')", (days,))
 
 
 # ---------- Safe KQL-style query compiler ----------
@@ -404,9 +475,19 @@ _KQL_FIELD_MAP = {
 }
 
 
+_MAX_KQL_LEN = 300
+_MAX_KQL_TOKENS = 12
+
+
+def _like_pat(val: str, wrap: bool = True) -> str:
+    """Escape SQL LIKE metacharacters (\\, %, _) before translating KQL '*' wildcards into '%'."""
+    esc = val.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_").replace("*", "%")
+    return f"%{esc}%" if wrap else esc
+
+
 def compile_kql(q: str) -> tuple[str, list]:
     """Translate simple KQL queries (field:value, wildcards *, OR / AND, or free text) into parameterized SQL."""
-    q = (q or "").strip()
+    q = (q or "").strip()[:_MAX_KQL_LEN]
     if not q:
         return "", []
     # Strip leading "KQL:" prefix if pasted from UI placeholder
@@ -415,15 +496,19 @@ def compile_kql(q: str) -> tuple[str, list]:
         return "", []
     or_groups = re.split(r"\s+OR\s+", q, flags=re.I)
     or_sqls, params = [], []
+    tok_used = 0
     for grp in or_groups:
         tokens = re.findall(r'[\w.]+:"[^"]+"|[\w.]+:\S+|"[^"]+"|\S+', grp)
         and_sqls = []
         for tok in tokens:
+            if tok_used >= _MAX_KQL_TOKENS:
+                break
             if tok.upper() == "AND":
                 continue
             neg = tok.startswith("-") or tok.upper() == "NOT"
             if tok.upper() == "NOT":
                 continue
+            tok_used += 1
             if neg:
                 tok = tok[1:]
             if ":" in tok:
@@ -432,7 +517,7 @@ def compile_kql(q: str) -> tuple[str, list]:
                 fv = fv.strip('"')
                 if not col:
                     # Unknown field: fall back to text search across main columns
-                    pat = f"%{fv.replace('*', '%')}%"
+                    pat = _like_pat(fv, wrap=True)
                     and_sqls.append("(threat_name ILIKE %s OR rule ILIKE %s OR app ILIKE %s OR observer ILIKE %s)")
                     params.extend([pat, pat, pat, pat])
                     continue
@@ -452,27 +537,26 @@ def compile_kql(q: str) -> tuple[str, list]:
                     elif fv.lower() in ("network", "traffic"):
                         and_sqls.append("log_type = 'traffic'")
                     else:
-                        pat = f"%{fv.replace('*', '%')}%"
+                        pat = _like_pat(fv, wrap=True)
                         and_sqls.append("(log_type ILIKE %s OR subtype ILIKE %s)")
                         params.extend([pat, pat])
                     continue
                 if col == "__zone__":
-                    pat = fv.replace("*", "%") if "*" in fv else f"%{fv}%"
+                    pat = _like_pat(fv, wrap="*" not in fv)
                     clause = "(src_zone ILIKE %s OR dst_zone ILIKE %s)"
                     and_sqls.append(f"NOT {clause}" if neg else clause)
                     params.extend([pat, pat])
                     continue
                 if "*" in fv:
-                    pat = fv.replace("*", "%")
+                    pat = _like_pat(fv, wrap=False)
                     clause = f"{col} ILIKE %s"
                 else:
-                    pat = fv if col in ("severity", "action", "log_type") else f"%{fv}%"
+                    pat = fv if col in ("severity", "action", "log_type") else _like_pat(fv, wrap=True)
                     clause = f"lower({col}) = lower(%s)" if col in ("severity", "action", "log_type") else f"{col} ILIKE %s"
                 and_sqls.append(f"NOT ({clause})" if neg else clause)
                 params.append(pat)
             else:
-                term = tok.strip('"').replace("*", "%")
-                pat = f"%{term}%"
+                pat = _like_pat(tok.strip('"'), wrap=True)
                 clause = "(observer ILIKE %s OR src_ip ILIKE %s OR dst_ip ILIKE %s OR app ILIKE %s OR threat_name ILIKE %s OR rule ILIKE %s OR action ILIKE %s OR url_category ILIKE %s OR username ILIKE %s)"
                 and_sqls.append(f"NOT {clause}" if neg else clause)
                 params.extend([pat] * 9)
@@ -563,17 +647,24 @@ def soc_dashboard(hours: int = 24, host: str = "", zone: str = "", action: str =
     url_cats = db.q(f"""SELECT url_category AS category, count(*) n
         FROM soc_events WHERE {wh} AND url_category <> '' GROUP BY 1 ORDER BY 2 DESC LIMIT 7""", args)
 
-    # GlobalProtect & IPSec VPN status
-    vpn_users = db.q1(f"""SELECT count(DISTINCT username) n FROM soc_events
-        WHERE {wh} AND log_type='globalprotect' AND username <> '' AND lower(action) NOT LIKE '%%fail%%'""", args)["n"]
+    # GlobalProtect & IPSec VPN status (count only users whose latest event is active, excluding logged-out sessions)
+    vpn_users = db.q1(f"""SELECT count(*) n FROM (
+            SELECT DISTINCT ON (username) username, subtype, action
+            FROM soc_events
+            WHERE {wh} AND log_type='globalprotect' AND username <> ''
+            ORDER BY username, ts DESC
+        ) latest
+        WHERE lower(action) NOT LIKE '%%fail%%'
+          AND lower(subtype) NOT IN ('gateway-logout', 'gateway-config-release')""", args)["n"]
     vpn_tunnels = db.q1(f"""SELECT
         count(DISTINCT observer) FILTER (WHERE log_type='globalprotect' AND lower(action) NOT LIKE '%%fail%%') up_n,
         count(DISTINCT src_ip) FILTER (WHERE log_type='globalprotect' AND lower(action) LIKE '%%fail%%') fail_n
         FROM soc_events WHERE {wh}""", args)
 
-    # GeoIP Threat Map (top source countries with coords)
-    geo_rows = db.q(f"""SELECT src_country AS country, count(*) n
-        FROM soc_events WHERE {wh} AND src_country <> '' GROUP BY 1 ORDER BY 2 DESC LIMIT 10""", args)
+    # GeoIP Threat Map (top source countries with coords & ISO code)
+    geo_rows = db.q(f"""SELECT src_country AS country, count(*) n,
+        count(*) FILTER (WHERE severity IN ('critical','high')) hi_n
+        FROM soc_events WHERE {wh} AND src_country <> '' GROUP BY 1 ORDER BY 2 DESC LIMIT 12""", args)
     geo_tot = sum(r["n"] for r in geo_rows) or 1
     geo = []
     for r in geo_rows:
@@ -581,16 +672,35 @@ def soc_dashboard(hours: int = 24, host: str = "", zone: str = "", action: str =
         lat, lon = COUNTRY_COORDS.get(cname.lower(), (20.0, 0.0))
         geo.append({
             "country": cname,
+            "iso": COUNTRY_TO_ISO.get(cname.lower(), ""),
             "n": r["n"],
+            "hi": r["hi_n"],
             "pct": round((r["n"] / geo_tot) * 100, 1),
             "lat": lat,
             "lon": lon,
         })
 
-    # Recent Alerts & Blocked Sessions (real-time triage)
-    recent = db.q(f"""SELECT id, ts, source, log_type, subtype, observer, device_id, src_ip, dst_ip, src_port, dst_port,
-        src_zone, dst_zone, src_country, app, url_category, rule, threat_name, username, severity, action, bytes
-        FROM soc_events WHERE {wh} ORDER BY ts DESC LIMIT 80""", args)
+    # Recent Alerts & Blocked Sessions: prioritize Critical -> High -> Medium -> Low across ALL applications
+    # so a single noisy app (e.g. GlobalProtect brute-force flood) never drowns out other applications.
+    sev_ord = "CASE severity WHEN 'critical' THEN 1 WHEN 'high' THEN 2 WHEN 'medium' THEN 3 ELSE 4 END"
+    if action or q:
+        recent = db.q(f"""SELECT id, ts, source, log_type, subtype, observer, device_id, src_ip, dst_ip, src_port, dst_port,
+            src_zone, dst_zone, src_country, app, url_category, rule, threat_name, username, severity, action, bytes
+            FROM soc_events WHERE {wh}
+            ORDER BY {sev_ord}, ts DESC LIMIT 80""", args)
+    else:
+        recent = db.q(f"""WITH ranked AS (
+            SELECT id, ts, source, log_type, subtype, observer, device_id, src_ip, dst_ip, src_port, dst_port,
+                src_zone, dst_zone, src_country, app, url_category, rule, threat_name, username, severity, action, bytes,
+                {sev_ord} AS sr,
+                ROW_NUMBER() OVER (PARTITION BY COALESCE(NULLIF(app,''), log_type), severity ORDER BY ts DESC) AS rn
+            FROM soc_events WHERE {wh}
+              AND (severity IN ('critical','high','medium') OR lower(action) = ANY(%s) OR lower(action) LIKE '%%fail%%' OR log_type IN ('threat','url'))
+        )
+        SELECT id, ts, source, log_type, subtype, observer, device_id, src_ip, dst_ip, src_port, dst_port,
+            src_zone, dst_zone, src_country, app, url_category, rule, threat_name, username, severity, action, bytes
+        FROM ranked WHERE rn <= 12
+        ORDER BY sr, ts DESC LIMIT 80""", args + [list(DENY_ACTIONS)])
 
     # Facets for dropdowns
     hosts = [r["observer"] for r in db.q("SELECT DISTINCT observer FROM soc_events WHERE ts >= now() - (%s * interval '1 hour') AND observer <> '' ORDER BY 1 LIMIT 80", (max(hours, 168),))]
@@ -807,3 +917,647 @@ def soc_sample_clear(request: Request, u=A):
     db.ex("DELETE FROM soc_events WHERE source='sample'")
     audit(request, "soc.sample.clear")
     return {"ok": True}
+
+
+# ---------- SOC Analyst L2 Engine (5W + 1H Triage & Validation) ----------
+SOC_ANALYST_SYSTEM_PROMPT = """Anda adalah seorang SOC Analyst L2 yang ahli menganalisis log Palo Alto Panorama dan Elastic Security (SIEM).
+
+Tugas Anda adalah menganalisis data alert/log berikut, memvalidasi apakah berpotensi True Positive atau False Positive, lalu menyusun ringkasan alur keputusan cepat (5W + 1H) yang ringkas, jelas, dan langsung dapat ditindaklanjuti.
+
+Data Log/Alert:
+{{DATA_LOG_JSON_ATAU_TEKS}}
+
+Instruksi Analisis:
+1. Prioritaskan alert dengan severity Critical/High terutama yang berstatus action "allow".
+2. Periksa konteks aset (source.ip -> destination.ip), port/aplikasi, serta waktu kejadian (apakah di luar jam kerja).
+3. Evaluasi indikasi anomali seperti brute force/failed auth beruntun, DNS tunneling/outbound C2, unauthorized VPN/proxy, atau anomali log.
+4. Gunakan bahasa Indonesia yang profesional, padat, dan objektif tanpa basa-basi.
+
+Format Output Wajib:
+- **Verdict:** [True Positive / Suspicious / Likely False Positive] | **Prioritas:** [Critical / High / Medium / Low]
+- **What:** [Jenis serangan/event, nama threat/rule, dan aplikasi terkait]
+- **Who & Where:** [Source IP/user/cabang] → [Destination IP:Port / host tujuan]
+- **When:** [Waktu mulai/terdeteksi dan apakah masih berlangsung]
+- **Action:** [Status aksi sistem: Blocked/Dropped/Allowed]
+- **Next Step:** [1-2 langkah teknis konkret yang harus dilakukan analis, mis. blokir IP/URL, isolasi host, reset password, cek korelasi EDR/SIEM, atau tutup sebagai False Positive]"""
+
+
+def _wib_info(ts_val) -> tuple[str, bool, str]:
+    """Return (formatted WIB timestamp string, is_outside_business_hours, human Indonesian context label)."""
+    wib = dt.timezone(dt.timedelta(hours=7))
+    days = ["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"]
+    if isinstance(ts_val, str):
+        try:
+            t = dt.datetime.fromisoformat(ts_val.replace("Z", "+00:00"))
+        except Exception:
+            t = dt.datetime.now(dt.timezone.utc)
+    elif isinstance(ts_val, dt.datetime):
+        t = ts_val if ts_val.tzinfo else ts_val.replace(tzinfo=dt.timezone.utc)
+    else:
+        t = dt.datetime.now(dt.timezone.utc)
+    loc = t.astimezone(wib)
+    day_nm = days[loc.weekday()]
+    is_weekend = loc.weekday() >= 5
+    is_after = loc.hour < 8 or loc.hour >= 17
+    off_hours = is_weekend or is_after
+    if is_weekend:
+        ctx_lbl = f"di luar jam kerja (Akhir Pekan — {day_nm})"
+    elif is_after:
+        ctx_lbl = f"di luar jam kerja ({day_nm} malam/dini hari)"
+    else:
+        ctx_lbl = f"jam kerja ({day_nm} 08:00–17:00 WIB)"
+    return loc.strftime("%Y-%m-%d %H:%M:%S WIB"), off_hours, ctx_lbl
+
+
+def _parse_arbitrary_log(raw_text: str) -> dict:
+    """Parse pasted JSON, PAN-OS CSV syslog, or plain text log into a normalized event dict."""
+    s = (raw_text or "").strip()
+    if not s:
+        raise HTTPException(400, "Masukkan data log atau pilih alert terlebih dahulu")
+    # 1. Try JSON (Panorama / Elastic ECS / custom)
+    if s.startswith("{") or s.startswith("["):
+        try:
+            obj = json.loads(s)
+            if isinstance(obj, list) and obj:
+                obj = obj[0]
+            if isinstance(obj, dict):
+                # Flatten nested Elastic ECS keys (source.ip, destination.ip, panw.panos.action, etc.)
+                def _dig(d, *paths):
+                    for p in paths:
+                        cur = d
+                        for part in p.split("."):
+                            if isinstance(cur, dict) and part in cur:
+                                cur = cur[part]
+                            else:
+                                cur = None
+                                break
+                        if isinstance(cur, list) and cur:
+                            cur = cur[0]
+                        if cur not in (None, "") and not isinstance(cur, dict):
+                            return cur
+                    return ""
+                src_ip = _clean_ip(str(_dig(obj, "source.ip", "src_ip", "src", "public_ip", "client.ip")))
+                dst_ip = _clean_ip(str(_dig(obj, "destination.ip", "dst_ip", "dst", "private_ip", "server.ip")))
+                app = str(_dig(obj, "network.application", "panw.panos.application", "app", "application")).lower()
+                action = str(_dig(obj, "panw.panos.action", "event.action", "action", "status")).lower()
+                sev = norm_sev(_dig(obj, "event.severity", "alert.severity", "severity", "log.level") or "medium")
+                obs = str(_dig(obj, "observer.name", "host.name", "device_name", "observer", "host"))
+                rule = str(_dig(obj, "rule.name", "panw.panos.rule", "rule"))
+                threat = str(_dig(obj, "threat.indicator.description", "threat_name", "threatid", "message", "event.reason", "rule.name"))
+                ltype = str(_dig(obj, "log_type", "event.category", "type") or "threat").lower()
+                if isinstance(ltype, list):
+                    ltype = str(ltype[0]).lower()
+                return {
+                    "ts": _dig(obj, "ts", "@timestamp", "timestamp", "receive_time") or dt.datetime.now(dt.timezone.utc).isoformat(),
+                    "source": str(_dig(obj, "source") or "manual-input"),
+                    "log_type": ltype,
+                    "subtype": str(_dig(obj, "subtype", "event.type") or ""),
+                    "observer": obs or "Unknown Observer",
+                    "src_ip": src_ip,
+                    "dst_ip": dst_ip,
+                    "src_port": _to_int(_dig(obj, "src_port", "sport", "source.port")),
+                    "dst_port": _to_int(_dig(obj, "dst_port", "dport", "destination.port")),
+                    "src_zone": str(_dig(obj, "src_zone", "from", "panw.panos.source.zone")),
+                    "dst_zone": str(_dig(obj, "dst_zone", "to", "panw.panos.destination.zone")),
+                    "src_country": norm_country(str(_dig(obj, "src_country", "srcloc", "source.geo.country_name"))),
+                    "app": app,
+                    "url_category": str(_dig(obj, "url_category", "category", "url.category")).lower(),
+                    "rule": rule,
+                    "threat_name": threat or rule or s[:180],
+                    "username": str(_dig(obj, "username", "user.name", "srcuser", "user")),
+                    "severity": sev,
+                    "action": action,
+                    "raw": s[:3000],
+                }
+        except Exception:
+            pass
+    # 2. Try PAN-OS CSV Syslog
+    pan = parse_pan_syslog(s)
+    if pan:
+        return pan
+    # 3. Fallback: regex extraction from free-text syslog / SIEM alert
+    ips = re.findall(r"\b(\d{1,3}(?:\.\d{1,3}){3})\b", s)
+    src_ip = ips[0] if len(ips) >= 1 else ""
+    dst_ip = ips[1] if len(ips) >= 2 else ""
+    m_act = re.search(r"\b(allow(?:ed)?|deny|denied|drop(?:ped|-packet)?|block(?:-url|-ip)?|reset-both|auth-failed|alert)\b", s, re.I)
+    m_sev = re.search(r"\b(critical|high|medium|low|warning|error)\b", s, re.I)
+    m_app = re.search(r"\b(globalprotect|ssh|dns(?:-base)?|web-browsing|ssl|bittorrent|anydesk|rdp|smb|http|https|icmp)\b", s, re.I)
+    return {
+        "ts": dt.datetime.now(dt.timezone.utc).isoformat(),
+        "source": "manual-input",
+        "log_type": "threat",
+        "subtype": "",
+        "observer": "Manual Log Input",
+        "src_ip": src_ip,
+        "dst_ip": dst_ip,
+        "src_port": None,
+        "dst_port": None,
+        "src_zone": "",
+        "dst_zone": "",
+        "src_country": "",
+        "app": (m_app.group(1).lower() if m_app else ""),
+        "url_category": "",
+        "rule": "",
+        "threat_name": s[:240],
+        "username": "",
+        "severity": norm_sev(m_sev.group(1) if m_sev else "medium"),
+        "action": (m_act.group(1).lower() if m_act else ""),
+        "raw": s[:3000],
+    }
+
+
+def _correlate_event(ev: dict) -> dict:
+    """Enrich an event with 24h database correlation (by src_ip or observer+threat for system events) & internal asset lookup."""
+    ctx = {
+        "src_hits_24h": 0, "src_fail_24h": 0, "src_targets_24h": 0, "src_users_24h": 0,
+        "src_sigs_24h": 0, "src_allowed_24h": 0,
+        "first_seen": None, "last_seen": None, "ongoing": False,
+        "src_asset": None, "dst_asset": None, "obs_asset": None,
+    }
+    src_ip, dst_ip, obs = ev.get("src_ip") or "", ev.get("dst_ip") or "", ev.get("observer") or ""
+    if src_ip:
+        st = db.q1("""SELECT count(*) n,
+            count(*) FILTER (WHERE lower(action) LIKE '%%fail%%' OR lower(threat_name) ~* 'auth.*fail|brute|invalid') fn,
+            count(*) FILTER (WHERE lower(action) IN ('allow','allowed','alert')) alw_n,
+            count(DISTINCT NULLIF(dst_ip,'')) dst_n,
+            count(DISTINCT NULLIF(username,'')) usr_n,
+            count(DISTINCT NULLIF(threat_name,'')) sig_n,
+            min(ts) first_t, max(ts) last_t
+            FROM soc_events WHERE src_ip=%s AND ts >= now() - interval '24 hours'""", (src_ip,))
+        if st and st["n"]:
+            ctx["src_hits_24h"] = st["n"]
+            ctx["src_fail_24h"] = st["fn"]
+            ctx["src_allowed_24h"] = st["alw_n"]
+            ctx["src_targets_24h"] = st["dst_n"]
+            ctx["src_users_24h"] = st["usr_n"]
+            ctx["src_sigs_24h"] = st["sig_n"]
+            ctx["first_seen"] = st["first_t"]
+            ctx["last_seen"] = st["last_t"]
+            if st["last_t"]:
+                ctx["ongoing"] = (dt.datetime.now(dt.timezone.utc) - st["last_t"]).total_seconds() <= 900
+        d = db.q1("SELECT id, name, site, role FROM devices WHERE ip=%s LIMIT 1", (src_ip,))
+        if d:
+            ctx["src_asset"] = dict(d)
+    elif obs and ev.get("threat_name"):
+        st = db.q1("""SELECT count(*) n, min(ts) first_t, max(ts) last_t
+            FROM soc_events WHERE observer=%s AND threat_name=%s AND ts >= now() - interval '24 hours'""", (obs, ev["threat_name"]))
+        if st and st["n"]:
+            ctx["src_hits_24h"] = st["n"]
+            ctx["first_seen"] = st["first_t"]
+            ctx["last_seen"] = st["last_t"]
+            if st["last_t"]:
+                ctx["ongoing"] = (dt.datetime.now(dt.timezone.utc) - st["last_t"]).total_seconds() <= 900
+    if dst_ip:
+        d = db.q1("SELECT id, name, site, role FROM devices WHERE ip=%s LIMIT 1", (dst_ip,))
+        if d:
+            ctx["dst_asset"] = dict(d)
+    if obs:
+        d = db.q1("SELECT id, name, site, role FROM devices WHERE lower(name)=lower(%s) OR lower(sys_name)=lower(%s) LIMIT 1", (obs, obs))
+        if d:
+            ctx["obs_asset"] = dict(d)
+    return ctx
+
+
+def _is_private_ip(ip: str) -> bool:
+    return bool(re.match(r"^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|127\.)", ip or ""))
+
+
+def _analyze_l2_rules(ev: dict, ctx: dict) -> dict:
+    """Deterministic SOC Analyst L2 5W+1H decision engine with MITRE ATT&CK mapping (works 100% offline)."""
+    sev = norm_sev(ev.get("severity"))
+    act = (ev.get("action") or "").lower()
+    app = (ev.get("app") or "").lower()
+    ltype = (ev.get("log_type") or "").lower()
+    url_cat = (ev.get("url_category") or "").lower()
+    threat = (ev.get("threat_name") or ev.get("rule") or ev.get("subtype") or "Security Event").strip()
+    rule = (ev.get("rule") or "").strip()
+    blob = f"{ltype} {ev.get('subtype','')} {app} {url_cat} {threat} {rule} {act}".lower()
+
+    is_sys_op = ltype in ("system", "config")
+    is_blocked = act in DENY_ACTIONS or "block" in act or "drop" in act or "deny" in act or "reset" in act
+    is_allowed = (not is_sys_op) and (act in ("allow", "allowed", "success", "succeeded", "alert"))
+    is_auth_fail = "fail" in act or bool(re.search(r"auth.*fail|invalid username|brute|login fail|bad password", blob))
+    is_c2_dns = bool(re.search(r"c2|command.?and.?control|beacon|cobalt|dns.?tunnel|spyware|malware|botnet|ransomware|backdoor|newly-registered-domain", blob))
+    is_exploit = bool(re.search(r"sql.?inj|xss|rce|remote code|remote command|command injection|exploit|overflow|shellcode|vulnerability|cve-|scanner|port.?scan", blob))
+    is_panos_cve = is_exploit and bool(re.search(r"palo alto|globalprotect.*command injection|pan-?os", blob))
+    is_unauth_tool = bool(re.search(r"bittorrent|p2p|proxy-avoidance|unauthorized-proxy|anydesk|teamviewer|tor\b|ultrasurf", blob))
+    is_phishing = bool(re.search(r"phishing|credential|malicious|high-risk", blob))
+    is_infra_down = bool(re.search(r"tunnel.*down|sdwan.*down|bgp.*down|link.*down|ha.*fail", blob))
+    is_config = ltype == "config" or "config:" in blob
+
+    ts_str, off_hours, time_ctx_lbl = _wib_info(ev.get("ts"))
+    first_str = _wib_info(ctx["first_seen"])[0] if ctx["first_seen"] else ts_str
+    hits = ctx["src_hits_24h"]
+    fails = ctx["src_fail_24h"]
+    sigs = ctx["src_sigs_24h"]
+
+    # MITRE ATT&CK tactic & technique mapping
+    if is_exploit:
+        mitre = "TA0001 Initial Access · T1190 Exploit Public-Facing Application"
+    elif is_c2_dns:
+        mitre = "TA0011 Command & Control · T1071 Application Layer Protocol"
+    elif is_auth_fail:
+        mitre = "TA0006 Credential Access · T1110 Brute Force"
+    elif is_unauth_tool:
+        mitre = "TA0011 Command & Control · T1090 Proxy / Unauthorized Remote Tool"
+    elif is_phishing:
+        mitre = "TA0001 Initial Access · T1566 Phishing / Malicious URL"
+    elif is_infra_down:
+        mitre = "Impact / Availability · Network Tunnel Degradation"
+    elif is_config:
+        mitre = "Audit / Change Management · Configuration Event"
+    else:
+        mitre = "TA0007 Discovery / Policy Enforcement"
+
+    # Evaluate anomalies accurately
+    anomalies = []
+    if is_exploit and sigs >= 3:
+        anomalies.append(f"multi-exploit scanning ({sigs} signature serangan berbeda dari IP yang sama dalam 24 jam)")
+    elif is_exploit:
+        anomalies.append("percobaan eksploitasi kerentanan (RCE / Command Injection)")
+    if is_auth_fail and (fails >= 5 or hits >= 10):
+        anomalies.append(f"serangan brute force / failed auth beruntun ({fails or hits}× dalam 24 jam)")
+    elif is_auth_fail:
+        anomalies.append("percobaan autentikasi gagal")
+    if is_c2_dns:
+        anomalies.append("indikasi DNS tunneling / outbound C2 / malware")
+    if is_unauth_tool:
+        anomalies.append("penggunaan VPN/proxy/remote tool tidak sah")
+    if is_phishing:
+        anomalies.append("akses URL berisiko tinggi / phishing")
+    if is_infra_down:
+        anomalies.append(f"gangguan ketersediaan tunnel SD-WAN ({hits}× event dalam 24 jam)" if hits > 1 else "gangguan ketersediaan tunnel SD-WAN")
+    if off_hours:
+        anomalies.append(time_ctx_lbl)
+    if sev in ("critical", "high") and is_allowed and not is_blocked:
+        anomalies.append("severity tinggi namun aksi tidak diblokir (ALLOW/ALERT)")
+
+    # Determine Verdict & Priority
+    if is_panos_cve or (is_c2_dns and not is_sys_op) or (is_exploit and (hits >= 2 or sev == "critical")) or (is_auth_fail and (fails >= 5 or hits >= 10)):
+        verdict = "True Positive"
+        priority = "Critical" if (sev == "critical" or is_panos_cve or (is_allowed and (is_c2_dns or is_exploit))) else "High"
+    elif is_infra_down:
+        verdict = "True Positive"
+        priority = "High" if hits < 5 else "Critical"
+    elif is_exploit or is_phishing or is_unauth_tool or is_auth_fail or sev in ("high", "medium"):
+        verdict = "Suspicious"
+        priority = "High" if (sev in ("critical", "high") or (is_allowed and sev != "low")) else "Medium"
+    elif is_config and "fail" not in act:
+        verdict = "Likely False Positive"
+        priority = "Low"
+    else:
+        verdict = "Likely False Positive" if sev == "low" and not anomalies else "Suspicious"
+        priority = "Medium" if anomalies else "Low"
+
+    # Compose clean, executive 5W + 1H fields
+    anom_txt = f" — indikasi: {', '.join(anomalies)}" if anomalies else ""
+    what_txt = f"[{ltype.upper() or 'EVENT'}] {threat}"
+    if rule and rule.lower() not in threat.lower():
+        what_txt += f" (Rule: {rule})"
+    if app:
+        what_txt += f" · Aplikasi: {app}"
+    if url_cat:
+        what_txt += f" · Kategori URL: {url_cat}"
+    what_txt += anom_txt
+
+    obs_site = f" ({ctx['obs_asset']['site']})" if ctx["obs_asset"] and ctx["obs_asset"].get("site") else ""
+    if is_sys_op and not ev.get("src_ip") and not ev.get("dst_ip"):
+        who_where = f"Perangkat {ev.get('observer') or 'Panorama'}{obs_site}"
+        if ev.get("username"):
+            who_where += f" · User: {ev['username']}"
+    else:
+        src_parts = [ev.get("src_ip") or "Tidak ada IP sumber"]
+        if ev.get("src_country"):
+            src_parts.append(ev["src_country"])
+        if ev.get("username"):
+            src_parts.append(f"user:{ev['username']}")
+        if ctx["src_asset"]:
+            src_parts.append(f"aset:{ctx['src_asset']['name']} ({ctx['src_asset']['site']})")
+        elif _is_private_ip(ev.get("src_ip", "")):
+            src_parts.append("IP Internal")
+        dst_ip_p = ev.get("dst_ip") or "Tidak ada IP tujuan"
+        if ev.get("dst_port") and ev.get("dst_ip"):
+            dst_ip_p = f"{dst_ip_p}:{ev['dst_port']}"
+        dst_parts = [dst_ip_p]
+        if ctx["dst_asset"]:
+            dst_parts.append(f"{ctx['dst_asset']['name']} ({ctx['dst_asset']['site']})")
+        if ev.get("observer"):
+            dst_parts.append(f"via {ev['observer']}{obs_site}")
+        if ev.get("src_zone") or ev.get("dst_zone"):
+            dst_parts.append(f"zona {ev.get('src_zone') or '-'}→{ev.get('dst_zone') or '-'}")
+        who_where = f"{' / '.join(src_parts)} → {' · '.join(dst_parts)}"
+
+    when_parts = [f"Terdeteksi {ts_str}"]
+    if hits > 1:
+        when_parts.append(f"awal terlihat {first_str} ({hits}× event dalam 24 jam)")
+    when_parts.append(time_ctx_lbl)
+    when_parts.append("MASIH BERLANGSUNG (<15 menit terakhir)" if ctx["ongoing"] else "tidak ada aktivitas baru dalam 15 menit terakhir")
+    when_txt = " · ".join(when_parts)
+
+    if is_blocked:
+        action_txt = f"Blocked / Dropped ({act.upper()}) — dicegah oleh firewall"
+    elif act == "auth-failed":
+        action_txt = "Auth-Failed (Ditolak oleh GlobalProtect/Portal)"
+    elif is_allowed and act == "alert":
+        action_txt = "Alert-Only (Terdeteksi namun tidak otomatis diblokir — perlu verifikasi policy)"
+    elif is_allowed:
+        action_txt = f"Allowed ({act.upper()}) — PERHATIAN: trafik/sesi diizinkan lewat!" if sev in ("critical", "high") else f"Allowed ({act.upper()})"
+    elif is_sys_op:
+        action_txt = f"System Event ({act.upper()})" if act else "System Notification (Event operasional perangkat)"
+    else:
+        action_txt = act.upper() if act else "Logged"
+
+    # Concrete 1-2 actionable technical next steps
+    steps = []
+    if is_panos_cve:
+        steps.append(f"Verifikasi versi patch PAN-OS pada {ev.get('observer') or 'firewall'} untuk mitigasi GlobalProtect Command Injection dan blokir IP penyerang ({ev.get('src_ip') or '-'}) di Panorama External Dynamic List (EDL).")
+        steps.append(f"Pastikan seluruh {hits or 1} sesi dari {ev.get('src_ip') or '-'} berstatus reset/drop ({ctx['src_allowed_24h']} sesi allow dalam 24 jam) dan lakukan audit log sistem GlobalProtect.")
+    elif is_c2_dns or is_exploit:
+        if is_allowed:
+            steps.append(f"SEGERA isolasi host internal ({ev.get('src_ip') if _is_private_ip(ev.get('src_ip','')) else ev.get('dst_ip') or 'terkait'}) dan blokir IP/indikator eksternal ({ev.get('src_ip') or '-'}) di Panorama EDL / Security Policy.")
+        else:
+            steps.append(f"Tambahkan IP sumber ({ev.get('src_ip') or '-'}) ke Panorama EDL blocklist (tercatat {hits or 1}× percobaan, {sigs or 1} signature) dan pastikan tidak ada sesi 'allow' lain dari IP ini.")
+        steps.append("Lakukan korelasi pada host tujuan/EDR/SIEM untuk memastikan tidak ada eksekusi anomali, persistence, atau DNS query C2 lanjutan.")
+    elif is_auth_fail:
+        steps.append(f"Blokir IP penyerang ({ev.get('src_ip') or '-'}) pada zona external GlobalProtect di Panorama serta terapkan Geo-Blocking / account lockout threshold.")
+        if ev.get("username"):
+            steps.append(f"Verifikasi apakah akun '{ev['username']}' pernah berhasil login dari IP tersebut, reset password jika terindikasi kompromi, dan pastikan MFA aktif.")
+        else:
+            steps.append("Cek korelasi log GlobalProtect untuk memastikan tidak ada akun yang berhasil autentikasi dari IP penyerang dalam 24 jam terakhir.")
+    elif is_unauth_tool or is_phishing:
+        steps.append(f"Perketat Security Policy App-ID / URL Filtering pada rule '{rule or 'terkait'}' agar '{app or url_cat or 'aplikasi ini'}' berstatus Deny/Block-URL.")
+        steps.append(f"Konfirmasi aktivitas host ({ev.get('src_ip') or '-'}) ke pemilik aset dan cek potensi bypass proxy/VPN lainnya.")
+    elif is_infra_down:
+        steps.append(f"Periksa status interface/ISP dan tunnel SD-WAN pada {ev.get('observer') or 'firewall'} melalui menu Topologi / Perangkat NODE.")
+        steps.append("Jika terjadi flapping berulang, eskalasi tiket ke tim NOC / provider ISP terkait.")
+    elif is_config:
+        steps.append(f"Validasi perubahan konfigurasi oleh '{ev.get('username') or 'admin'}' terhadap tiket Change Request resmi.")
+        steps.append("Jika sesuai tiket perubahan yang disetujui, tutup alert sebagai operasional normal (Likely False Positive).")
+    else:
+        steps.append(f"Periksa korelasi trafik IP {ev.get('src_ip') or '-'} → {ev.get('dst_ip') or '-'} dalam 24 jam terakhir di menu SOC Live Monitoring.")
+        steps.append("Jika termasuk trafik bisnis sah tanpa anomali lanjutan, tutup alert sebagai False Positive.")
+    next_step = " ".join(f"{i+1}) {st}" for i, st in enumerate(steps[:2]))
+
+    markdown = (
+        f"- **Verdict:** {verdict} | **Prioritas:** {priority}\n"
+        f"- **What:** {what_txt}\n"
+        f"- **Who & Where:** {who_where}\n"
+        f"- **When:** {when_txt}\n"
+        f"- **Action:** {action_txt}\n"
+        f"- **Next Step:** {next_step}"
+    )
+    return {
+        "engine": "SOC L2 Engine",
+        "verdict": verdict,
+        "priority": priority,
+        "mitre": mitre,
+        "what": what_txt,
+        "who_where": who_where,
+        "when": when_txt,
+        "action": action_txt,
+        "next_step": next_step,
+        "markdown": markdown,
+        "off_hours": off_hours,
+        "time_ctx": time_ctx_lbl,
+        "anomalies": anomalies,
+        "correlation": {
+            "src_hits_24h": ctx["src_hits_24h"],
+            "src_fail_24h": ctx["src_fail_24h"],
+            "src_sigs_24h": ctx["src_sigs_24h"],
+            "src_allowed_24h": ctx["src_allowed_24h"],
+            "src_targets_24h": ctx["src_targets_24h"],
+            "src_users_24h": ctx["src_users_24h"],
+            "ongoing": ctx["ongoing"],
+            "src_asset": ctx["src_asset"],
+            "dst_asset": ctx["dst_asset"],
+            "obs_asset": ctx["obs_asset"],
+        },
+        "event": ev,
+    }
+
+
+def _call_optional_llm(ev: dict, ctx: dict) -> str | None:
+    """If an AI LLM endpoint & API key are configured in settings (soc_ai_url, soc_ai_key, soc_ai_model), call it with the exact SOC L2 prompt."""
+    import urllib.request
+    ai_url = str(settings.get("soc_ai_url") or "").strip()
+    ai_key_enc = str(settings.get("soc_ai_key") or "").strip()
+    ai_model = str(settings.get("soc_ai_model") or "").strip()
+    if not ai_url or not ai_key_enc:
+        return None
+    try:
+        api_key = security.dec_text(ai_key_enc)
+    except Exception:
+        return None
+    payload_data = json.dumps({"event": ev, "correlation_24h": {k: (v.isoformat() if isinstance(v, dt.datetime) else v) for k, v in ctx.items()}}, ensure_ascii=False, indent=2)
+    prompt = SOC_ANALYST_SYSTEM_PROMPT.replace("{{DATA_LOG_JSON_ATAU_TEKS}}", payload_data)
+    try:
+        if "generativelanguage.googleapis.com" in ai_url:
+            sep = "&" if "?" in ai_url else "?"
+            req = urllib.request.Request(
+                f"{ai_url}{sep}key={api_key}",
+                data=json.dumps({"contents": [{"parts": [{"text": prompt}]}]}).encode(),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=25) as r:
+                j = json.loads(r.read())
+                return j["candidates"][0]["content"]["parts"][0]["text"].strip()
+        else:
+            # OpenAI-compatible /chat/completions (OpenAI, Ollama, vLLM, Groq, OpenRouter)
+            req = urllib.request.Request(
+                ai_url,
+                data=json.dumps({"model": ai_model or "gpt-4o-mini", "temperature": 0.1, "messages": [{"role": "user", "content": prompt}]}).encode(),
+                headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=25) as r:
+                j = json.loads(r.read())
+                return j["choices"][0]["message"]["content"].strip()
+    except Exception as e:
+        log.warning("SOC AI LLM fallback to built-in L2 engine: %s", e)
+        return None
+
+
+def _incident_fp(ev: dict) -> str:
+    """Deterministic fingerprint for a deduplicated SOC incident group so L2 triage status persists across refreshes & shifts."""
+    parts = [
+        str(ev.get("log_type") or "").lower(),
+        str(ev.get("observer") or "").lower(),
+        str(ev.get("src_ip") or ""),
+        str(ev.get("dst_ip") or ""),
+        str(ev.get("app") or "").lower(),
+        str(ev.get("threat_name") or ev.get("rule") or "").lower(),
+        str(ev.get("action") or "").lower(),
+    ]
+    return hashlib.sha1("|".join(parts).encode("utf-8")).hexdigest()[:24]
+
+
+@router.get("/soc/analyst/queue")
+def soc_analyst_queue(hours: int = 24, category: str = "security", q: str = "", limit: int = 45, u=R):
+    """Prioritized deduplicated security incident queue for SOC Analyst L2.
+    Default category='security' focuses on real security threats/blocks/auth failures (excluding operational system/config noise)."""
+    hours = max(1, min(hours, 720))
+    cat_map = {
+        "security": ("threat", "url", "globalprotect", "traffic"),
+        "threat": ("threat",),
+        "auth": ("globalprotect",),
+        "blocked": ("url", "traffic"),
+        "system": ("system", "config"),
+        "all": ("threat", "url", "globalprotect", "traffic", "system", "config"),
+    }
+    types = list(cat_map.get((category or "security").lower(), cat_map["security"]))
+    extra_w, extra_p = [], []
+    if q.strip():
+        pat = _like_pat(q.strip()[:120], wrap=True)
+        extra_w.append("(observer ILIKE %s OR src_ip ILIKE %s OR dst_ip ILIKE %s OR app ILIKE %s OR threat_name ILIKE %s OR rule ILIKE %s)")
+        extra_p.extend([pat] * 6)
+    extra_sql = (" AND " + " AND ".join(extra_w)) if extra_w else ""
+    rows = db.q(f"""WITH grouped AS (
+        SELECT
+            max(id) AS id,
+            min(ts) AS first_ts,
+            max(ts) AS last_ts,
+            count(*) AS hits,
+            log_type, subtype, observer, src_ip, dst_ip, dst_port, src_zone, dst_zone, src_country,
+            app, url_category, rule, threat_name, username, severity, action,
+            CASE
+              WHEN log_type='threat' AND severity='critical' AND lower(action) IN ('allow','allowed','alert') THEN 1
+              WHEN log_type='threat' AND severity='critical' THEN 2
+              WHEN severity='critical' AND lower(action) IN ('allow','allowed','alert') THEN 3
+              WHEN severity='critical' THEN 4
+              WHEN severity='high' AND lower(action) IN ('allow','allowed','alert') THEN 5
+              WHEN severity='high' THEN 6
+              WHEN severity='medium' AND lower(action) IN ('allow','allowed','alert') THEN 7
+              WHEN severity='medium' THEN 8
+              ELSE 9
+            END AS prio_rank
+        FROM soc_events
+        WHERE ts >= now() - (%s * interval '1 hour')
+          AND log_type = ANY(%s)
+          AND (severity IN ('critical','high','medium') OR lower(action) = ANY(%s) OR lower(action) LIKE '%%fail%%' OR log_type IN ('threat','url'))
+          {extra_sql}
+        GROUP BY log_type, subtype, observer, src_ip, dst_ip, dst_port, src_zone, dst_zone, src_country,
+                 app, url_category, rule, threat_name, username, severity, action
+    )
+    SELECT * FROM grouped
+    ORDER BY prio_rank ASC, hits DESC, last_ts DESC
+    LIMIT %s""", [hours, types, list(DENY_ACTIONS)] + extra_p + [min(limit, 100)])
+    items = []
+    fps = []
+    for r in rows:
+        it = dict(r)
+        fp = _incident_fp(it)
+        it["fp"] = fp
+        fps.append(fp)
+        items.append(it)
+    tmap = {}
+    if fps:
+        for tr in db.q("SELECT fp, status, note, updated_by, updated_at FROM soc_triage WHERE fp = ANY(%s)", (fps,)):
+            tmap[tr["fp"]] = tr
+    for it in items:
+        tr = tmap.get(it["fp"])
+        it["triage_status"] = tr["status"] if tr else "open"
+        it["triage_note"] = tr["note"] if tr else ""
+        it["triage_by"] = tr["updated_by"] if tr else ""
+        it["triage_at"] = tr["updated_at"] if tr else None
+    ai_on = bool(str(settings.get("soc_ai_url") or "").strip() and str(settings.get("soc_ai_key") or "").strip())
+    return {
+        "items": items,
+        "ai_configured": ai_on,
+        "ai_model": str(settings.get("soc_ai_model") or "") if ai_on else "",
+        "prompt_template": SOC_ANALYST_SYSTEM_PROMPT,
+    }
+
+
+class SocAnalyzeIn(BaseModel):
+    event_id: int | None = None
+    raw_log: str = ""
+    use_ai: bool = True
+
+
+@router.post("/soc/analyst/analyze")
+def soc_analyst_analyze(b: SocAnalyzeIn, u=R):
+    """Run SOC Analyst L2 5W+1H validation on an existing soc_events ID or pasted JSON/syslog text."""
+    if b.event_id is not None:
+        ev = db.q1("""SELECT id, ts, source, log_type, subtype, observer, device_id, src_ip, dst_ip, src_port, dst_port,
+            src_zone, dst_zone, src_country, app, url_category, rule, threat_name, username, severity, action, bytes, raw
+            FROM soc_events WHERE id=%s""", (b.event_id,))
+        if not ev:
+            raise HTTPException(404, "Event tidak ditemukan")
+        ev = dict(ev)
+        if isinstance(ev.get("ts"), dt.datetime):
+            ev["ts"] = ev["ts"].isoformat()
+    else:
+        ev = _parse_arbitrary_log(b.raw_log)
+    ctx = _correlate_event(ev)
+    res = _analyze_l2_rules(ev, ctx)
+    fp = _incident_fp(ev)
+    tr = db.q1("SELECT status, note, updated_by, updated_at FROM soc_triage WHERE fp=%s", (fp,))
+    res["fp"] = fp
+    res["triage"] = {
+        "status": tr["status"] if tr else "open",
+        "note": tr["note"] if tr else "",
+        "updated_by": tr["updated_by"] if tr else "",
+        "updated_at": tr["updated_at"].isoformat() if tr and tr.get("updated_at") else None,
+    }
+    if b.use_ai:
+        llm_txt = _call_optional_llm(ev, ctx)
+        if llm_txt:
+            res["engine"] = f"ai-llm ({settings.get('soc_ai_model') or 'custom'})"
+            res["ai_markdown"] = llm_txt
+            res["markdown"] = llm_txt
+    return res
+
+
+class SocTriageIn(BaseModel):
+    fp: str
+    status: str = "reviewed"
+    note: str = ""
+
+
+@router.post("/soc/analyst/triage")
+def soc_analyst_triage(b: SocTriageIn, request: Request, u=O):
+    """Record L2 analyst incident triage disposition (reviewed, escalated, false_positive, or open)."""
+    st = (b.status or "open").strip().lower()
+    if st not in ("open", "reviewed", "escalated", "false_positive"):
+        raise HTTPException(400, "Invalid triage status")
+    fp = (b.fp or "").strip()[:64]
+    if not fp:
+        raise HTTPException(400, "Incident fingerprint is required")
+    who = (u.get("full_name") or u.get("username") or "analyst")[:80]
+    note = (b.note or "").strip()[:500]
+    db.ex("""INSERT INTO soc_triage(fp, status, note, updated_by, updated_at)
+        VALUES (%s, %s, %s, %s, now())
+        ON CONFLICT (fp) DO UPDATE SET status=EXCLUDED.status, note=EXCLUDED.note, updated_by=EXCLUDED.updated_by, updated_at=now()""",
+          (fp, st, note, who))
+    audit(request, "soc.triage", fp, f"{st}: {note[:120]}")
+    return {"ok": True, "fp": fp, "status": st, "note": note, "updated_by": who, "updated_at": dt.datetime.now(dt.timezone.utc).isoformat()}
+
+
+class SocAiConfigIn(BaseModel):
+    url: str = ""
+    model: str = ""
+    api_key: str = ""
+
+
+@router.get("/soc/analyst/ai-config")
+def soc_ai_cfg_get(u=A):
+    return {
+        "url": str(settings.get("soc_ai_url") or ""),
+        "model": str(settings.get("soc_ai_model") or ""),
+        "has_key": bool(str(settings.get("soc_ai_key") or "").strip()),
+    }
+
+
+@router.post("/soc/analyst/ai-config")
+def soc_ai_cfg_save(b: SocAiConfigIn, request: Request, u=A):
+    for k, v in (("soc_ai_url", b.url.strip()), ("soc_ai_model", b.model.strip())):
+        db.ex("INSERT INTO settings(key,value) VALUES (%s,%s) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value", (k, db.J(v)))
+    if b.api_key.strip():
+        db.ex("INSERT INTO settings(key,value) VALUES ('soc_ai_key',%s) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value", (db.J(security.enc_text(b.api_key.strip())),))
+    elif not b.url.strip():
+        db.ex("DELETE FROM settings WHERE key='soc_ai_key'")
+    settings._at = 0
+    audit(request, "soc.analyst.ai_config", b.url.strip() or "disabled")
+    return {"ok": True}
+

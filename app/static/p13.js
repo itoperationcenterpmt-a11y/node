@@ -49,10 +49,9 @@ const bwLegend = lim => html`<div class="bwl"><span><i class="k-in"></i>${t("In"
 const SEVC = { critical: "var(--red)", warning: "var(--amber)", info: "var(--cyan)" };
 const tilesRow = items => html`<div class="tiles">${items.map(([n, l, c, go, f]) => html`<div class="tl ${go ? "lnk" : ""}" style="background:${c}" ${go ? raw(`data-go="${go}" data-f="${esc(JSON.stringify(f || {}))}" tabindex="0" role="link"`) : ""}><b>${n}</b><span>${l}</span></div>`)}</div>`;
 const pplRow = p => html`<li class="pr"><a class="pn" href="#/people">${p.name}</a><span class="pj">${(p.job || "").replace(/^ITOC\s+/i, "")}${p.phone ? html` · <a href="tel:${p.phone}">${p.phone}</a>` : ""}</span></li>`;
-const mapLand = () => mapLand.p ||= fetch("/static/id-map.json").then(r => r.ok ? r.json() : null).then(j => j && j.rings ? j.rings.map(r => r.map(p => [p[1], p[0]])) : null).catch(() => null); // [lon,lat] rings -> Leaflet [lat,lon]
-const loadLeaflet = () => window.L ? Promise.resolve() : new Promise((ok, no) => { if (!$("link[data-lf]")) { const l = document.createElement("link"); l.rel = "stylesheet"; l.href = "/static/vendor/leaflet.css"; l.dataset.lf = 1; document.head.append(l) } const s = document.createElement("script"); s.src = "/static/vendor/leaflet.js"; s.onload = ok; s.onerror = () => no(new Error("leaflet")); document.head.append(s) });
-const WID_PAGE = { problems: "alerts", host_avail: "devices", problems_sev: "alerts", devices_online: "devices", clients_online: "clients", site_map: "sites", clients_sites: "clients", iface_graph: "ifaces", site_bandwidth: "ifaces", total_bw: "ifaces", sites_table: "sites",
-  on_duty: "people", escalation: "people", insights: "insights", events: "devices", by_type: "devices", top_cpu: "devices", top_if: "ifaces", top_err: "ifaces",
+const mapIdRings = () => mapIdRings.p ||= fetch("/static/id-map.json").then(r => r.ok ? r.json() : null).then(j => j && Array.isArray(j.rings) ? j.rings.slice(38, 171) : []).catch(() => []);
+const WID_PAGE = { problems: "alerts", host_avail: "devices", problems_sev: "alerts", devices_online: "devices", clients_online: "clients", site_map: "geomap", clients_sites: "clients", iface_graph: "ifaces", site_bandwidth: "ifaces", total_bw: "ifaces", sites_table: "sites",
+  escalation: "people", insights: "insights", events: "devices", by_type: "devices", top_cpu: "devices", top_if: "ifaces", top_err: "ifaces",
   ops_kpi: "devices", security_pulse: "siem", apps_servers: "apps", config_backup: "configure", traffic_24h: "ifaces", port_faceplate: "devices" };
 const WID = {
   problems: { name: "Problems", desc: "Open alerts with their error code", w: 6, h: 4, site: 1, async draw(b, c) {
@@ -71,30 +70,70 @@ const WID = {
     const s = await api("/clients/summary");
     const row = c.site ? s.sites.find(x => x.site === c.site) : null, n = c.site ? (row ? row.clients : null) : s.total;
     b.innerHTML = html`<div class="big1" data-go="clients" data-f="${JSON.stringify(c.site ? { site: c.site } : {})}"><b>${n ?? "-"}</b><span>${n == null ? t("No core switch or router with SNMP at this site answers yet") : t("clients online")}</span></div>`.s } },
-  site_map: { name: "Site map", desc: "Sites with a router or firewall on a map, red when a device is down, amber with open alerts", w: 12, h: 6, site: 1, async draw(b, c) {
-    const rows = (await api("/overview/sites")).filter(r => r.lat != null && r.devices && (!c.site || r.name === c.site));
+  site_map: { name: "Site map", desc: "Indonesia branch map showing device availability and outage status", w: 12, h: 6, site: 1, async draw(b, c) {
+    const [rowsAll, rings] = await Promise.all([api("/overview/sites"), mapIdRings()]);
+    const rows = rowsAll.filter(r => r.lat != null && r.lon != null && r.devices && (!c.site || r.name === c.site));
     if (!rows.length) { b.innerHTML = `<div class="empty">${esc(t("No site has coordinates yet. Set latitude and longitude in Sites."))}</div>`; return }
-    try { await loadLeaflet() } catch { b.innerHTML = `<div class="empty">${esc(t("The map library could not be loaded"))}</div>`; return }
-    let m = b._m;
-    if (!m || !b.contains(m.getContainer())) { // keep the map (zoom, position) across the 15 s refresh: only the markers are redrawn
-      b.innerHTML = `<div class="legend" style="margin-bottom:8px"><span><b style="background:var(--green)"></b>${esc(t("Up 99% or more"))}</span><span><b style="background:var(--amber)"></b>95 - 99%</span><span><b style="background:var(--red)"></b>${esc(t("below 95%"))}</span><span>${esc(t("Size = number of devices, red ring = some are down"))}</span></div><div class="sitemap" style="height:${Math.max(300, c.px - 40)}px" role="img" aria-label="${esc(t("Site map"))}"></div>`;
-      const box = b.lastChild; m = b._m = L.map(box, { scrollWheelZoom: false, fadeAnimation: false, worldCopyJump: true, minZoom: 3, maxZoom: 18 }).setView([-2.5, 118], 5);
-      // same map as ITOC Dashboard: OpenStreetMap tiles (the Referer is the app origin, OSM refuses requests without one), and the local coastline when tiles cannot load
-      const osm = L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { subdomains: "abc", maxZoom: 19, referrerPolicy: "origin", attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' }).addTo(m);
-      const css = getComputedStyle(document.documentElement);
-      osm.once("tileerror", () => mapLand().then(rings => rings && rings.forEach(r => L.polygon(r, { color: css.getPropertyValue("--line").trim(), weight: 1, fillColor: css.getPropertyValue("--bg3").trim(), fillOpacity: 1, interactive: false }).addTo(m).bringToBack())));
-      b._lg = L.layerGroup().addTo(m);
-      const pts = rows.map(r => [r.lat, r.lon]); let fitted = false; // fit once the box has its real size (a widget laid out later would otherwise fit a 0-px map and open on the sea)
-      const fit = () => { m.invalidateSize(); if (!fitted && box.clientWidth > 50 && box.clientHeight > 50) { fitted = true; m.fitBounds(pts, { padding: [30, 30], maxZoom: 9 }) } };
-      let hint; box.addEventListener("wheel", ev => { // Ctrl + scroll (or pinch) zooms the map, plain scroll still scrolls the page
-        if (ev.ctrlKey || ev.metaKey) { ev.preventDefault(); m.setZoomAround(m.mouseEventToContainerPoint(ev), m.getZoom() + (ev.deltaY < 0 ? 1 : -1) * (ev.deltaMode ? 1 : Math.min(1, Math.abs(ev.deltaY) / 40 || 1)), { animate: true }) }
-        else { box.classList.add("hint"); clearTimeout(hint); hint = setTimeout(() => box.classList.remove("hint"), 1200) } }, { passive: false });
-      new ResizeObserver(fit).observe(box); fit() }
-    b._lg.clearLayers();
-    const col = a => a >= .99 ? "#2fb67c" : a >= .95 ? "#f5a524" : "#e5484d";
-    [...rows].sort((x, y) => y.devices - x.devices).forEach(r => L.circleMarker([r.lat, r.lon], { radius: 6 + Math.sqrt(r.devices) * 1.2, color: r.down ? "#e5484d" : "#fff", weight: r.down ? 3 : 1, fillOpacity: .85, fillColor: col(1 - (r.down || 0) / r.devices) })
-      .bindTooltip(`<b>${esc(r.name)}</b><br>${r.devices} ${esc(t("devices"))} · ${r.down || 0} ${esc(t("down"))}${r.alerts ? " · " + r.alerts + " " + esc(t("alerts")) : ""}<br>${esc(t("availability"))} ${num((1 - (r.down || 0) / r.devices) * 100, 1)}%`)
-      .on("click", () => { (NODE.F.devices ||= {}).site = r.name; location.hash = "#/devices" }).addTo(b._lg)) } },
+    const W = 960, H = 350, lonMin = 94.5, lonMax = 141.5, latMax = 6.4, latMin = -11.4;
+    const proj = (lat, lon) => [
+      ((lon - lonMin) / (lonMax - lonMin)) * W,
+      ((latMax - lat) / (latMax - latMin)) * H,
+    ];
+    const land = rings.map(ring => {
+      let d = "";
+      for (let i = 0; i < ring.length; i++) {
+        const [x, y] = proj(ring[i][1], ring[i][0]);
+        d += (i ? "L" : "M") + x.toFixed(1) + " " + y.toFixed(1);
+      }
+      return `<path d="${d}Z" class="sm-land"/>`;
+    }).join("");
+    const col = a => a >= .99 ? "#10b981" : a >= .95 ? "#f59e0b" : "#ef4444";
+    const pins = [...rows].sort((x, y) => (x.down ? 1 : 0) - (y.down ? 1 : 0) || y.devices - x.devices).map(r => {
+      const [x, y] = proj(r.lat, r.lon);
+      const avail = 1 - (r.down || 0) / r.devices;
+      const rad = Math.min(13, 5.5 + Math.sqrt(r.devices) * 1.05);
+      const fill = col(avail);
+      const tip = `${r.name} · ${r.devices} devices · ${r.down || 0} down · ${num(avail * 100, 1)}% up`;
+      return `<g class="sm-pin click" data-s="${esc(r.name)}" data-tip="${esc(tip)}" transform="translate(${x.toFixed(1)} ${y.toFixed(1)})">
+        ${r.down ? `<circle r="${(rad + 5).toFixed(1)}" fill="none" stroke="#ef4444" stroke-width="2" class="sm-pulse"/>` : ""}
+        <circle r="${(rad + 2.5).toFixed(1)}" fill="${fill}" opacity=".22"/>
+        <circle r="${rad.toFixed(1)}" fill="${fill}" stroke="${r.down ? "#ef4444" : "#fff"}" stroke-width="${r.down ? 2.2 : 1.2}"/>
+      </g>`;
+    }).join("");
+    const mapH = Math.max(220, Math.min(360, (c.px || 320) - 34));
+    b.innerHTML = `<div class="sm-wrap">
+      <div class="legend" style="margin:6px 12px 4px">
+        <span><b style="background:#10b981"></b>${esc(t("Up 99% or more"))}</span>
+        <span><b style="background:#f59e0b"></b>95 - 99%</span>
+        <span><b style="background:#ef4444"></b>${esc(t("below 95%"))}</span>
+        <span>${esc(t("Size = number of devices, red ring = some are down"))}</span>
+      </div>
+      <div class="sm-stage" style="height:${mapH}px">
+        <svg class="sm-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Indonesia Site Map">
+          <g>${land}</g>
+          <g>${pins}</g>
+        </svg>
+        <div class="sm-tip" hidden></div>
+      </div>
+    </div>`;
+    const stage = $(".sm-stage", b), tipEl = $(".sm-tip", b);
+    $$(".sm-pin", b).forEach(el => {
+      el.addEventListener("mouseenter", e => {
+        tipEl.textContent = el.dataset.tip;
+        tipEl.hidden = false;
+        const sr = stage.getBoundingClientRect();
+        tipEl.style.left = `${Math.min(sr.width - 210, Math.max(8, e.clientX - sr.left + 10))}px`;
+        tipEl.style.top = `${Math.max(8, e.clientY - sr.top - 32)}px`;
+      });
+      el.addEventListener("mousemove", e => {
+        const sr = stage.getBoundingClientRect();
+        tipEl.style.left = `${Math.min(sr.width - 210, Math.max(8, e.clientX - sr.left + 10))}px`;
+        tipEl.style.top = `${Math.max(8, e.clientY - sr.top - 32)}px`;
+      });
+      el.addEventListener("mouseleave", () => { tipEl.hidden = true });
+      el.addEventListener("click", () => { (NODE.F.devices ||= {}).site = el.dataset.s; location.hash = "#/devices" });
+    });
+  } },
   clients_sites: { name: "Clients per site", desc: "Clients online, site by site", w: 6, h: 0, async draw(b) {
     const s = await api("/clients/summary"), mx = Math.max(1, ...s.sites.map(r => r.clients));
     b.innerHTML = s.sites.length ? s.sites.slice(0, 15).map(r => html`<div class="row sm lnk" data-go="clients" data-f="${JSON.stringify({ site: r.site })}" style="margin:6px 0;flex-wrap:nowrap"><span style="min-width:130px">${r.site}</span><div class="meter" style="flex:1"><i style="width:${r.clients / mx * 100}%"></i></div><b class="mono" style="min-width:42px;text-align:right">${r.clients}</b></div>`).join("") + (s.no_source.length ? `<p class="mute sm">${esc(t("No source yet"))}: ${esc(s.no_source.join(", "))}</p>` : "") : `<div class="empty">${esc(t("No client data yet. Give the core switches an SNMP credential."))}</div>` } },
@@ -117,10 +156,6 @@ const WID = {
     b.innerHTML = html`<div class="tw"><table class="dtab"><thead><tr><th>${t("Site")}</th><th class="c2">${t("Region")}</th><th>${t("Devices")}</th><th>${t("Down")}</th><th>${t("Alerts")}</th><th>${t("Clients")}</th><th class="c2">${t("Flagged ports")}</th><th>${t("In now")}</th><th>${t("Out now")}</th><th class="c3">${t("Used at peak")}</th></tr></thead><tbody>
       ${l.map(r => html`<tr class="click" data-s="${r.name}"><td><b>${r.name}</b></td><td class="c2">${r.region}</td><td>${r.devices}</td><td>${r.down ? chip("down", r.down) : html`<span class="mute">0</span>`}</td><td>${r.alerts ? chip("warning", r.alerts) : html`<span class="mute">0</span>`}</td><td>${r.clients ?? "-"}</td><td class="c2">${r.flagged}</td><td class="mono">${bps(r.in_now)}</td><td class="mono">${bps(r.out_now)}</td><td class="c3" style="min-width:110px">${meter(r.util_max, 70, 90)}</td></tr>`)}</tbody></table></div>`.s;
     $$("[data-s]", b).forEach(r => r.onclick = () => { S.site = r.dataset.s; try { localStorage.setItem("node.site", S.site) } catch { } route() }) } },
-  on_duty: { name: "On duty", desc: "Shift team at head office, EOS at a branch", w: 6, h: 0, site: 1, async draw(b, c) {
-    const d = await api("/overview/duty?site=" + encodeURIComponent(c.site));
-    b.innerHTML = d.kind === "shift" ? html`<div class="bwh"><b>${d.team || "-"}</b><span class="mute sm">${t("Shift")} ${d.shift}</span></div><ul class="plist">${d.members.length ? d.members.map(pplRow) : html`<li class="mute sm">${t("No members")}</li>`}</ul>`.s
-      : html`<div class="bwh"><b>EOS</b><span class="mute sm">${d.site}</span></div><ul class="plist">${d.members.length ? d.members.map(pplRow) : html`<li class="mute sm">${t("No EOS person is assigned to this site. Set the site on the person in Personnel.")}</li>`}</ul>`.s } },
   escalation: { name: "Escalation", desc: "ITOC leads and IT Care", w: 6, h: 0, async draw(b) {
     const d = await api("/overview/duty");
     b.innerHTML = html`<div class="mute sm" style="margin-bottom:4px">ITOC</div><ul class="plist">${d.itoc.map(pplRow)}</ul><div class="mute sm" style="margin:10px 0 4px">IT Care</div><ul class="plist">${d.itcare.map(pplRow)}</ul>`.s } },
@@ -185,21 +220,81 @@ const WID = {
 
 /* ---- the dashboard page ---- */
 NODE.pages.overview = async v => {
-  let list = await api("/dashboards"), cur = null, edit = false, draft = null; const op = canOp(), ovc = {};
+  let list = await api("/dashboards"), cur = null, edit = false, draft = null, failStreak = 0; const op = canOp(), ovc = {};
   const mode = () => S.site ? "site" : "all", ok = d => d.mode === "any" || d.mode === mode();
   const pick = () => { const want = +(NODE.F.dash || (() => { try { return localStorage.getItem("node.dash") } catch { } })() || 0); cur = list.find(d => d.id === want && ok(d)) || list.find(d => d.mode === mode()) || list.find(ok) || list[0] };
   pick();
-  const widgets = () => edit ? draft : cur.widgets, cfgOf = w => w.cfg || {};
+  const widgets = () => (edit ? draft : cur.widgets).filter(w => w.type !== "on_duty"), cfgOf = w => w.cfg || {};
   const feedc = {};
   const ctxFor = (w, px) => { const site = cfgOf(w).site ?? S.site; return { site, cfg: cfgOf(w), hours: Math.max(1, Math.ceil(NODE.range / 60)), px, ov: () => ovc[site] ||= api("/overview" + (site ? "?site=" + encodeURIComponent(site) : "")), feed: () => feedc[site] ||= api("/dashboard/feed" + (site ? "?site=" + encodeURIComponent(site) : "")) } };
-  const ROW = 64, GAP = 12;
+  const rngLabel = () => { const m = NODE.range || 1440; return m < 60 ? `${m}m` : m < 1440 ? `${Math.round(m / 60)}h` : `${Math.round(m / 1440)}d` };
+  const fmtNow = () => new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+  const setLiveState = (okSync) => {
+    const el = $("#ovLive", v), txt = $("#ovLiveTxt", v), upd = $("#ovUpd", v);
+    if (!el) return;
+    if (okSync) {
+      failStreak = 0;
+      el.classList.remove("stale");
+      if (txt) txt.textContent = t("Live");
+      if (upd) upd.textContent = fmtNow();
+    } else {
+      failStreak++;
+      if (failStreak >= 2) {
+        el.classList.add("stale");
+        if (txt) txt.textContent = t("Stale · Reconnecting");
+      }
+    }
+  };
+  const renderCritBanner = async () => {
+    const box = $("#ovCritBanner", v);
+    if (!box) return;
+    try {
+      const ov = await (ovc[S.site] ||= api("/overview" + (S.site ? "?site=" + encodeURIComponent(S.site) : "")));
+      const crit = ov?.alerts?.critical || 0, down = ov?.counts?.down || 0;
+      if (!crit && !down) { box.hidden = true; box.innerHTML = ""; return }
+      const parts = [];
+      if (down > 0) parts.push(`${down} ${down === 1 ? "Device Down" : "Devices Down"}`);
+      if (crit > 0) parts.push(`${crit} Critical ${crit === 1 ? "Alert" : "Alerts"}`);
+      box.hidden = false;
+      box.innerHTML = html`
+        <div class="ov-crit-left">
+          <span class="ov-crit-dot" aria-hidden="true"></span>
+          <b>CRITICAL INCIDENT ACTIVE</b>
+          <span class="ov-crit-sep">·</span>
+          <span>${parts.join(" · ")}</span>
+          <span class="ov-crit-site">${S.site || t("All sites")}</span>
+        </div>
+        <div class="row">
+          ${down > 0 ? html`<button type="button" class="btn sm" data-go="devices" data-f='{"state":"down"}'>View Down Devices</button>` : ""}
+          <button type="button" class="btn sm dng" data-go="alerts" data-f='{"severity":"critical"}'>Investigate Alerts</button>
+        </div>
+      `.s;
+    } catch { }
+  };
+  const showUndoToast = (removedIdx, removedWidget) => {
+    const d = document.createElement("div");
+    d.className = "toast ov-undo-toast";
+    d.innerHTML = `<span>${esc(t("Widget removed"))}</span><button type="button" class="btn sm pri" style="margin-left:10px;min-height:24px;padding:2px 9px">${esc(t("Undo"))}</button>`;
+    $("button", d).onclick = () => {
+      if (edit && draft) {
+        draft.splice(Math.min(removedIdx, draft.length), 0, removedWidget);
+        d.remove();
+        draw();
+      }
+    };
+    $("#toasts").append(d);
+    setTimeout(() => d.remove(), 6000);
+  };
   const draw = async () => {
     Object.keys(ovc).forEach(k => delete ovc[k]);
     const ws = widgets(), sel = list.filter(d => ok(d) || d.id === cur.id);
     v.innerHTML = html`<div class="bar dtool"><select id="dsel" aria-label="${t("Dashboard")}">${sel.map(d => html`<option value="${d.id}" ${d.id === cur.id ? "selected" : ""}>${d.name}</option>`)}</select>
-      <span class="mute sm">${S.site || t("All sites (summary)")}</span><span class="live" title="${t("Widgets refresh by themselves every 15 seconds")}"><i class="pulse"></i>${t("Live")}</span><span class="right row">${op ? (edit ? html`<button class="btn" id="dadd">${ic("plus")}${t("Add widget")}</button><button class="btn" id="dset">${t("Dashboard settings")}</button><button class="btn pri" id="dsave">${t("Save")}</button><button class="btn" id="dcan">${t("Cancel")}</button>` : html`<button class="btn" id="dnew">${t("New dashboard")}</button><button class="btn" id="dedit">${ic("edit")}${t("Edit dashboard")}</button>`) : ""}</span></div>
+      <span class="ov-ctx-chip" title="${t("Active Site & Time Range filter")}">${S.site || t("All Sites")} · ${rngLabel()}</span>
+      <span class="live" id="ovLive" title="${t("Widgets auto-refresh every 15 seconds")}"><i class="pulse"></i><b id="ovLiveTxt">${t("Live")}</b> · <span class="mono" id="ovUpd">--:--:--</span></span>
+      <span class="right row">${op ? (edit ? html`<button class="btn" id="dadd">${ic("plus")}${t("Add widget")}</button><button class="btn" id="dset">${t("Dashboard settings")}</button><button class="btn pri" id="dsave">${t("Save")}</button><button class="btn" id="dcan">${t("Cancel")}</button>` : html`<button class="btn" id="dnew">${t("New dashboard")}</button><button class="btn" id="dedit">${ic("edit")}${t("Edit dashboard")}</button>`) : ""}</span></div>
+      <div class="ov-crit-banner" id="ovCritBanner" hidden></div>
       <div class="dgrid ${edit ? "editing" : ""}">${ws.map((w, i) => { const T = WID[w.type], h = w.h ? `grid-row:span ${w.h}` : "", title = cfgOf(w).title || (T ? t(T.name) : w.type);
-        return html`<section class="dw ${w.h ? "" : "auto"}" data-i="${i}" style="grid-column:span ${w.w};${h}"><div class="dwh">${WID_PAGE[w.type] && !edit ? html`<a class="dwt" href="#/${WID_PAGE[w.type]}">${title}</a>` : html`<b>${title}</b>`}${cfgOf(w).site ? html`<span class="mute sm">${cfgOf(w).site}</span>` : ""}${edit ? html`<span class="dwc"><button class="btn sm ghost" data-m="-1" aria-label="${t("Move earlier")}">◀</button><button class="btn sm ghost" data-m="1" aria-label="${t("Move later")}">▶</button><button class="btn sm ghost" data-c aria-label="${t("Widget settings")}">${ic("cfg")}</button><button class="btn sm ghost" data-x aria-label="${t("Remove")}">${ic("x")}</button></span>` : ""}</div><div class="dwb"><div class="loading" style="padding:20px"><i class="spin"></i></div></div></section>` })}</div>
+        return html`<section class="dw ${w.h ? "" : "auto"}" data-i="${i}" style="grid-column:span ${w.w};${h}"><div class="dwh">${WID_PAGE[w.type] && !edit ? html`<a class="dwt" href="#/${WID_PAGE[w.type]}" title="Open ${title}">${title}</a>` : html`<b>${title}</b>`}${cfgOf(w).site ? html`<span class="mute sm">${cfgOf(w).site}</span>` : ""}${edit ? html`<span class="dwc"><button class="btn sm ghost" data-m="-1" aria-label="${t("Move earlier")}">◀</button><button class="btn sm ghost" data-m="1" aria-label="${t("Move later")}">▶</button><button class="btn sm ghost" data-c aria-label="${t("Widget settings")}">${ic("cfg")}</button><button class="btn sm ghost" data-x aria-label="${t("Remove")}">${ic("x")}</button></span>` : ""}</div><div class="dwb"><div class="loading" style="padding:20px"><i class="spin"></i></div></div></section>` })}</div>
       ${ws.length ? "" : html`<div class="empty">${t("This dashboard is empty. Edit it and add widgets.")}</div>`}`.s;
     bind();
     v.onclick = e => {
@@ -212,8 +307,16 @@ NODE.pages.overview = async v => {
       NODE.F[k] = k === "alerts" ? { state: "active", ...f } : { ...f };
       location.hash = "#/" + k;
     };
-    $$(".dw", v).forEach(async el => { const w = ws[+el.dataset.i], T = WID[w.type], b = $(".dwb", el); if (!T) { b.innerHTML = `<div class="empty">${esc(w.type)}</div>`; return }
-      try { await T.draw(b, ctxFor(w, el.clientHeight - 40)) } catch (e) { b.innerHTML = `<div class="empty">${esc(e.message || e)}</div>` } });
+    let okCount = 0, errCount = 0;
+    await Promise.all([
+      renderCritBanner(),
+      ...$$(".dw", v).map(async el => {
+        const w = ws[+el.dataset.i], T = WID[w.type], b = $(".dwb", el);
+        if (!T) { b.innerHTML = `<div class="empty">${esc(w.type)}</div>`; return }
+        try { await T.draw(b, ctxFor(w, el.clientHeight - 40)); okCount++ } catch (e) { errCount++; b.innerHTML = `<div class="empty">${esc(e.message || e)}</div>` }
+      })
+    ]);
+    setLiveState(okCount > 0 || errCount === 0);
   };
   const choose = id => { cur = list.find(d => d.id === id); NODE.F.dash = id; try { localStorage.setItem("node.dash", id) } catch { } draw() };
   const bind = () => {
@@ -225,8 +328,9 @@ NODE.pages.overview = async v => {
       $$("[data-k]", m).forEach(b => b.onclick = () => { const T = WID[b.dataset.k]; draft.push({ id: draft.length + 1, type: b.dataset.k, w: T.w, h: T.h, cfg: {} }); m.remove(); draw(); if (T.cfg) cfgModal(draft.length - 1) }) });
     $("#dset", v)?.addEventListener("click", () => { const m = modal(html`<h3>${t("Dashboard settings")}</h3><form id="ds" style="margin-top:10px">${fld("name", t("Name"), cur.name, "text", "required")}
       <label class="f"><span>${t("Shown for")}</span><select name="mode" style="width:100%">${[["site", t("a chosen site")], ["all", t("all sites")], ["any", t("both")]].map(([k, l]) => html`<option value="${k}" ${k === cur.mode ? "selected" : ""}>${l}</option>`)}</select></label>
-      <div class="row" style="justify-content:flex-end">${list.length > 1 ? html`<button type="button" class="btn dng" id="ddel" style="margin-right:auto">${t("Delete dashboard")}</button>` : ""}<button type="button" class="btn" data-act="closeModal">${t("Cancel")}</button><button class="btn pri">${t("Apply")}</button></div></form>`);
+      <div class="row" style="justify-content:flex-end;flex-wrap:wrap">${list.length > 1 ? html`<button type="button" class="btn dng" id="ddel" style="margin-right:auto">${t("Delete dashboard")}</button>` : ""}<button type="button" class="btn" id="drst">${t("Reset Layout")}</button><button type="button" class="btn" data-act="closeModal">${t("Cancel")}</button><button class="btn pri">${t("Apply")}</button></div></form>`);
       $("#ds", m).onsubmit = e => { e.preventDefault(); const f = new FormData(e.target); cur.name = f.get("name"); cur.mode = f.get("mode"); m.remove(); draw() };
+      $("#drst", m)?.addEventListener("click", () => confirmBox(t("Discard unsaved widget changes and restore saved layout?"), () => { draft = JSON.parse(JSON.stringify(cur.widgets)); m.remove(); toast(t("Layout restored")); draw() }));
       $("#ddel", m)?.addEventListener("click", () => confirmBox(t("Delete this dashboard?"), async () => { try { await api("/dashboards/" + cur.id, { method: "DELETE" }); list = list.filter(d => d.id !== cur.id); m.remove(); edit = false; pick(); draw() } catch (e) { fail(e) } })) });
     $("#dnew", v)?.addEventListener("click", () => { const m = modal(html`<h3>${t("New dashboard")}</h3><form id="dn" style="margin-top:10px">${fld("name", t("Name"), "", "text", "required")}<label class="row sm"><input type="checkbox" name="copy" checked style="width:auto;min-height:auto"> ${t("Start from a copy of the current dashboard")}</label>
       <div class="row" style="justify-content:flex-end;margin-top:10px"><button type="button" class="btn" data-act="closeModal">${t("Cancel")}</button><button class="btn pri">${t("Create")}</button></div></form>`);
@@ -239,7 +343,8 @@ NODE.pages.overview = async v => {
         el.ondragleave = () => el.classList.remove("over");
         el.ondrop = e => { e.preventDefault(); const from = +e.dataTransfer.getData("text/plain"); if (Number.isNaN(from) || from === i) return draw(); const [w] = draft.splice(from, 1); draft.splice(i, 0, w); draw() } }
       $$("[data-m]", el).forEach(b => b.onclick = () => { const j = i + +b.dataset.m; if (j < 0 || j >= draft.length) return; [draft[i], draft[j]] = [draft[j], draft[i]]; draw() });
-      $("[data-x]", el)?.addEventListener("click", () => { draft.splice(i, 1); draw() }); $("[data-c]", el)?.addEventListener("click", () => cfgModal(i)) });
+      $("[data-x]", el)?.addEventListener("click", () => { const [rem] = draft.splice(i, 1); draw(); if (rem) showUndoToast(i, rem) });
+      $("[data-c]", el)?.addEventListener("click", () => cfgModal(i)) });
   };
   const cfgModal = async i => {
     const w = draft[i], T = WID[w.type], c = cfgOf(w), sites = S.sites || [];
@@ -255,7 +360,22 @@ NODE.pages.overview = async v => {
     $("#wf", m).onsubmit = e => { e.preventDefault(); const f = new FormData(e.target); w.w = +f.get("w"); w.h = +f.get("h"); w.cfg = { ...(w.cfg || {}) };
       for (const k of ["title", "site", "iface", "device"]) { const val = f.get(k); if (val) w.cfg[k] = val; else delete w.cfg[k] } m.remove(); draw() };
   };
-  const tickAll = async () => { if (edit || $(".modal") || !v.isConnected) return; Object.keys(ovc).forEach(k => delete ovc[k]); Object.keys(feedc).forEach(k => delete feedc[k]); $$(".dw", v).forEach(async el => { const w = cur.widgets[+el.dataset.i], T = WID[w?.type]; if (!T || w.type === "clock") return; const b = $(".dwb", el); try { await T.draw(b, ctxFor(w, el.clientHeight - 40)) } catch { } }) };
+  const tickAll = async () => {
+    if (edit || $(".modal") || !v.isConnected) return;
+    Object.keys(ovc).forEach(k => delete ovc[k]);
+    Object.keys(feedc).forEach(k => delete feedc[k]);
+    let okCount = 0, errCount = 0;
+    await Promise.all([
+      renderCritBanner(),
+      ...$$(".dw", v).map(async el => {
+        const w = cur.widgets[+el.dataset.i], T = WID[w?.type];
+        if (!T || w.type === "clock") return;
+        const b = $(".dwb", el);
+        try { await T.draw(b, ctxFor(w, el.clientHeight - 40)); okCount++ } catch { errCount++ }
+      })
+    ]);
+    setLiveState(okCount > 0 || errCount === 0);
+  };
   await draw(); every(15, tickAll);
 };
 

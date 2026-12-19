@@ -50,6 +50,8 @@ const ICON = {
   tv: "M2 5h20v13H2zM8 21h8M12 18v3", palette: "M12 3a9 9 0 1 0 0 18h1.5a2.5 2.5 0 0 0 0-5H12a2 2 0 0 1 0-4h4a5 5 0 0 0 0-10z",
   key: "M15 7a4 4 0 1 0-3.5 5.9L4 20.5V22h3v-2h2v-2h2l1.6-1.6A4 4 0 0 0 15 7z", inv: "M12 3l9 4.5-9 4.5-9-4.5zM3 12l9 4.5 9-4.5M3 16.5l9 4.5 9-4.5",
   soc: "M12 3l8 3.5v5.5c0 4.6-3.3 8.1-8 9.5-4.7-1.4-8-4.9-8-9.5V6.5L12 3zM7.5 12h2.2l1.3-3 1.8 6 1.2-3h2.5",
+  socmon: "M3 4h18v12H3zM8 20h8M12 16v4M6.5 10.5h2.2l1.3-3 1.8 5.5 1.3-2.5h4.4",
+  socana: "M12 3l7.5 3.2v5c0 4.4-3.1 7.7-7.5 9.1-4.4-1.4-7.5-4.7-7.5-9.1v-5L12 3zM9.2 11.6l2 2 3.8-4",
 };
 const ic = n => raw(`<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICON[n] || ""}"/></svg>`);
 
@@ -239,36 +241,35 @@ function chartSvg(pts, o = {}) {
 }
 
 /* ---------- shell ---------- */
-/* Consolidated NOC menu: 10 clean entries across 3 groups + Overview. Related pages live as sub-tabs (TABS). */
+/* Consolidated NOC/SOC menu: clean enterprise IT-standard English navigation. */
 const NAV = [
-  ["overview", "Overview", "grid", "overview", ""],
+  ["overview", "Dashboard", "grid", "overview", ""],
   ["devices", "Devices", "dev", "devices", "Operations"],
-  ["geomap", "Map", "map", "geomap", "Operations"],
+  ["geomap", "Network Map", "map", "geomap", "Operations"],
   ["alerts", "Alerts", "bell", "alerts", "Operations"],
-  ["apps", "Monitor", "pulse", "ifaces", "Operations"],
+  ["apps", "Monitoring", "pulse", "ifaces", "Operations"],
   ["soc", "SOC", "soc", "soc", "Operations"],
-  ["siem", "Security", "lock", "siem", "Operations"],
-  ["sites", "Inventory", "inv", "sites", "Infrastructure"],
-  ["people", "Personnel", "users", "people", "Infrastructure"],
-  ["access", "Access", "term", "ssh", "Tools & System"],
+  ["siem", "SIEM Logs", "lock", "siem", "Operations"],
+  ["sites", "Asset Inventory", "inv", "sites", "Infrastructure"],
+  ["access", "Remote Access", "term", "ssh", "Tools & System"],
   ["reports", "Reports", "dl", "reports", "Tools & System"],
-  ["configure", "Configure", "cfg", "configure", "Tools & System"],
-  ["admin", "Admin", "admin", "admin", "Tools & System"],
+  ["configure", "Configuration", "cfg", "configure", "Tools & System"],
+  ["admin", "Administration", "admin", "admin", "Tools & System"],
 ];
 const RANGES = [[15, "15 min"], [60, "1 h"], [360, "6 h"], [1440, "24 h"], [10080, "7 d"], [43200, "30 d"]], RANGE_PAGES = ["siem", "traffic", "ifaces", "overview"];
 NODE.range = (() => { try { return +localStorage.getItem("node.range") || 1440 } catch { return 1440 } })();
 const TABS = {
   devices: [["devices", "Devices"], ["topology", "Topology"], ["discovery", "Discovery"]],
-  alerts: [["alerts", "Alerts"], ["insights", "Insights"], ["maintenance", "Maintenance"]],
-  apps: [["ifaces", "Interfaces"], ["traffic", "Traffic"], ["apps", "Applications"], ["servers", "Servers"], ["clients", "Clients"], ["wifi", "Wi-Fi"]],
-  siem: [["siem", "Events"], ["siemrules", "Rules"]],
+  alerts: [["alerts", "Active Alerts"], ["insights", "Insights"], ["maintenance", "Maintenance"]],
+  apps: [["ifaces", "Interfaces"], ["traffic", "Traffic"], ["apps", "Applications"], ["servers", "Servers"], ["clients", "Clients"], ["wifi", "Wireless"]],
+  soc: [["soc", "Live Monitoring"], ["socanalyst", "Threat Analyst"]],
+  siem: [["siem", "Security Events"], ["siemrules", "Detection Rules"]],
   sites: [["sites", "Sites"], ["ipam", "IPAM"], ["cmdb", "CMDB"], ["services", "Services"]],
-  people: [["people", "Personnel"], ["duty", "Roster"], ["handover", "Handover"]],
-  access: [["ssh", "SSH"], ["sshlog", "SSH History"], ["desktop", "Desktop"], ["remote", "Tools & Trace"]],
-  reports: [["reports", "Reports"], ["sla", "SLA Board"], ["import", "Import"]],
+  access: [["ssh", "SSH Console"], ["sshlog", "Session Audit"], ["desktop", "Remote Desktop"], ["remote", "Network Tools"]],
+  reports: [["reports", "Reports"], ["sla", "SLA Compliance"], ["import", "Data Import"]],
 };
 /* a role lists the pages it may open (S.user.menus, "*" = all). Admin is for the admin level only. */
-const menuOk = p => { const m = S.user.menus || ["*"]; return m.includes("*") || (p === "geomap" ? (m.includes("geomap") || m.includes("sites") || m.includes("topology")) : p === "soc" ? (m.includes("soc") || m.includes("siem")) : m.includes(p === "device" ? "devices" : p === "sla" ? "reports" : p === "handover" ? "people" : p === "sshlog" ? "ssh" : p)) };
+const menuOk = p => { const m = S.user.menus || ["*"]; return m.includes("*") || (p === "geomap" ? (m.includes("geomap") || m.includes("sites") || m.includes("topology")) : (p === "soc" || p === "socanalyst") ? (m.includes("soc") || m.includes("siem")) : m.includes(p === "device" ? "devices" : p === "sla" ? "reports" : p === "handover" ? "people" : p === "sshlog" ? "ssh" : p)) };
 const pagesOf = n => TABS[n[0]] ? TABS[n[0]].map(x => x[0]) : [n[3]];
 const entryOk = n => n[0] === "admin" ? S.user.role === "admin" : pagesOf(n).some(menuOk);
 const homeOf = n => pagesOf(n).find(menuOk) || n[3];
@@ -327,7 +328,13 @@ function applyBranding() {
     setAccent("custom", b.custom_accent_hex);
   }
 }
-function setLang(l) { S.lang = l; lsSet("node.lang", l); document.documentElement.lang = l }
+function setLang(l) { S.lang = l; lsSet("node.lang.v2", l); document.documentElement.lang = l }
+let _socOpen = false;
+function syncSocMenu() {
+  const wrap = $("#socSubWrap"), btn = $(".rail .nv[data-soc-toggle]");
+  if (wrap) wrap.hidden = !_socOpen;
+  if (btn) btn.classList.toggle("open", _socOpen);
+}
 
 NODE.onLogout = [];
 let _clkTimer = null, _lastCrit = -1, _alarmOn = false;
@@ -341,7 +348,7 @@ function _beep() {
 }
 function showLogin() {
   clearInterval(NODE.timer); clearInterval(_clkTimer); _clkTimer = null;
-  document.body.classList.remove("wallboard"); $("#wbBar")?.remove();
+  document.body.classList.remove("wallboard"); $("#wbBar")?.remove(); $("#wbTop")?.remove();
   try { NODE.cleanup?.() } catch { } NODE.cleanup = null;
   NODE.onLogout.forEach(fn => { try { fn() } catch { } });
   NODE.F = {}; S.sites = []; S.siteInit = false; S.metaAt = 0; S.user = null;
@@ -423,7 +430,9 @@ function render() {
   const initials = (S.user.full_name || S.user.username || "U").split(/\s+/).map(x => x[0]).join("").slice(0, 2).toUpperCase();
   const nv = n => {
     const subs = (TABS[n[0]] || []).map(x => t(x[1])).join(" ");
-    return html`<button class="nv" data-nav="${homeOf(n)}" data-grp="${n[0]}" data-kw="${(t(n[1]) + " " + subs + " " + n[0]).toLowerCase()}" title="${t(n[1])}">${ic(n[2])}<span>${t(n[1])}</span>${n[0] === "alerts" ? html`<b class="bd hide" id="bd1"></b>` : ""}</button>`;
+    const subItems = n[0] === "soc" ? (TABS.soc || []).filter(x => menuOk(x[0])) : [];
+    const isSoc = n[0] === "soc";
+    return html`<button class="nv${isSoc && _socOpen ? " open" : ""}" data-nav="${homeOf(n)}" data-grp="${n[0]}" ${raw(isSoc ? 'data-soc-toggle="1"' : "")} data-kw="${(t(n[1]) + " " + subs + " " + n[0]).toLowerCase()}" title="${t(n[1])}">${ic(n[2])}<span>${t(n[1])}</span>${n[0] === "alerts" ? html`<b class="bd hide" id="bd1"></b>` : ""}${isSoc && subItems.length ? raw('<svg class="nv-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>') : ""}</button>${subItems.length ? html`<div class="nv-sub-wrap" id="socSubWrap" ${raw(_socOpen ? "" : "hidden")}>${subItems.map(([k, l]) => html`<button class="nv nv-sub" data-nav="${k}" data-subnav="${k}" data-kw="${(t(n[1]) + " " + t(l) + " " + k + " soc monitoring analyst triage").toLowerCase()}" title="${t(l)}">${ic(k === "soc" ? "socmon" : "socana")}<span>${t(l)}</span>${k === "socanalyst" ? html`<em class="nv-sub-tag">L2</em>` : ""}</button>`)}</div>` : ""}`;
   };
   const appTtl = S.boot.app_title || "NODE";
   const mini = lsGet("node.mini") === "1";
@@ -468,6 +477,8 @@ function render() {
     const q = e.target.value.trim().toLowerCase();
     $$(".rail .nv").forEach(b => { b.style.display = (!q || b.dataset.kw.includes(q)) ? "" : "none" });
     $$(".rail .grp").forEach(g => { g.style.display = q ? "none" : "" });
+    const sw = $("#socSubWrap");
+    if (sw) sw.hidden = q ? !$$(".nv-sub", sw).some(b => b.style.display !== "none") : !_socOpen;
   };
   const tickClk = () => {
     const el = $("#clk"), wb = $("#wbClk");
@@ -489,6 +500,9 @@ async function route() {
   const r = parseHash(), key = NODE.pages[r.page] ? r.page : "overview", nav = navOf(key);
   if (key !== "admin" && !menuOk(key)) { const h = NAV.filter(entryOk).map(homeOf)[0]; if (h && h !== r.page) { location.hash = "#/" + h; return } }
   $$("[data-grp]").forEach(b => b.classList.toggle("on", b.dataset.grp === nav));
+  $$("[data-subnav]").forEach(b => b.classList.toggle("on", b.dataset.subnav === key));
+  if (nav !== "soc") _socOpen = false;
+  syncSocMenu();
   const n = NAV.find(x => x[0] === nav), tb = TABS[nav];
   const visibleTabs = tb ? tb.filter(x => menuOk(x[0]) && (x[0] !== "backup" || S.user.role === "admin")) : [];
   const sub = visibleTabs.find(([k]) => k === key);
@@ -611,12 +625,13 @@ NODE.ACT.closeModal = closeModal;
 NODE.ACT.wallboard = () => {
   const on = document.body.classList.toggle("wallboard");
   $("#wbBar")?.remove();
+  $("#wbTop")?.remove();
   if (on) {
-    const b = document.createElement("div"); b.id = "wbBar"; b.className = "wb-bar";
-    b.innerHTML = `<span class="clk" id="wbClk"></span><button class="btn sm" id="wbAl">${_alarmOn ? "🔔 Alarm ON" : "🔕 Alarm OFF"}</button><button class="btn sm pri" id="wbEx">✕ Exit TV</button>`;
-    document.body.append(b);
-    $("#wbAl", b).onclick = e => { _alarmOn = !_alarmOn; e.target.textContent = _alarmOn ? "🔔 Alarm ON" : "🔕 Alarm OFF"; if (_alarmOn) _beep() };
-    $("#wbEx", b).onclick = () => NODE.ACT.wallboard();
+    const top = document.createElement("div"); top.id = "wbTop"; top.className = "wb-top";
+    top.innerHTML = `<div class="row"><b class="wb-brand">${esc(S.boot?.org_name || "Pelindo Multi Terminal")}</b><span class="mute">·</span><span>NOC Wallboard</span><span class="ov-ctx-chip">${esc(S.site || "All Sites")}</span></div><div class="row"><span class="clk" id="wbClk"></span><button class="btn sm" id="wbAl">${_alarmOn ? "🔔 Alarm ON" : "🔕 Alarm OFF"}</button><button class="btn sm pri" id="wbEx">✕ Exit TV</button></div>`;
+    document.body.prepend(top);
+    $("#wbAl", top).onclick = e => { _alarmOn = !_alarmOn; e.target.textContent = _alarmOn ? "🔔 Alarm ON" : "🔕 Alarm OFF"; if (_alarmOn) _beep() };
+    $("#wbEx", top).onclick = () => NODE.ACT.wallboard();
     document.documentElement.requestFullscreen?.().catch(() => { });
   } else {
     if (document.fullscreenElement) document.exitFullscreen?.().catch(() => { });
@@ -673,6 +688,18 @@ document.addEventListener("click", e => {
   const n = e.target.closest("[data-nav]");
   if (n) {
     e.preventDefault();
+    if (n.dataset.socToggle) {
+      const onSoc = navOf(parseHash().page) === "soc";
+      _socOpen = onSoc ? !_socOpen : true;
+      syncSocMenu();
+      if (onSoc) return;
+    } else if (n.dataset.subnav) {
+      _socOpen = true;
+      syncSocMenu();
+    } else if (n.dataset.grp) {
+      _socOpen = false;
+      syncSocMenu();
+    }
     const target = "#/" + n.dataset.nav;
     if (location.hash === target) route();
     else location.hash = target;
@@ -683,9 +710,9 @@ document.addEventListener("click", e => {
 window.addEventListener("hashchange", route);
 
 NODE.start = async function () {
-  setLang(lsGet("node.lang") || ((navigator.language || "").startsWith("id") ? "id" : "en"));
+  setLang(lsGet("node.lang.v2") || "en");
   try { S.boot = await api("/bootstrap") } catch { }
-  if (!lsGet("node.lang") && S.boot.default_lang) setLang(S.boot.default_lang);
+  if (!lsGet("node.lang.v2") && S.boot.default_lang) setLang(S.boot.default_lang);
   setTheme(lsGet("node.theme") || S.boot.default_theme || "dark");
   setDensity(lsGet("node.density") || S.boot.default_density || "normal");
   setAccent(lsGet("node.accent") || S.boot.default_accent || "blue", S.boot.custom_accent_hex);

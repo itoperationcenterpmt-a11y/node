@@ -25,7 +25,7 @@ DEFAULTS = [
         ("site_bandwidth", 12, 0),
         ("top_if", 6, 0), ("top_cpu", 6, 0),
         ("top_err", 6, 0), ("by_type", 6, 0),
-        ("on_duty", 6, 0), ("escalation", 6, 0),
+        ("escalation", 12, 0),
         ("insights", 6, 0), ("events", 6, 0),
     )),
     ("All sites", "all", _w(
@@ -36,7 +36,7 @@ DEFAULTS = [
         ("sites_table", 12, 0), ("site_map", 12, 6),
         ("problems", 6, 4), ("top_if", 6, 0),
         ("clients_sites", 6, 0), ("top_cpu", 6, 0),
-        ("on_duty", 6, 0), ("escalation", 6, 0),
+        ("escalation", 12, 0),
         ("events", 6, 0), ("insights", 6, 0),
     )),
 ]
@@ -64,6 +64,12 @@ def seed():
             if n == "Site overview":
                 db.ex("UPDATE dashboards SET widgets=%s, mode=%s WHERE name=%s AND updated_by=''", (db.J(w), m, n))
         db.ex("INSERT INTO settings(key,value) VALUES ('dash_v26','true')")
+    if not db.q1("SELECT 1 FROM settings WHERE key='dash_no_onduty_v1'"):  # remove On duty widget from all dashboards
+        for d in db.q("SELECT id, widgets FROM dashboards"):
+            ws = [w for w in (d["widgets"] or []) if w.get("type") != "on_duty"]
+            if len(ws) != len(d["widgets"] or []):
+                db.ex("UPDATE dashboards SET widgets=%s WHERE id=%s", (db.J(ws), d["id"]))
+        db.ex("INSERT INTO settings(key,value) VALUES ('dash_no_onduty_v1','true')")
 
 
 class DashIn(BaseModel):

@@ -51,9 +51,23 @@ def secret(src) -> dict:
 _XML_BAD = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f￾￿]")
 
 
+_XML_UNSAFE = re.compile(rb"<!(?:DOCTYPE|ENTITY)\b", re.I)
+_MAX_RESP_BYTES = 64 * 1024 * 1024
+
+
 def pan_get(src, sec, **params):
-    for attempt in range(3):  # a busy management plane now and then answers with an HTML page instead of XML
-        status, body = _open("GET", _base(src["url"]) + "/api/?" + urllib.parse.urlencode(params), verify=src["verify_tls"])
+    for attempt in range(3):  # retry transient network glitches or busy management-plane HTML responses with backoff
+        try:
+            status, body = _open("GET", _base(src["url"]) + "/api/?" + urllib.parse.urlencode(params), verify=src["verify_tls"])
+        except RuntimeError:
+            if attempt == 2:
+                raise
+            time.sleep(2 * (attempt + 1))
+            continue
+        if len(body) >= _MAX_RESP_BYTES:
+            raise RuntimeError(f"PAN-OS XML response reached the {_MAX_RESP_BYTES // (1024 * 1024)} MB cap and may be truncated; lower PAGE or narrow the sync window.")
+        if _XML_UNSAFE.search(body[:4096]):
+            raise RuntimeError("Refused unsafe XML payload containing DOCTYPE/ENTITY declaration.")
         try:
             try:
                 root = ET.fromstring(body)
@@ -97,8 +111,11 @@ def pan_info(src, sec) -> str:
 PAGE = 1000  # smaller page keeps each PAN-OS XML response fast and well below the read cap
 
 
-def pan_logs(src, sec, key, kind, since: str, skip: int):
-    root = pan_get(src, sec, type="log", **{"log-type": kind}, query=f"(receive_time geq '{since}')", nlogs=str(PAGE), skip=str(skip), dir="forward", key=key)
+def pan_logs(src, sec, key, kind, since: str, skip: int, direction: str = "forward", extra_query: str = ""):
+    q = f"(receive_time geq '{since}')"
+    if extra_query:
+        q = f"{q} and ({extra_query})"
+    root = pan_get(src, sec, type="log", **{"log-type": kind}, query=q, nlogs=str(PAGE), skip=str(skip), dir=direction, key=key)
     job = root.findtext(".//job")
     if not job:
         return []
@@ -144,17 +161,26 @@ def pan_sync(src, sec) -> str:
         if cur:
             db.ex("DELETE FROM events WHERE source='panorama'")
         cur = {"v": 2}
+    now_tz = dt.datetime.now(tz)
+    stale_cut = (now_tz - dt.timedelta(hours=48)).strftime("%Y/%m/%d %H:%M:%S")
+    default_since = (now_tz - dt.timedelta(hours=24)).strftime("%Y/%m/%d %H:%M:%S")
     for kind in logs:
         c = cur.get(kind) or {}
-        since = c.get("t") or (dt.datetime.now(tz) - dt.timedelta(hours=24)).strftime("%Y/%m/%d %H:%M:%S")
-        newest, seen, skip = c.get("t") or "", list(c.get("seen", [])), 0
+        is_fresh = not c.get("t") or c.get("t", "") < stale_cut
+        since = default_since if is_fresh else c["t"]
+        direction = "backward" if is_fresh else "forward"
+        extra_q = "action neq 'allow'" if kind in ("traffic", "url") else ""
+        newest, seen, skip = ("" if is_fresh else c.get("t") or ""), ([] if is_fresh else list(c.get("seen", []))), 0
         kind_stop = time.time() + per_kind_budget
-        while True:
-            rows = pan_logs(src, sec, key, kind, since, skip)
-            soc_batch = []
+        max_pages = 2 if is_fresh else 20
+        pages_done = 0
+        while pages_done < max_pages:
+            rows = pan_logs(src, sec, key, kind, since, skip, direction=direction, extra_query=extra_q)
+            pages_done += 1
+            soc_batch, parse_errs = [], 0
             for e in rows:
                 t, k = e.get("receive_time", ""), f"{e.get('device_name', '')}:{e.get('seqno', '')}"
-                if t == c.get("t") and k in c.get("seen", []):
+                if not is_fresh and t == c.get("t") and k in c.get("seen", []):
                     continue
                 while siem.Q.qsize() > 80_000:  # let the writer catch up instead of dropping events
                     time.sleep(1)
@@ -166,8 +192,10 @@ def pan_sync(src, sec) -> str:
                 siem.push("", "panorama", sev, e.get("device_name", ""), app, msg, ts=ts)
                 try:
                     soc_batch.append(soc.parse_pan_xml(kind, e, ts=ts))
-                except Exception:
-                    pass
+                except Exception as ex:
+                    parse_errs += 1
+                    if parse_errs <= 3:
+                        log.debug("pan xml parse skip (%s): %s", kind, ex)
                 total += 1
                 if t > newest:
                     newest, seen = t, [k]
@@ -183,6 +211,7 @@ def pan_sync(src, sec) -> str:
                 break
         if newest:
             cur[kind] = {"t": newest, "seen": seen[-500:]}
+            db.ex("UPDATE integrations SET cursor=%s WHERE id=%s", (db.J(cur), src["id"]))
     cur["more"] = more
     db.ex("UPDATE integrations SET cursor=%s WHERE id=%s", (db.J(cur), src["id"]))
     return f"{total} new log entries" + (", more waiting" if more else "")
