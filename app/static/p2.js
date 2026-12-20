@@ -172,7 +172,12 @@ NODE.pages.topology = async v => {
   const pts = new Map(); let drag = null, pinch = 0;
   const st = NODE.F.topology ||= {};
   const ownScope = S.user?.scope === "own";
-  let topoSite = ownScope ? (S.user.site || "") : (st.site !== undefined ? st.site : (S.site || ""));
+  let topoSite = ownScope ? (S.user.site || "") : (st.site !== undefined ? st.site : (NODE.F.devices?.site !== undefined ? NODE.F.devices.site : (S.site || "")));
+  const syncTopoSite = s => {
+    topoSite = s || "";
+    st.site = topoSite;
+    (NODE.F.devices ||= {}).site = topoSite;
+  };
   const canEdit = S.user && S.user.role !== "viewer";
   const by = () => Object.fromEntries((data?.nodes || []).map(n => [n.id, n]));
   const linkBy = () => Object.fromEntries((data?.links || []).map(l => [l.id, l]));
@@ -545,7 +550,7 @@ NODE.pages.topology = async v => {
       host.innerHTML = html`<div class="card empty" style="text-align:center;padding:48px 20px">${topoSite
         ? html`<div>${t("No devices in site")} <b>${topoSite}</b>.</div>${!ownScope ? html`<button class="btn sm pri" id="tpAllSites" style="margin-top:10px">${t("Show all sites")}</button>` : ""}`
         : t("No devices yet. Add devices in Devices or Discovery.")}</div>`.s;
-      $("#tpAllSites", host)?.addEventListener("click", () => { topoSite = ""; st.site = ""; S.site = ""; lsSet("node.site", ""); const selEl = $("#site"); if (selEl) selEl.value = ""; applySiteFilter(true) });
+      $("#tpAllSites", host)?.addEventListener("click", () => { syncTopoSite(""); S.site = ""; lsSet("node.site", ""); const selEl = $("#site"); if (selEl) selEl.value = ""; applySiteFilter(true) });
       return;
     }
     const B = by(), spof = new Set(data.spof.map(s => s.id ?? s)), sitesMeta = data.sites || {};
@@ -881,8 +886,7 @@ NODE.pages.topology = async v => {
     if (mode === "graph") { fit(); drawGraph() }
   });
   $("#tpsite", v)?.addEventListener("change", e => {
-    topoSite = e.target.value;
-    st.site = topoSite;
+    syncTopoSite(e.target.value);
     applySiteFilter(true);
   });
   $("#addlk", v)?.addEventListener("click", () => openLinkModal(null, sel));

@@ -479,6 +479,7 @@ NODE.pages.geomap = async v => {
     $("#gmGoTopo", side).onclick = () => {
       if (!s.devices) { toast(t("No devices registered in this site yet.")); return }
       (NODE.F.topology ||= {}).site = s.name;
+      (NODE.F.devices ||= {}).site = s.name;
       location.hash = "#/topology";
     };
     $("#gmGoDev", side).onclick = () => {
@@ -486,7 +487,9 @@ NODE.pages.geomap = async v => {
         S.site = ""; lsSet("node.site", "");
         const selEl = $("#site"); if (selEl) selEl.value = "";
       }
-      (NODE.F.devices ||= {}).site = s.devices ? s.name : "";
+      const targetSite = s.devices ? s.name : "";
+      (NODE.F.devices ||= {}).site = targetSite;
+      (NODE.F.topology ||= {}).site = targetSite;
       location.hash = "#/devices";
     };
     $("#gmEdSite", side)?.addEventListener("click", () => openSiteModal({ ...s, isEdit: true }));

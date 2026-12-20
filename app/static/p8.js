@@ -50,17 +50,29 @@ const pickSite = async () => {
 /* ================= Devices ================= */
 NODE.pages.devices = async v => {
   const st = NODE.F.devices ||= {}, admin = S.user.role === "admin", op = canOp(); let allRows = [], rows = [], ui;
+  const ownScope = S.user?.scope === "own";
+  if (!ownScope && st.site === undefined && NODE.F.topology?.site !== undefined) st.site = NODE.F.topology.site;
+  const syncSite = s => {
+    st.site = s || "";
+    (NODE.F.topology ||= {}).site = st.site;
+  };
   const load = async () => { allRows = await api("/devices"); rows = allRows.filter(d => !S.site || d.site === S.site); draw() };
   const fields = () => [{ k: "q", label: t("Name, IP, vendor, model"), type: "text" }, { k: "cat", label: t("Type"), type: "select", opts: [["", t("All types")], ...Object.keys(NODE.CATS).map(c => [c, t("cat_" + c)])] },
-    { k: "site", label: t("Site"), type: "select", opts: [["", t("All sites")], ...[...new Set(rows.map(d => d.site))].sort().map(s => [s, s])] }, { k: "tag", label: t("Tag"), type: "text" },
+    { k: "site", label: t("Site"), type: "select", opts: [["", t("All sites")], ...[...new Set([...rows.map(d => d.site), ...(st.site ? [st.site] : [])])].filter(Boolean).sort().map(s => [s, s])] }, { k: "tag", label: t("Tag"), type: "text" },
     { k: "region", label: t("Region"), type: "select", opts: [["", t("All regions")], ...[...new Set(rows.map(d => d.region).filter(Boolean))].sort().map(x => [x, x])] },
     { k: "status", label: t("Status"), type: "seg", opts: [ANY, ["up", t("up")], ["down", t("down")], ["warn", t("warn")], ["unknown", t("unknown")]] },
     { k: "en", label: t("Monitoring"), type: "seg", opts: [ANY, ["1", t("Enabled")], ["0", t("Disabled")]] }, { k: "al", label: t("Alerts"), type: "seg", opts: [ANY, ["1", t("With alerts")]] }];
   const draw = () => {
     const F = fields(), q = (st.q || "").toLowerCase();
-    const l = rows.filter(d => (!st.cat || d.category === st.cat) && (!st.site || d.site === st.site) && (!st.region || d.region === st.region) && (!st.status || d.status === st.status) && (!st.en || String(+d.enabled) === st.en) && (!st.al || d.alerts > 0)
+    const curSite = ownScope ? (S.user.site || "") : (st.site || "");
+    const siteCnt = {};
+    rows.forEach(d => { const s = d.site || "Default"; siteCnt[s] = (siteCnt[s] || 0) + 1 });
+    const siteNames = [...new Set([...Object.keys(siteCnt), ...(S.sites || []), ...(curSite ? [curSite] : [])])].filter(Boolean).sort((a, b) => (siteCnt[b] ? 1 : 0) - (siteCnt[a] ? 1 : 0) || a.localeCompare(b));
+    const l = rows.filter(d => (!st.cat || d.category === st.cat) && (!curSite || d.site === curSite) && (!st.region || d.region === st.region) && (!st.status || d.status === st.status) && (!st.en || String(+d.enabled) === st.en) && (!st.al || d.alerts > 0)
       && (!st.tag || (d.tags || []).some(x => x.toLowerCase().includes(st.tag.toLowerCase()))) && (!q || (d.name + " " + d.ip + " " + d.vendor + " " + d.model).toLowerCase().includes(q)));
-    v.innerHTML = html`<div class="bar" style="margin-bottom:10px"><span class="mute sm">${l.length} / ${rows.length} ${t("devices")}</span>
+    v.innerHTML = html`<div class="bar" style="margin-bottom:10px;gap:8px;flex-wrap:wrap">
+      ${!ownScope ? html`<label class="topo-flt" title="${t("Site")}">${ic("pin")}<select id="devsite" aria-label="${t("Site")}"><option value="">${t("All sites")} (${rows.length})</option>${siteNames.map(s => html`<option value="${s}" ${s === curSite ? "selected" : ""}>${s} (${siteCnt[s] || 0})</option>`)}</select></label>` : ""}
+      <span class="mute sm">${l.length} / ${rows.length} ${t("devices")}</span>
       <div class="row right" style="gap:6px">${op && l.length ? html`<button class="btn" id="testSnmpAll" title="${t("Test SNMP on visible devices; fallback to Ping / Port only if unavailable")}">${ic("radar")}${t("Test SNMP")}</button>` : ""}${admin ? html`<button class="btn pri" data-act="addDev">${ic("plus")}${t("Add device")}</button><button class="btn" data-act="scan">${t("Discover")}</button><a class="btn" href="#/import?kind=devices">${t("Import CSV")}</a>` : ""}</div></div>
       ${fpanel(st, F)}
       ${op ? selbar(html`<button class="btn sm" data-b="test_snmp">${ic("radar")}${t("Test SNMP")}</button>`, admin ? html`<button class="btn sm" data-b="enable">${t("Enable")}</button><button class="btn sm" data-b="disable">${t("Disable")}</button><button class="btn sm" data-b="site">${t("Set site")}…</button><button class="btn sm" data-b="snmp">${t("Set SNMP credential")}…</button><button class="btn sm" data-b="ssh">${t("Set SSH credential")}…</button><button class="btn sm" data-b="profile">${t("Set OS profile")}…</button><button class="btn sm" data-b="tag_add">${t("Add tag")}…</button><button class="btn sm" data-b="tag_remove">${t("Remove tag")}…</button>` : "", html`<button class="btn sm" data-b="maint">${t("Maintenance")}…</button>`, admin ? html`<button class="btn sm dng" data-b="delete">${t("Delete")}</button>` : "") : ""}
@@ -71,11 +83,12 @@ NODE.pages.devices = async v => {
           : html`<span class="chip c-unknown" title="${d.check_port ? `Ping / Port ${d.check_port}` : "Ping only"}">${d.check_port ? `Ping/Port` : "Ping"}</span>`;
         return html`<tr class="click ${d.status === "down" ? "st-down" : d.status === "warn" ? "st-warn" : ""}" data-dev="${d.id}">${op ? html`<td class="chk"><input type="checkbox" class="rowchk" value="${d.id}" aria-label="${d.name}"></td>` : ""}<td>${dstat(d)}${d.in_maint ? html` <span class="chip c-degraded" title="${t("Maintenance")}">M</span>` : ""}</td><td><b>${d.name}</b></td><td class="mono">${d.ip}</td>
         <td class="c2">${t("cat_" + d.category)} · ${t("role_" + d.role)}</td><td>${d.site}</td><td class="c2">${modeChip}</td><td class="c3">${d.vendor} ${d.model}</td><td class="c3">${(d.tags || []).map(x => html`<span class="tag">${x}</span> `)}</td><td>${score(d.health)}</td><td class="c2">${mb(d.cpu, 80, 92)}</td><td class="c2">${mb(d.mem, 85, 95)}</td><td>${d.alerts || ""}</td>${op ? html`<td class="nowrap"><button class="btn sm" data-tsnmp="${d.id}" title="${t("Test SNMP (auto fallback to Ping / Port only)")}">${t("Test SNMP")}</button></td>` : ""}</tr>` })}</tbody></table></div>
-      ${l.length ? "" : html`<div class="empty">${S.site && allRows.length && !rows.length
-        ? html`<div>${t("No devices in site")} <b>${S.site}</b> (${allRows.length} ${t("devices in other sites")}).</div>${S.user.scope !== "own" ? html`<button class="btn sm pri" id="devAllSites" style="margin-top:10px">${t("Show all sites")}</button>` : ""}`
+      ${l.length ? "" : html`<div class="empty">${(S.site || curSite) && allRows.length && !l.length
+        ? html`<div>${t("No devices in site")} <b>${curSite || S.site}</b> (${allRows.length} ${t("devices in other sites")}).</div>${!ownScope ? html`<button class="btn sm pri" id="devAllSites" style="margin-top:10px">${t("Show all sites")}</button>` : ""}`
         : t("No devices match")}</div>`}`.s;
-    $("#devAllSites", v)?.addEventListener("click", () => { S.site = ""; lsSet("node.site", ""); const selEl = $("#site"); if (selEl) selEl.value = ""; st.site = ""; load() });
-    fbind(v, st, F, draw); ui = selUI(v);
+    $("#devAllSites", v)?.addEventListener("click", () => { S.site = ""; lsSet("node.site", ""); const selEl = $("#site"); if (selEl) selEl.value = ""; syncSite(""); load() });
+    $("#devsite", v)?.addEventListener("change", e => { syncSite(e.target.value); draw() });
+    fbind(v, st, F, () => { syncSite(st.site); draw() }); ui = selUI(v);
     $$("[data-dev]", v).forEach(r => r.onclick = e => { if (!stopRow(e)) location.hash = "#/device/" + r.dataset.dev });
     $$("[data-tsnmp]", v).forEach(b => b.onclick = async e => {
       e.stopPropagation();
