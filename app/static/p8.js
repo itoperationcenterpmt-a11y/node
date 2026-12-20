@@ -60,22 +60,53 @@ NODE.pages.devices = async v => {
     const F = fields(), q = (st.q || "").toLowerCase();
     const l = rows.filter(d => (!st.cat || d.category === st.cat) && (!st.site || d.site === st.site) && (!st.region || d.region === st.region) && (!st.status || d.status === st.status) && (!st.en || String(+d.enabled) === st.en) && (!st.al || d.alerts > 0)
       && (!st.tag || (d.tags || []).some(x => x.toLowerCase().includes(st.tag.toLowerCase()))) && (!q || (d.name + " " + d.ip + " " + d.vendor + " " + d.model).toLowerCase().includes(q)));
-    v.innerHTML = html`<div class="bar" style="margin-bottom:10px"><span class="mute sm">${l.length} / ${rows.length} ${t("devices")}</span>${admin ? html`<button class="btn pri right" data-act="addDev">${ic("plus")}${t("Add device")}</button><button class="btn" data-act="scan">${t("Discover")}</button><a class="btn" href="#/import?kind=devices">${t("Import CSV")}</a>` : ""}</div>
+    v.innerHTML = html`<div class="bar" style="margin-bottom:10px"><span class="mute sm">${l.length} / ${rows.length} ${t("devices")}</span>
+      <div class="row right" style="gap:6px">${op && l.length ? html`<button class="btn" id="testSnmpAll" title="${t("Test SNMP on visible devices; fallback to Ping / Port only if unavailable")}">${ic("radar")}${t("Test SNMP")}</button>` : ""}${admin ? html`<button class="btn pri" data-act="addDev">${ic("plus")}${t("Add device")}</button><button class="btn" data-act="scan">${t("Discover")}</button><a class="btn" href="#/import?kind=devices">${t("Import CSV")}</a>` : ""}</div></div>
       ${fpanel(st, F)}
-      ${op ? selbar(admin ? html`<button class="btn sm" data-b="enable">${t("Enable")}</button><button class="btn sm" data-b="disable">${t("Disable")}</button><button class="btn sm" data-b="site">${t("Set site")}…</button><button class="btn sm" data-b="snmp">${t("Set SNMP credential")}…</button><button class="btn sm" data-b="ssh">${t("Set SSH credential")}…</button><button class="btn sm" data-b="profile">${t("Set OS profile")}…</button><button class="btn sm" data-b="tag_add">${t("Add tag")}…</button><button class="btn sm" data-b="tag_remove">${t("Remove tag")}…</button>` : "", html`<button class="btn sm" data-b="maint">${t("Maintenance")}…</button>`, admin ? html`<button class="btn sm dng" data-b="delete">${t("Delete")}</button>` : "") : ""}
-      <div class="tw"><table class="dtab" id="devtab"><thead><tr>${op ? html`<th class="chk"><input type="checkbox" class="allchk" aria-label="${t("Select all")}"></th>` : ""}<th>${t("Status")}</th><th>${t("Name")}</th><th>IP</th><th class="c2">${t("Type")}</th><th>${t("Site")}</th><th class="c3">${t("Vendor")}</th><th class="c3">${t("Tags")}</th><th>${t("Health")}</th><th class="c2">CPU</th><th class="c2">${t("Memory")}</th><th>${t("Alerts")}</th></tr></thead><tbody>
+      ${op ? selbar(html`<button class="btn sm" data-b="test_snmp">${ic("radar")}${t("Test SNMP")}</button>`, admin ? html`<button class="btn sm" data-b="enable">${t("Enable")}</button><button class="btn sm" data-b="disable">${t("Disable")}</button><button class="btn sm" data-b="site">${t("Set site")}…</button><button class="btn sm" data-b="snmp">${t("Set SNMP credential")}…</button><button class="btn sm" data-b="ssh">${t("Set SSH credential")}…</button><button class="btn sm" data-b="profile">${t("Set OS profile")}…</button><button class="btn sm" data-b="tag_add">${t("Add tag")}…</button><button class="btn sm" data-b="tag_remove">${t("Remove tag")}…</button>` : "", html`<button class="btn sm" data-b="maint">${t("Maintenance")}…</button>`, admin ? html`<button class="btn sm dng" data-b="delete">${t("Delete")}</button>` : "") : ""}
+      <div class="tw"><table class="dtab" id="devtab"><thead><tr>${op ? html`<th class="chk"><input type="checkbox" class="allchk" aria-label="${t("Select all")}"></th>` : ""}<th>${t("Status")}</th><th>${t("Name")}</th><th>IP</th><th class="c2">${t("Type")}</th><th>${t("Site")}</th><th class="c2">${t("Mode")}</th><th class="c3">${t("Vendor")}</th><th class="c3">${t("Tags")}</th><th>${t("Health")}</th><th class="c2">CPU</th><th class="c2">${t("Memory")}</th><th>${t("Alerts")}</th>${op ? html`<th></th>` : ""}</tr></thead><tbody>
       ${l.map(d => { const mb = (v, w, c) => v == null ? "-" : html`<span class="mbar"><i><b class="${v >= c ? "bad" : v >= w ? "warn" : ""}" style="width:${Math.min(100, Math.round(v))}%"></b></i><span class="mono sm">${Math.round(v)}%</span></span>`;
+        const modeChip = d.snmp_cred
+          ? html`<span class="chip c-up" title="${d.snmp_cred_name || "SNMP"}">SNMP</span>`
+          : html`<span class="chip c-unknown" title="${d.check_port ? `Ping / Port ${d.check_port}` : "Ping only"}">${d.check_port ? `Ping/Port` : "Ping"}</span>`;
         return html`<tr class="click ${d.status === "down" ? "st-down" : d.status === "warn" ? "st-warn" : ""}" data-dev="${d.id}">${op ? html`<td class="chk"><input type="checkbox" class="rowchk" value="${d.id}" aria-label="${d.name}"></td>` : ""}<td>${dstat(d)}${d.in_maint ? html` <span class="chip c-degraded" title="${t("Maintenance")}">M</span>` : ""}</td><td><b>${d.name}</b></td><td class="mono">${d.ip}</td>
-        <td class="c2">${t("cat_" + d.category)} · ${t("role_" + d.role)}</td><td>${d.site}</td><td class="c3">${d.vendor} ${d.model}</td><td class="c3">${(d.tags || []).map(x => html`<span class="tag">${x}</span> `)}</td><td>${score(d.health)}</td><td class="c2">${mb(d.cpu, 80, 92)}</td><td class="c2">${mb(d.mem, 85, 95)}</td><td>${d.alerts || ""}</td></tr>` })}</tbody></table></div>
+        <td class="c2">${t("cat_" + d.category)} · ${t("role_" + d.role)}</td><td>${d.site}</td><td class="c2">${modeChip}</td><td class="c3">${d.vendor} ${d.model}</td><td class="c3">${(d.tags || []).map(x => html`<span class="tag">${x}</span> `)}</td><td>${score(d.health)}</td><td class="c2">${mb(d.cpu, 80, 92)}</td><td class="c2">${mb(d.mem, 85, 95)}</td><td>${d.alerts || ""}</td>${op ? html`<td class="nowrap"><button class="btn sm" data-tsnmp="${d.id}" title="${t("Test SNMP (auto fallback to Ping / Port only)")}">${t("Test SNMP")}</button></td>` : ""}</tr>` })}</tbody></table></div>
       ${l.length ? "" : html`<div class="empty">${S.site && allRows.length && !rows.length
         ? html`<div>${t("No devices in site")} <b>${S.site}</b> (${allRows.length} ${t("devices in other sites")}).</div>${S.user.scope !== "own" ? html`<button class="btn sm pri" id="devAllSites" style="margin-top:10px">${t("Show all sites")}</button>` : ""}`
         : t("No devices match")}</div>`}`.s;
     $("#devAllSites", v)?.addEventListener("click", () => { S.site = ""; lsSet("node.site", ""); const selEl = $("#site"); if (selEl) selEl.value = ""; st.site = ""; load() });
     fbind(v, st, F, draw); ui = selUI(v);
     $$("[data-dev]", v).forEach(r => r.onclick = e => { if (!stopRow(e)) location.hash = "#/device/" + r.dataset.dev });
+    $$("[data-tsnmp]", v).forEach(b => b.onclick = async e => {
+      e.stopPropagation();
+      const did = +b.dataset.tsnmp, orig = b.textContent;
+      b.disabled = true; b.textContent = "…";
+      try {
+        const r = await post(`/devices/${did}/test-snmp`);
+        if (r.snmp_ok) {
+          toast(`${r.name}: ${t("Using SNMP")} (${r.snmp_cred_name})`);
+        } else {
+          const stTxt = r.reachable ? (r.ping_ms != null ? `${Math.round(r.ping_ms)} ms` : "UP") : t("offline");
+          toast(`${r.name}: ${t("SNMP unavailable, using Ping / Port only")} (${stTxt})`);
+        }
+        await load();
+      } catch (er) { fail(er); b.disabled = false; b.textContent = orig }
+    });
     NODE.enhanceTable($("#devtab", v), { id: "devices", columns: true, pageSize: 50 });
+    const runBulkSnmp = async (ids, btn) => {
+      if (!ids.length) return;
+      const orig = btn ? btn.innerHTML : "";
+      if (btn) { btn.disabled = true; btn.textContent = t("Testing SNMP") + "…" }
+      try {
+        const r = await post("/devices/test-snmp", { ids });
+        toast(`${t("SNMP test done")}: ${r.snmp} SNMP · ${r.ping_port} ${t("Ping / Port only")}`);
+        await load();
+      } catch (e) { fail(e); if (btn) { btn.disabled = false; btn.innerHTML = orig } }
+    };
+    $("#testSnmpAll", v)?.addEventListener("click", e => runBulkSnmp(l.map(d => d.id), e.currentTarget));
     $$("[data-b]", v).forEach(b => b.onclick = async () => {
       const ids = ui.pick(), a = b.dataset.b; if (!ids.length) return;
+      if (a === "test_snmp") return runBulkSnmp(ids, b);
       if (a === "maint") return NODE.maintForm({ device_ids: ids }, () => ui.clear());
       let val = ""; if (a === "site") { val = await pickSite(); if (!val) return }
       if (["tag_add", "tag_remove"].includes(a)) { val = await ask(t("Tag")); if (!val) return }

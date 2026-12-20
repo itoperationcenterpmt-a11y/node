@@ -469,7 +469,8 @@ def devices(u=R):
                    (SELECT value FROM metrics m WHERE m.device_id=d.id AND m.key='cpu' ORDER BY ts DESC LIMIT 1) cpu,
                    (SELECT value FROM metrics m WHERE m.device_id=d.id AND m.key='mem' ORDER BY ts DESC LIMIT 1) mem,
                    (SELECT value FROM metrics m WHERE m.device_id=d.id AND m.key='ping_ms' ORDER BY ts DESC LIMIT 1) ping_ms,
-                   coalesce((SELECT region FROM sites s WHERE s.name=d.site),'') region
+                   coalesce((SELECT region FROM sites s WHERE s.name=d.site),'') region,
+                   coalesce((SELECT name FROM credentials c WHERE c.id=d.snmp_cred),'') snmp_cred_name
                    FROM devices d ORDER BY d.site, d.name""")
     rows = [r for r in rows if not own or r["site"] == own]
     for r in rows:
@@ -562,6 +563,80 @@ def device_sensors(did: int, u=R):
 def poll(did: int, u=O):
     dev_or_404(did, u)
     return poller.poll_now(did) or {}
+
+
+def _load_snmp_creds():
+    out = []
+    for r in db.q("SELECT id, name, data_enc FROM credentials WHERE kind='snmp' ORDER BY id"):
+        try:
+            c = security.dec(r["data_enc"])
+            out.append((r["id"], r["name"], c))
+        except Exception:
+            continue
+    return out
+
+
+def _probe_device_snmp(d: dict, creds: list):
+    """Test SNMP on device `d`. If SNMP answers, bind the working credential and poll via SNMP.
+    Otherwise clear `snmp_cred` so the device monitors via ping / port only."""
+    ordered = sorted(creds, key=lambda x: 0 if x[0] == d.get("snmp_cred") else 1)
+    last_err = ""
+    if not ordered:
+        last_err = "No SNMP credentials configured"
+    for cid, cname, cdata in ordered:
+        try:
+            res = snmp.get(d["ip"], cdata, ["1.3.6.1.2.1.1.5.0", "1.3.6.1.2.1.1.1.0", "1.3.6.1.2.1.1.2.0"])
+            db.ex("UPDATE devices SET snmp_cred=%s WHERE id=%s", (cid, d["id"]))
+            s = poller.poll_now(d["id"]) or {}
+            return {
+                "device_id": d["id"], "name": d["name"], "ip": d["ip"],
+                "mode": "snmp", "snmp_ok": True,
+                "snmp_cred": cid, "snmp_cred_name": cname,
+                "sys_name": res.get("1.3.6.1.2.1.1.5.0", ""),
+                "sys_descr": res.get("1.3.6.1.2.1.1.1.0", ""),
+                "reachable": bool(s.get("reachable", True)),
+                "ping_ms": s.get("ping_ms"),
+            }
+        except snmp.SnmpError as e:
+            last_err = str(e)
+    db.ex("UPDATE devices SET snmp_cred=NULL WHERE id=%s", (d["id"],))
+    s = poller.poll_now(d["id"]) or {}
+    return {
+        "device_id": d["id"], "name": d["name"], "ip": d["ip"],
+        "mode": "ping_port", "snmp_ok": False,
+        "snmp_cred": None, "snmp_cred_name": "",
+        "reachable": bool(s.get("reachable", False)),
+        "ping_ms": s.get("ping_ms"),
+        "check_port": d.get("check_port"),
+        "error": last_err,
+    }
+
+
+@api.post("/devices/{did}/test-snmp")
+def device_test_snmp(did: int, request: Request, u=O):
+    d = dev_or_404(did, u)
+    res = _probe_device_snmp(d, _load_snmp_creds())
+    audit(request, "device.snmp_test", d["name"], f"mode={res['mode']} cred={res['snmp_cred_name'] or '-'}")
+    return res
+
+
+class DeviceTestSnmpBulk(BaseModel):
+    ids: list[int]
+
+
+@api.post("/devices/test-snmp")
+def devices_test_snmp_bulk(b: DeviceTestSnmpBulk, request: Request, u=O):
+    if not b.ids:
+        raise HTTPException(400, "No devices selected")
+    devs = devs_in_scope(b.ids[:200], u)
+    creds = _load_snmp_creds()
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=min(8, max(1, len(devs)))) as ex:
+        results = list(ex.map(lambda d: _probe_device_snmp(d, creds), devs))
+    n_snmp = sum(1 for r in results if r["snmp_ok"])
+    n_ping = len(results) - n_snmp
+    audit(request, "device.snmp_test.bulk", f"{len(results)} device(s)", f"snmp={n_snmp} ping_port={n_ping}")
+    return {"results": results, "snmp": n_snmp, "ping_port": n_ping}
 
 
 # ---------- topology ----------

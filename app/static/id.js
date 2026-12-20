@@ -553,5 +553,13 @@ Object.assign(NODE.ID, {
 "Copy L2 Prompt": "Salin Prompt L2",
 "Prompt copied": "Prompt berhasil disalin",
 "Analyzing alert with SOC Analyst L2 engine…": "Menganalisis alert dengan mesin SOC Analyst L2…",
-"Enter SNMPv3 username": "Isi username SNMPv3"
+"Enter SNMPv3 username": "Isi username SNMPv3",
+"Mode": "Mode",
+"Test SNMP on visible devices; fallback to Ping / Port only if unavailable": "Tes SNMP pada perangkat yang tampil; otomatis pakai Ping / Port saja jika SNMP tidak tersedia",
+"Test SNMP (auto fallback to Ping / Port only)": "Tes SNMP (otomatis pakai Ping / Port saja jika tidak tersedia)",
+"SNMP test done": "Tes SNMP selesai",
+"Ping / Port only": "Ping / Port saja",
+"Using SNMP": "Menggunakan SNMP",
+"SNMP unavailable, using Ping / Port only": "SNMP tidak tersedia, menggunakan Ping / Port saja",
+"offline": "offline"
 });
