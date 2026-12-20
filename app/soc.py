@@ -659,6 +659,8 @@ def soc_dashboard(hours: int = 24, site: str = "", host: str = "", zone: str = "
         count(*) FILTER (WHERE log_type IN ('threat','url') OR severity IN ('critical','high')) threats,
         count(*) FILTER (WHERE severity='critical') crit,
         count(*) FILTER (WHERE severity='high') high,
+        count(*) FILTER (WHERE severity='medium') med,
+        count(*) FILTER (WHERE severity NOT IN ('critical','high','medium')) low,
         count(*) FILTER (WHERE lower(action) = ANY(%s)) denied,
         count(*) FILTER (WHERE log_type='globalprotect' AND (lower(action) LIKE '%%fail%%' OR severity IN ('critical','high')) OR (lower(threat_name) ~* 'auth.*fail|brute|login fail|invalid.*pass')) failed_auth
         FROM soc_events WHERE {wh}""", [list(DENY_ACTIONS)] + args)
@@ -730,27 +732,47 @@ def soc_dashboard(hours: int = 24, site: str = "", host: str = "", zone: str = "
             "lon": lon,
         })
 
-    # Recent Alerts & Blocked Sessions: prioritize Critical -> High -> Medium -> Low across ALL applications
-    # so a single noisy app (e.g. GlobalProtect brute-force flood) never drowns out other applications.
+    # Recent Alerts & Blocked Sessions: ensure ALL severities (Critical, High, Medium, Low) are visible
+    # while still prioritizing Critical & High at the top and preventing a single noisy app from drowning others.
     sev_ord = "CASE severity WHEN 'critical' THEN 1 WHEN 'high' THEN 2 WHEN 'medium' THEN 3 ELSE 4 END"
     if action or q:
         recent = db.q(f"""SELECT id, ts, source, log_type, subtype, observer, device_id, src_ip, dst_ip, src_port, dst_port,
             src_zone, dst_zone, src_country, app, url_category, rule, threat_name, username, severity, action, bytes
             FROM soc_events WHERE {wh}
-            ORDER BY {sev_ord}, ts DESC LIMIT 80""", args)
+            ORDER BY {sev_ord}, ts DESC LIMIT 90""", args)
     else:
-        recent = db.q(f"""WITH ranked AS (
+        recent = db.q(f"""WITH app_ranked AS (
             SELECT id, ts, source, log_type, subtype, observer, device_id, src_ip, dst_ip, src_port, dst_port,
                 src_zone, dst_zone, src_country, app, url_category, rule, threat_name, username, severity, action, bytes,
                 {sev_ord} AS sr,
-                ROW_NUMBER() OVER (PARTITION BY COALESCE(NULLIF(app,''), log_type), severity ORDER BY ts DESC) AS rn
+                ROW_NUMBER() OVER (PARTITION BY COALESCE(NULLIF(app,''), log_type), {sev_ord} ORDER BY ts DESC) AS app_rn
             FROM soc_events WHERE {wh}
-              AND (severity IN ('critical','high','medium') OR lower(action) = ANY(%s) OR lower(action) LIKE '%%fail%%' OR log_type IN ('threat','url'))
+        ),
+        sev_balanced AS (
+            SELECT *,
+                ROW_NUMBER() OVER (PARTITION BY sr ORDER BY ts DESC) AS sev_rn
+            FROM app_ranked WHERE app_rn <= 12
         )
         SELECT id, ts, source, log_type, subtype, observer, device_id, src_ip, dst_ip, src_port, dst_port,
             src_zone, dst_zone, src_country, app, url_category, rule, threat_name, username, severity, action, bytes
-        FROM ranked WHERE rn <= 12
-        ORDER BY sr, ts DESC LIMIT 80""", args + [list(DENY_ACTIONS)])
+        FROM sev_balanced
+        WHERE (sr = 1 AND sev_rn <= 30)
+           OR (sr = 2 AND sev_rn <= 25)
+           OR (sr = 3 AND sev_rn <= 20)
+           OR (sr = 4 AND sev_rn <= 15)
+        ORDER BY sr, ts DESC LIMIT 90""", args)
+
+    # Top Threat highlight & Top Firewalls for Hero topology card
+    top_threat_row = db.q1(f"""SELECT COALESCE(NULLIF(threat_name,''), NULLIF(rule,''), app, log_type) AS name,
+            COALESCE(NULLIF(src_zone,''), NULLIF(dst_zone,''), 'untrust') AS zone,
+            severity, count(*) AS n
+        FROM soc_events WHERE {wh} AND severity IN ('critical','high')
+        GROUP BY 1, 2, 3
+        ORDER BY CASE severity WHEN 'critical' THEN 1 ELSE 2 END, n DESC LIMIT 1""", args)
+    top_fws = db.q(f"""SELECT observer, count(*) AS n,
+            count(*) FILTER (WHERE severity='critical') AS crit
+        FROM soc_events WHERE {wh} AND observer <> ''
+        GROUP BY 1 ORDER BY crit DESC, n DESC LIMIT 3""", args)
 
     # Enrich each triage row with real branch/location mapping and persistent L2 triage status
     obs_to_site = {}
@@ -822,12 +844,24 @@ def soc_dashboard(hours: int = 24, site: str = "", host: str = "", zone: str = "
             "threats_delta": pct_delta(kpi["threats"], prev["threats"]),
             "critical": kpi["crit"],
             "high": kpi["high"],
+            "medium": kpi["med"],
+            "low": kpi["low"],
             "denied": kpi["denied"],
             "denied_delta": pct_delta(kpi["denied"], prev["denied"]),
             "failed_auth": kpi["failed_auth"],
             "failed_auth_delta": pct_delta(kpi["failed_auth"], prev["failed_auth"]),
             "total_events": kpi["total_events"],
         },
+        "top_threat": dict(top_threat_row) if top_threat_row else None,
+        "top_firewalls": [
+            {
+                "observer": r["observer"],
+                "branch": obs_to_site.get((r["observer"] or "").lower(), ""),
+                "n": r["n"],
+                "crit": r["crit"],
+            }
+            for r in top_fws
+        ],
         "trends": trends,
         "top_apps": top_apps,
         "url_categories": url_cats,
