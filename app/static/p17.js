@@ -192,9 +192,12 @@ NODE.pages.geomap = async v => {
     const el = $("#gmwrap", v); if (!el) return;
     const r = el.getBoundingClientRect(); if (!r.width || !r.height) return;
     const b = curBounds();
-    const pad = Math.max(12, Math.min(24, Math.min(r.width, r.height) * 0.03));
-    const k = Math.min((r.width - pad * 2) / b.w, (r.height - pad * 2) / b.h);
-    vp = { k, x: (r.width - b.w * k) / 2, y: (r.height - b.h * k) / 2 };
+    const fsOn = document.fullscreenElement === $("#gmcard", v) || $("#gmcard", v)?.classList.contains("is-fs");
+    const padX = fsOn ? Math.max(24, Math.round(r.width * 0.022)) : Math.max(12, Math.min(24, Math.min(r.width, r.height) * 0.03));
+    const padTop = fsOn ? 78 : padX;
+    const padBot = fsOn ? 58 : padX;
+    const k = Math.min((r.width - padX * 2) / b.w, (r.height - padTop - padBot) / b.h);
+    vp = { k, x: (r.width - b.w * k) / 2, y: padTop + (r.height - padTop - padBot - b.h * k) / 2 };
   };
 
   const syncScopeUi = () => {
@@ -525,6 +528,41 @@ NODE.pages.geomap = async v => {
     const activeLinks = (data.links || []).filter(l => SMap[l.a]?.lat != null && SMap[l.b]?.lat != null);
     const downLinks = activeLinks.filter(l => l.down);
 
+    /* Fullscreen 1920x1080 Floating KPI Telemetry Strip */
+    const fsKpi = $("#gmFsKpi", v);
+    if (fsKpi) {
+      const totDev = (data.sites || []).reduce((a, s) => a + (s.devices || 0), 0);
+      const upDev = (data.sites || []).reduce((a, s) => a + (s.up || 0), 0);
+      const dnDev = (data.sites || []).reduce((a, s) => a + (s.down || 0), 0);
+      const availPct = totDev > 0 ? ((upDev / totDev) * 100).toFixed(1) : "100.0";
+      fsKpi.innerHTML = `
+        <div class="gmap-fk-item">
+          <span class="gmap-fk-lbl">Locations</span>
+          <b class="gmap-fk-val ${downSites.length ? "is-bad" : "is-ok"}">${healthySites.length}<small>/${mapped.length}</small></b>
+        </div>
+        <div class="gmap-fk-sep"></div>
+        <div class="gmap-fk-item">
+          <span class="gmap-fk-lbl">Devices UP</span>
+          <b class="gmap-fk-val is-teal">${num(upDev)}<small>/${num(totDev)}</small></b>
+        </div>
+        <div class="gmap-fk-sep"></div>
+        <div class="gmap-fk-item">
+          <span class="gmap-fk-lbl">Device Down</span>
+          <b class="gmap-fk-val ${dnDev ? "is-bad" : "is-ok"}">${num(dnDev)}</b>
+        </div>
+        <div class="gmap-fk-sep"></div>
+        <div class="gmap-fk-item">
+          <span class="gmap-fk-lbl">Branch Links</span>
+          <b class="gmap-fk-val ${downLinks.length ? "is-bad" : "is-ok"}">${activeLinks.length}${downLinks.length ? `<small> (${downLinks.length} down)</small>` : ""}</b>
+        </div>
+        <div class="gmap-fk-sep"></div>
+        <div class="gmap-fk-item">
+          <span class="gmap-fk-lbl">Availability</span>
+          <b class="gmap-fk-val is-lime">${availPct}%</b>
+        </div>
+      `;
+    }
+
     /* Update header pill & footer counters */
     const pill = $("#gmpill", v);
     if (pill) {
@@ -628,7 +666,8 @@ NODE.pages.geomap = async v => {
     /* Orient every link consistently Hub -> Branch (so animated flow never runs backwards) */
     const pairCount = {}, pairSeen = {};
     activeLinks.forEach(l => { const k = `${l.a}||${l.b}`; pairCount[k] = (pairCount[k] || 0) + 1 });
-    const invK = Math.max(0.45, Math.min(1.4, 1 / Math.sqrt(vp.k)));
+    const fsBoost = (document.fullscreenElement === $("#gmcard", v) || $("#gmcard", v)?.classList.contains("is-fs")) ? 1.18 : 1;
+    const invK = Math.max(0.45, Math.min(1.5, (1 / Math.sqrt(vp.k)) * fsBoost));
 
     const orientedLinks = activeLinks.map((l, li) => {
       const sa = SMap[l.a], sb = SMap[l.b];
@@ -897,9 +936,16 @@ NODE.pages.geomap = async v => {
         </div>
         <div class="gmap-hd-right">
           <div class="gmap-fs-acts">
+            <div class="gmap-fs-clk">
+              <i class="gmap-fs-dot"></i>
+              <span class="mute">Live</span>
+              <b class="mono" id="gmFsClk">${new Date().toLocaleTimeString("en-GB", { hour12: false })}</b>
+              <span class="mute">WIB</span>
+            </div>
             <button class="btn sm" id="gmFsLbl">${t("Labels")}: ON</button>
+            <button class="btn sm" id="gmFsFit" title="${t("Reset view")}">${ic("fit")}${t("Reset")}</button>
             <button class="btn sm" id="gmFsRef" title="${t("Refresh")}">${ic("refresh")}</button>
-            <button class="btn sm pri" id="gmFsExit">${ic("close")}${t("Exit fullscreen")}</button>
+            <button class="btn sm gmap-fs-exit" id="gmFsExit">${ic("close")}${t("Exit fullscreen")}</button>
           </div>
           <div class="topo-health-pill ok" id="gmpill"><i></i><span>…</span></div>
         </div>
@@ -926,6 +972,7 @@ NODE.pages.geomap = async v => {
           <button class="btn sm" id="gmzo" title="${t("Zoom out")}"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
           <button class="btn sm" id="gmzf" title="${t("Reset view")}"><svg viewBox="0 0 24 24"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8"/></svg></button>
         </div>
+        <div class="gmap-fs-kpi" id="gmFsKpi"></div>
         <aside class="gmap-alert-box" id="gmalert" hidden></aside>
         <div class="leg gmap-leg">
           <span style="color:#10b981">● ${t("Healthy")}</span>
@@ -1006,10 +1053,15 @@ NODE.pages.geomap = async v => {
   $("#gmPickCancel", v)?.addEventListener("click", () => { pickMode = false; updatePickBanner() });
   $("#gmLblToggle", v).onclick = toggleLabels;
   $("#gmFsLbl", v).onclick = toggleLabels;
+  $("#gmFsFit", v)?.addEventListener("click", () => { fitMap(); draw() });
   $("#gmRef", v).onclick = () => load(false, true);
   $("#gmFsRef", v).onclick = () => load(false, true);
   $("#gmFsTop", v).onclick = toggleFs;
   $("#gmFsExit", v).onclick = toggleFs;
+  const fsClkTimer = setInterval(() => {
+    const el = $("#gmFsClk", v);
+    if (el) el.textContent = new Date().toLocaleTimeString("en-GB", { hour12: false });
+  }, 1000);
 
   /* Zoom & Pan on Indonesia Map */
   const sv = $("#gmsvg", v), loc = e => { const r = sv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top] };
@@ -1080,6 +1132,7 @@ NODE.pages.geomap = async v => {
   });
   ro.observe($("#gmwrap", v));
   NODE.cleanup = () => {
+    clearInterval(fsClkTimer);
     ro.disconnect();
     document.removeEventListener("fullscreenchange", onFsChange);
     document.removeEventListener("keydown", onKey);
