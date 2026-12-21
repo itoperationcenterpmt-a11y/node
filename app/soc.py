@@ -19,6 +19,33 @@ R, O, A = Depends(need("viewer")), Depends(need("operator")), Depends(need("admi
 _eps_lock = threading.Lock()
 _eps_ring: deque[float] = deque(maxlen=200_000)
 
+# Short-TTL cache for expensive facet / observer-to-site lookups (60s)
+_soc_cache_lock = threading.Lock()
+_soc_meta_cache: dict[tuple, tuple[float, object]] = {}
+_SOC_CACHE_TTL = 60.0
+
+
+def _cache_get(key: tuple):
+    now = time.monotonic()
+    with _soc_cache_lock:
+        hit = _soc_meta_cache.get(key)
+        if hit and now - hit[0] < _SOC_CACHE_TTL:
+            return hit[1]
+    return None
+
+
+def _cache_set(key: tuple, val):
+    with _soc_cache_lock:
+        if len(_soc_meta_cache) > 64:
+            _soc_meta_cache.clear()
+        _soc_meta_cache[key] = (time.monotonic(), val)
+    return val
+
+
+def _clear_soc_cache():
+    with _soc_cache_lock:
+        _soc_meta_cache.clear()
+
 # Country centroids (lat, lon) for the GeoIP Threat Map
 COUNTRY_COORDS: dict[str, tuple[float, float]] = {
     "china": (35.8, 104.2), "cn": (35.8, 104.2),
@@ -567,8 +594,13 @@ def compile_kql(q: str) -> tuple[str, list]:
     return "(" + " OR ".join(or_sqls) + ")", params
 
 
-def _location_observers(hours: int = 168) -> dict[str, list[str]]:
-    """Map each site/location name to its Panorama firewall/observer hostnames."""
+def _location_observers(hours: int = 24) -> dict[str, list[str]]:
+    """Map each site/location name to its Panorama firewall/observer hostnames (cached 60s)."""
+    h_win = max(hours, 24)
+    ck = ("loc_obs", h_win)
+    cached = _cache_get(ck)
+    if cached is not None:
+        return cached
     devs = db.q("SELECT name, sys_name, site FROM devices WHERE enabled AND site <> ''")
     dmap: dict[str, str] = {}
     for d in devs:
@@ -579,7 +611,7 @@ def _location_observers(hours: int = 168) -> dict[str, list[str]]:
     sites = [r["name"] for r in db.q("SELECT name FROM sites WHERE name <> '' AND lower(name) <> 'default' ORDER BY name")]
     obs_rows = db.q(
         "SELECT DISTINCT observer FROM soc_events WHERE ts >= now() - (%s * interval '1 hour') AND observer <> '' AND observer <> '0' ORDER BY 1 LIMIT 120",
-        (max(hours, 168),),
+        (h_win,),
     )
     loc_obs: dict[str, list[str]] = {}
     for r in obs_rows:
@@ -603,7 +635,23 @@ def _location_observers(hours: int = 168) -> dict[str, list[str]]:
                             break
         if site_name:
             loc_obs.setdefault(site_name, []).append(obs)
-    return loc_obs
+    return _cache_set(ck, loc_obs)
+
+
+def _soc_facets(hours: int = 24) -> tuple[list[str], list[str], list[str]]:
+    """Fetch dropdown facets (hosts, zones, actions) with a 60s TTL cache."""
+    h_win = max(hours, 24)
+    ck = ("facets", h_win)
+    cached = _cache_get(ck)
+    if cached is not None:
+        return cached
+    hosts = [r["observer"] for r in db.q("SELECT DISTINCT observer FROM soc_events WHERE ts >= now() - (%s * interval '1 hour') AND observer <> '' ORDER BY 1 LIMIT 80", (h_win,))]
+    zones = [r["z"] for r in db.q("""SELECT DISTINCT z FROM (
+        SELECT src_zone z FROM soc_events WHERE ts >= now() - (%s * interval '1 hour') AND src_zone <> ''
+        UNION SELECT dst_zone z FROM soc_events WHERE ts >= now() - (%s * interval '1 hour') AND dst_zone <> ''
+    ) t ORDER BY 1 LIMIT 60""", (h_win, h_win))]
+    actions = [r["action"] for r in db.q("SELECT DISTINCT lower(action) action FROM soc_events WHERE ts >= now() - (%s * interval '1 hour') AND action <> '' ORDER BY 1 LIMIT 30", (h_win,))]
+    return _cache_set(ck, (hosts, zones, actions))
 
 
 def _build_where(hours: int, host: str = "", zone: str = "", action: str = "", q: str = "", offset_hours: int = 0, site: str = "", loc_obs: dict[str, list[str]] | None = None) -> tuple[str, list]:
@@ -653,17 +701,31 @@ def soc_dashboard(hours: int = 24, site: str = "", host: str = "", zone: str = "
     obs_cnt = db.q1(f"SELECT count(DISTINCT observer) n FROM soc_events WHERE ts >= now() - (%s * interval '1 hour') AND observer <> ''", (hours,))["n"]
     has_sample = bool(db.q1("SELECT 1 FROM soc_events WHERE source='sample' LIMIT 1"))
 
-    # KPI totals (current & previous window)
-    kpi = db.q1(f"""SELECT
-        count(*) total_events,
+    # Time bucket step for trends & KPI totals (computed in a single pass over {wh})
+    bucket_sec = 300 if hours <= 2 else 1800 if hours <= 12 else 7200 if hours <= 48 else 21600 if hours <= 168 else 86400
+    trends = db.q(f"""SELECT to_timestamp(floor(extract(epoch FROM ts) / %s) * %s) AS t,
+        count(*) total,
         count(*) FILTER (WHERE log_type IN ('threat','url') OR severity IN ('critical','high')) threats,
-        count(*) FILTER (WHERE severity='critical') crit,
+        count(*) FILTER (WHERE severity='critical') critical,
         count(*) FILTER (WHERE severity='high') high,
-        count(*) FILTER (WHERE severity='medium') med,
+        count(*) FILTER (WHERE severity='medium') medium,
         count(*) FILTER (WHERE severity NOT IN ('critical','high','medium')) low,
         count(*) FILTER (WHERE lower(action) = ANY(%s)) denied,
+        count(*) FILTER (WHERE log_type='globalprotect' AND lower(action) NOT LIKE '%%fail%%') vpn_ok,
+        count(*) FILTER (WHERE (log_type='globalprotect' AND lower(action) LIKE '%%fail%%') OR lower(threat_name) ~* 'auth.*fail|brute|login fail') auth_fail,
         count(*) FILTER (WHERE log_type='globalprotect' AND (lower(action) LIKE '%%fail%%' OR severity IN ('critical','high')) OR (lower(threat_name) ~* 'auth.*fail|brute|login fail|invalid.*pass')) failed_auth
-        FROM soc_events WHERE {wh}""", [list(DENY_ACTIONS)] + args)
+        FROM soc_events WHERE {wh} GROUP BY 1 ORDER BY 1""", [bucket_sec, bucket_sec, list(DENY_ACTIONS)] + args)
+
+    kpi = {
+        "total_events": sum(r["total"] for r in trends),
+        "threats": sum(r["threats"] for r in trends),
+        "crit": sum(r["critical"] for r in trends),
+        "high": sum(r["high"] for r in trends),
+        "med": sum(r["medium"] for r in trends),
+        "low": sum(r["low"] for r in trends),
+        "denied": sum(r["denied"] for r in trends),
+        "failed_auth": sum(r["failed_auth"] for r in trends),
+    }
 
     prev = db.q1(f"""SELECT
         count(*) FILTER (WHERE log_type IN ('threat','url') OR severity IN ('critical','high')) threats,
@@ -675,19 +737,6 @@ def soc_dashboard(hours: int = 24, site: str = "", host: str = "", zone: str = "
         if not prev_v:
             return None
         return round(((cur_v - prev_v) / prev_v) * 100.0, 1)
-
-    # Time bucket step for trends & sparklines
-    bucket_sec = 300 if hours <= 2 else 1800 if hours <= 12 else 7200 if hours <= 48 else 21600 if hours <= 168 else 86400
-    trends = db.q(f"""SELECT to_timestamp(floor(extract(epoch FROM ts) / %s) * %s) AS t,
-        count(*) total,
-        count(*) FILTER (WHERE severity='critical') critical,
-        count(*) FILTER (WHERE severity='high') high,
-        count(*) FILTER (WHERE severity='medium') medium,
-        count(*) FILTER (WHERE severity='low') low,
-        count(*) FILTER (WHERE lower(action) = ANY(%s)) denied,
-        count(*) FILTER (WHERE log_type='globalprotect' AND lower(action) NOT LIKE '%%fail%%') vpn_ok,
-        count(*) FILTER (WHERE (log_type='globalprotect' AND lower(action) LIKE '%%fail%%') OR lower(threat_name) ~* 'auth.*fail|brute|login fail') auth_fail
-        FROM soc_events WHERE {wh} GROUP BY 1 ORDER BY 1""", [bucket_sec, bucket_sec, list(DENY_ACTIONS)] + args)
 
     # Top App-ID & Blocked Applications
     top_apps = db.q(f"""SELECT app, count(*) n, count(*) FILTER (WHERE lower(action) = ANY(%s)) blocked
@@ -709,9 +758,9 @@ def soc_dashboard(hours: int = 24, site: str = "", host: str = "", zone: str = "
         ORDER BY ts DESC LIMIT 200""", args)
     vpn_users = len(vpn_user_rows)
     vpn_tunnels = db.q1(f"""SELECT
-        count(DISTINCT observer) FILTER (WHERE log_type='globalprotect' AND lower(action) NOT LIKE '%%fail%%') up_n,
-        count(DISTINCT src_ip) FILTER (WHERE log_type='globalprotect' AND lower(action) LIKE '%%fail%%') fail_n
-        FROM soc_events WHERE {wh}""", args)
+        count(DISTINCT observer) FILTER (WHERE lower(action) NOT LIKE '%%fail%%') up_n,
+        count(DISTINCT src_ip) FILTER (WHERE lower(action) LIKE '%%fail%%') fail_n
+        FROM soc_events WHERE {wh} AND log_type='globalprotect'""", args)
 
     # GeoIP Threat Map (top source countries with coords & ISO code)
     geo_rows = db.q(f"""SELECT src_country AS country, count(*) n,
@@ -741,26 +790,34 @@ def soc_dashboard(hours: int = 24, site: str = "", host: str = "", zone: str = "
             FROM soc_events WHERE {wh}
             ORDER BY {sev_ord}, ts DESC LIMIT 90""", args)
     else:
-        recent = db.q(f"""WITH app_ranked AS (
-            SELECT id, ts, source, log_type, subtype, observer, device_id, src_ip, dst_ip, src_port, dst_port,
-                src_zone, dst_zone, src_country, app, url_category, rule, threat_name, username, severity, action, bytes,
-                {sev_ord} AS sr,
-                ROW_NUMBER() OVER (PARTITION BY COALESCE(NULLIF(app,''), log_type), {sev_ord} ORDER BY ts DESC) AS app_rn
-            FROM soc_events WHERE {wh}
+        cols_sel = """id, ts, source, log_type, subtype, observer, device_id, src_ip, dst_ip, src_port, dst_port,
+            src_zone, dst_zone, src_country, app, url_category, rule, threat_name, username, severity, action, bytes"""
+        recent = db.q(f"""WITH bounded AS (
+            (SELECT {cols_sel}, 1 AS sr FROM soc_events WHERE {wh} AND severity='critical' ORDER BY ts DESC LIMIT 150)
+            UNION ALL
+            (SELECT {cols_sel}, 2 AS sr FROM soc_events WHERE {wh} AND severity='high' ORDER BY ts DESC LIMIT 150)
+            UNION ALL
+            (SELECT {cols_sel}, 3 AS sr FROM soc_events WHERE {wh} AND severity='medium' ORDER BY ts DESC LIMIT 120)
+            UNION ALL
+            (SELECT {cols_sel}, 4 AS sr FROM soc_events WHERE {wh} AND severity NOT IN ('critical','high','medium') ORDER BY ts DESC LIMIT 90)
+        ),
+        app_ranked AS (
+            SELECT *,
+                ROW_NUMBER() OVER (PARTITION BY COALESCE(NULLIF(app,''), log_type), sr ORDER BY ts DESC) AS app_rn
+            FROM bounded
         ),
         sev_balanced AS (
             SELECT *,
                 ROW_NUMBER() OVER (PARTITION BY sr ORDER BY ts DESC) AS sev_rn
             FROM app_ranked WHERE app_rn <= 12
         )
-        SELECT id, ts, source, log_type, subtype, observer, device_id, src_ip, dst_ip, src_port, dst_port,
-            src_zone, dst_zone, src_country, app, url_category, rule, threat_name, username, severity, action, bytes
+        SELECT {cols_sel}
         FROM sev_balanced
         WHERE (sr = 1 AND sev_rn <= 30)
            OR (sr = 2 AND sev_rn <= 25)
            OR (sr = 3 AND sev_rn <= 20)
            OR (sr = 4 AND sev_rn <= 15)
-        ORDER BY sr, ts DESC LIMIT 90""", args)
+        ORDER BY sr, ts DESC LIMIT 90""", args * 4)
 
     # Top Threat highlight & Top Firewalls for Hero topology card
     top_threat_row = db.q1(f"""SELECT COALESCE(NULLIF(threat_name,''), NULLIF(rule,''), app, log_type) AS name,
@@ -796,13 +853,8 @@ def soc_dashboard(hours: int = 24, site: str = "", host: str = "", zone: str = "
         item["triage_status"] = tmap.get(item["fp"], "open")
     recent = enriched_recent
 
-    # Facets for dropdowns
-    hosts = [r["observer"] for r in db.q("SELECT DISTINCT observer FROM soc_events WHERE ts >= now() - (%s * interval '1 hour') AND observer <> '' ORDER BY 1 LIMIT 80", (max(hours, 168),))]
-    zones = [r["z"] for r in db.q("""SELECT DISTINCT z FROM (
-        SELECT src_zone z FROM soc_events WHERE ts >= now() - (%s * interval '1 hour') AND src_zone <> ''
-        UNION SELECT dst_zone z FROM soc_events WHERE ts >= now() - (%s * interval '1 hour') AND dst_zone <> ''
-    ) t ORDER BY 1 LIMIT 60""", (max(hours, 168), max(hours, 168)))]
-    actions = [r["action"] for r in db.q("SELECT DISTINCT lower(action) action FROM soc_events WHERE ts >= now() - (%s * interval '1 hour') AND action <> '' ORDER BY 1 LIMIT 30", (max(hours, 168),))]
+    # Facets for dropdowns (cached 60s)
+    hosts, zones, actions = _soc_facets(hours)
 
     # Ingestion health & EPS average
     eps_live = current_eps()
@@ -1015,6 +1067,7 @@ def soc_sample_seed(request: Request, u=A):
                 "action": "auth-failed" if is_fail else "allow", "bytes": rng.randint(2000, 500000), "raw": f"SAMPLE PAN-OS GLOBALPROTECT {usr}",
             })
     store_batch(rows)
+    _clear_soc_cache()
     audit(request, "soc.sample.seed", f"{len(rows)} events")
     return {"ok": True, "inserted": len(rows)}
 
@@ -1022,6 +1075,7 @@ def soc_sample_seed(request: Request, u=A):
 @router.delete("/soc/sample")
 def soc_sample_clear(request: Request, u=A):
     db.ex("DELETE FROM soc_events WHERE source='sample'")
+    _clear_soc_cache()
     audit(request, "soc.sample.clear")
     return {"ok": True}
 
@@ -1519,7 +1573,27 @@ def soc_analyst_queue(hours: int = 24, category: str = "security", q: str = "", 
         extra_w.append("(observer ILIKE %s OR src_ip ILIKE %s OR dst_ip ILIKE %s OR app ILIKE %s OR threat_name ILIKE %s OR rule ILIKE %s)")
         extra_p.extend([pat] * 6)
     extra_sql = (" AND " + " AND ".join(extra_w)) if extra_w else ""
-    rows = db.q(f"""WITH grouped AS (
+    q_cols = """id, ts, log_type, subtype, observer, src_ip, dst_ip, dst_port, src_zone, dst_zone, src_country,
+        app, url_category, rule, threat_name, username, severity, action"""
+    rows = db.q(f"""WITH candidate_pool AS (
+        (SELECT {q_cols}
+         FROM soc_events
+         WHERE ts >= now() - (%s * interval '1 hour')
+           AND log_type = ANY(%s)
+           AND severity IN ('critical','high')
+           {extra_sql}
+         ORDER BY ts DESC LIMIT 2500)
+        UNION ALL
+        (SELECT {q_cols}
+         FROM soc_events
+         WHERE ts >= now() - (%s * interval '1 hour')
+           AND log_type = ANY(%s)
+           AND severity NOT IN ('critical','high')
+           AND (severity = 'medium' OR lower(action) = ANY(%s) OR lower(action) LIKE '%%fail%%' OR log_type IN ('threat','url'))
+           {extra_sql}
+         ORDER BY ts DESC LIMIT 2000)
+    ),
+    grouped AS (
         SELECT
             max(id) AS id,
             min(ts) AS first_ts,
@@ -1538,17 +1612,13 @@ def soc_analyst_queue(hours: int = 24, category: str = "security", q: str = "", 
               WHEN severity='medium' THEN 8
               ELSE 9
             END AS prio_rank
-        FROM soc_events
-        WHERE ts >= now() - (%s * interval '1 hour')
-          AND log_type = ANY(%s)
-          AND (severity IN ('critical','high','medium') OR lower(action) = ANY(%s) OR lower(action) LIKE '%%fail%%' OR log_type IN ('threat','url'))
-          {extra_sql}
+        FROM candidate_pool
         GROUP BY log_type, subtype, observer, src_ip, dst_ip, dst_port, src_zone, dst_zone, src_country,
                  app, url_category, rule, threat_name, username, severity, action
     )
     SELECT * FROM grouped
     ORDER BY prio_rank ASC, hits DESC, last_ts DESC
-    LIMIT %s""", [hours, types, list(DENY_ACTIONS)] + extra_p + [min(limit, 100)])
+    LIMIT %s""", [hours, types] + extra_p + [hours, types, list(DENY_ACTIONS)] + extra_p + [min(limit, 100)])
     items = []
     fps = []
     for r in rows:

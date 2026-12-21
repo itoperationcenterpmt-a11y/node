@@ -325,6 +325,10 @@ CREATE INDEX IF NOT EXISTS soc_events_ts ON soc_events(ts DESC);
 CREATE INDEX IF NOT EXISTS soc_events_type_ts ON soc_events(log_type, ts DESC);
 CREATE INDEX IF NOT EXISTS soc_events_sev_ts ON soc_events(severity, ts DESC);
 CREATE INDEX IF NOT EXISTS soc_events_obs_ts ON soc_events(observer, ts DESC);
+CREATE INDEX IF NOT EXISTS soc_events_src_ip_ts ON soc_events(src_ip, ts DESC) WHERE src_ip <> '';
+CREATE INDEX IF NOT EXISTS soc_events_sample_ts ON soc_events(ts DESC) WHERE source = 'sample';
+CREATE INDEX IF NOT EXISTS soc_events_gp_user_ts ON soc_events(username, ts DESC) WHERE log_type = 'globalprotect' AND username <> '';
+CREATE INDEX IF NOT EXISTS soc_events_prio_ts ON soc_events(ts DESC) WHERE severity IN ('critical','high','medium');
 CREATE TABLE IF NOT EXISTS soc_triage (
   fp text PRIMARY KEY,
   status text NOT NULL DEFAULT 'open' CHECK (status IN ('open','reviewed','escalated','false_positive')),

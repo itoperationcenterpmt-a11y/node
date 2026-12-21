@@ -168,6 +168,103 @@
     return raw(`<div class="soc-tbars">${bars}</div><div class="soc-taxes mono">${ticks}</div>`);
   };
 
+  const trendSvgTvHtml = (trends, hiddenSet = new Set(), logScale = false, hours = 24) => {
+    const emptyBox = msg => ({
+      peak: "No data",
+      body: raw(`<div class="soc-tv-chart-box"><div class="soc-empty-sm" style="margin:auto">${esc(msg)}</div></div>`),
+    });
+    if (!trends || !trends.length) return emptyBox(t("No trend telemetry in this time range yet"));
+    const keys = ["critical", "high", "medium", "low"].filter(k => !hiddenSet.has(k));
+    if (!keys.length) return emptyBox(t("All severity series hidden — click a severity to show"));
+
+    let buckets = trends;
+    if (buckets.length > 8) {
+      const step = Math.ceil(buckets.length / 8);
+      const merged = [];
+      for (let i = 0; i < buckets.length; i += step) {
+        const chunk = buckets.slice(i, i + step);
+        merged.push({
+          t: chunk[chunk.length - 1].t,
+          critical: chunk.reduce((a, x) => a + (x.critical || 0), 0),
+          high: chunk.reduce((a, x) => a + (x.high || 0), 0),
+          medium: chunk.reduce((a, x) => a + (x.medium || 0), 0),
+          low: chunk.reduce((a, x) => a + (x.low || 0), 0),
+        });
+      }
+      buckets = merged;
+    }
+    const vals = buckets.map(r => keys.reduce((a, k) => a + (r[k] || 0), 0));
+    const maxRaw = Math.max(1, ...vals);
+    const peakIdx = vals.indexOf(maxRaw);
+    const peakTm = new Date(buckets[peakIdx].t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+    const avgVal = Math.round(vals.reduce((a, b) => a + b, 0) / Math.max(1, vals.length));
+    const niceStep = v => {
+      const p = Math.pow(10, Math.floor(Math.log10(Math.max(1, v))));
+      const f = v / p;
+      return (f <= 1.2 ? 1.2 : f <= 1.6 ? 1.6 : f <= 2 ? 2 : f <= 2.4 ? 2.4 : f <= 3 ? 3 : f <= 4 ? 4 : f <= 5 ? 5 : f <= 6 ? 6 : f <= 8 ? 8 : 10) * p;
+    };
+    const yMax = Math.max(4, niceStep(maxRaw * 1.1));
+    const fmtY = v => v >= 1_000_000 ? (v / 1_000_000).toFixed(1) + "M" : v >= 1000 ? (v / 1000).toFixed(v % 1000 === 0 ? 0 : 1) + "k" : String(Math.round(v));
+
+    const W = 400, plotTop = 36, plotBot = 332, plotH = plotBot - plotTop, plotL = 44, plotR = 388;
+    const gridLines = [0, 0.25, 0.5, 0.75, 1].map(frac => {
+      const y = plotBot - frac * plotH;
+      const val = yMax * frac;
+      const line = frac === 0
+        ? `<line x1="${plotL}" y1="${y.toFixed(1)}" x2="${plotR}" y2="${y.toFixed(1)}" stroke="#2a333b" stroke-width="1.2"/>`
+        : `<line x1="${plotL}" y1="${y.toFixed(1)}" x2="${plotR}" y2="${y.toFixed(1)}" stroke="#1e252b" stroke-width="1" stroke-dasharray="4 4"/>`;
+      return `${line}<text x="${plotL - 8}" y="${(y + 4).toFixed(1)}" fill="#6d7b88" font-size="11.5" font-family="ui-monospace,monospace" text-anchor="end">${fmtY(val)}</text>`;
+    }).join("");
+
+    const n = buckets.length;
+    const slotW = (plotR - plotL - 16) / Math.max(1, n);
+    const barW = Math.min(44, Math.max(18, Math.floor(slotW * 0.62)));
+    const logMax = Math.log10(yMax + 1);
+    const barsSvg = buckets.map((r, i) => {
+      const v = vals[i];
+      const frac = v <= 0 ? 0 : logScale ? (Math.log10(v + 1) / Math.max(0.001, logMax)) : (v / yMax);
+      const h = v <= 0 ? 4 : Math.max(8, Math.round(frac * plotH));
+      const x = plotL + 8 + i * slotW + (slotW - barW) / 2;
+      const y = plotBot - h;
+      const cx = x + barW / 2;
+      const hasCrit = !hiddenSet.has("critical") && (r.critical || 0) > 0;
+      const isPeak = i === peakIdx && v > 0;
+      const fill = v <= 0 ? "#242b31"
+        : hasCrit ? "url(#socTvBarCrit)"
+        : isPeak ? "url(#socTvBarPeak)"
+        : frac >= 0.55 ? "url(#socTvBarMid)" : "url(#socTvBarLow)";
+      const lblCol = hasCrit ? "#f87171" : isPeak ? "#e8ff75" : frac >= 0.55 ? "#c7e457" : "#9fb268";
+      const tm = new Date(r.t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+      const tip = `${tm} · Total: ${num(v)} (Crit ${num(r.critical || 0)}, High ${num(r.high || 0)}, Med ${num(r.medium || 0)}, Low ${num(r.low || 0)})`;
+      return `<g class="soc-tv-bgrp"><title>${esc(tip)}</title>
+        <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW}" height="${h}" rx="8" fill="${fill}" class="soc-tv-brect"/>
+        <text x="${cx.toFixed(1)}" y="${Math.max(18, y - 9).toFixed(1)}" fill="${lblCol}" font-size="${isPeak ? 12.5 : 11.5}" font-weight="${isPeak ? 700 : 600}" text-anchor="middle" font-family="ui-monospace,monospace">${fmtCompact(v)}</text>
+        <text x="${cx.toFixed(1)}" y="356" fill="${isPeak ? "#ffffff" : "#8b98a5"}" font-size="11.5" font-weight="${isPeak ? 600 : 400}" text-anchor="middle" font-family="ui-monospace,monospace">${tm}</text>
+      </g>`;
+    }).join("");
+
+    const bucketHrs = Math.max(1, Math.round(hours / Math.max(1, n)));
+    return {
+      peak: `Peak ${num(maxRaw)} · ${peakTm}`,
+      body: raw(`<div class="soc-tv-chart-box">
+        <svg viewBox="0 0 ${W} 372" class="soc-tv-chart-svg" preserveAspectRatio="xMidYMid meet">
+          <defs>
+            <linearGradient id="socTvBarPeak" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#e3ff59"/><stop offset="100%" stop-color="#a8c934"/></linearGradient>
+            <linearGradient id="socTvBarMid" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#bad648"/><stop offset="100%" stop-color="#7c922c"/></linearGradient>
+            <linearGradient id="socTvBarLow" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#879c3a"/><stop offset="100%" stop-color="#536124"/></linearGradient>
+            <linearGradient id="socTvBarCrit" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#f87171"/><stop offset="100%" stop-color="#b91c1c"/></linearGradient>
+          </defs>
+          ${gridLines}
+          ${barsSvg}
+        </svg>
+        <div class="soc-tv-chart-foot">
+          <span>Window: Last ${hours}h (${bucketHrs}h buckets)</span>
+          <span class="mono">Avg: ${num(avgVal)} / bucket</span>
+        </div>
+      </div>`),
+    };
+  };
+
   NODE.pages.soc = async v => {
     const f = NODE.F.soc = Object.assign({ hours: 24, site: "", host: "", zone: "", action: "", q: "" }, NODE.F.soc || {});
     const savedRef = lsGet("node.soc.refresh");
@@ -212,8 +309,11 @@
     const isAdmin = S.user?.role === "admin";
     const canOpNow = S.user && S.user.role !== "viewer";
     let clockTimer = null;
+    let iqItems = [];
+    let iqLoading = true;
+    let drawSeq = 0;
 
-    v.innerHTML = `<div class="soc-shell soc-neo" id="socShell"></div>`;
+    v.innerHTML = `<div class="soc-shell soc-neo" id="socShell"><div class="skel-wrap"><div class="skel-row"><div class="skel" style="height:78px"></div><div class="skel" style="height:78px"></div><div class="skel" style="height:78px"></div><div class="skel" style="height:78px"></div></div><div class="skel" style="height:260px"></div></div></div>`;
     const shell = $("#socShell", v);
 
     const startClock = () => {
@@ -239,13 +339,21 @@
     const isFs = () => document.fullscreenElement === shell || shell.classList.contains("is-fs");
     const updateSlideProg = () => {
       const bar = $("#socSlideProg", shell);
-      if (bar) bar.style.width = `${Math.min(100, (slideElapsedMs / (slideDurSec * 1000)) * 100).toFixed(1)}%`;
+      if (bar) bar.style.width = `${Math.min(100, Math.max(0, 100 - (slideElapsedMs / (slideDurSec * 1000)) * 100)).toFixed(1)}%`;
       const ind = $("#socSlideInd", shell);
       if (ind) ind.textContent = `Slide ${slideIdx + 1} / ${SLIDES.length}`;
       const pbd = $("#socPauseBd", shell);
-      if (pbd) pbd.hidden = !(slideAuto && slideHover);
+      if (pbd) {
+        pbd.hidden = false;
+        pbd.className = "soc-tv-pause mono " + (!slideAuto ? "is-paused" : slideHover ? "is-hover" : "is-play");
+        const pTxt = $("#socPauseTxt", pbd);
+        if (pTxt) pTxt.textContent = !slideAuto ? "Paused" : slideHover ? "Paused on Hover" : "Auto Playing";
+      }
       const tg = $("#socSlideTg", shell);
-      if (tg) tg.innerHTML = !slideAuto ? `▶ Auto: <b>OFF</b>` : `⏸ Auto: <b>${slideDurSec}s</b>`;
+      const remSec = Math.max(1, Math.ceil((slideDurSec * 1000 - slideElapsedMs) / 1000));
+      if (tg) tg.innerHTML = !slideAuto
+        ? `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#f97343" stroke-width="2.2"><polygon points="6 4 20 12 6 20 6 4"/></svg><span>Auto: <b>OFF</b></span>`
+        : `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#d9f94b" stroke-width="2.2"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg><span>Auto: <b>${remSec}s</b></span>`;
     };
     const fitTvSlide2Rows = () => {
       if (!isFs() || slideIdx !== 1) return;
@@ -556,13 +664,17 @@
     const draw = async (force = false) => {
       if (busy && !force) return;
       busy = true;
+      const mySeq = ++drawSeq;
       try {
-        const [d, qRes] = await Promise.all([
-          api(`/soc/dashboard?${qs()}`),
-          api(`/soc/analyst/queue?hours=${f.hours}&category=security&limit=30`).catch(() => ({ items: [] })),
-        ]);
+        // Load Incident Queue asynchronously so it never blocks Live Monitoring dashboard rendering
+        if (!iqItems.length) iqLoading = true;
+        const qPromise = api(`/soc/analyst/queue?hours=${f.hours}&category=security&limit=30`)
+          .then(res => res?.items || [])
+          .catch(() => null);
+
+        const d = await api(`/soc/dashboard?${qs()}`);
+        if (!v.isConnected || mySeq !== drawSeq) return;
         lastData = d;
-        const iqItems = qRes?.items || [];
         const nowTime = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
         lastSyncStr = nowTime;
         countdownSec = refreshSec;
@@ -705,6 +817,9 @@
             && (it.severity === "critical" || it.severity === "high")
             && /^(allow|allowed|alert)$/i.test(it.action || "");
           const list = iqItems.slice(0, maxItems);
+          if (iqLoading && !list.length) {
+            return html`<div class="soca-empty"><i class="spin"></i><span>Loading queue…</span></div>`;
+          }
           return list.length ? list.map(it => {
             const risky = isRisky(it);
             const sn = sevNorm(it.severity);
@@ -782,28 +897,230 @@
         `;
         };
 
-        shell.innerHTML = html`
-          <!-- TV MODE TOP BAR (Visible only in Fullscreen / TV Mode) -->
-          <div class="soc-slide-bar" id="socSlideBar">
-            <div class="soc-slide-prog"><i id="socSlideProg"></i></div>
-            <div class="row" style="gap:12px;flex-wrap:wrap">
-              <span class="mono soc-brand-word">Panorama<b style="color:var(--soc-lime)">SOC</b></span>
-              <span class="soc-tv-ind mono" id="socSlideInd">Slide ${slideIdx + 1} / ${SLIDES.length}</span>
-              <span class="soc-tv-pause mono" id="socPauseBd" hidden>⏸ Paused on Hover</span>
-              <span class="soc-live-tag"><i class="soc-dot-p live"></i>Live <b class="mono soc-live-clk">${nowTime}</b> WIB</span>
-            </div>
-            <div class="row" style="gap:6px;flex-wrap:wrap">
-              <div class="soc-slide-tabs">
-                ${SLIDES.map(s => html`<button type="button" class="soc-stab ${s.id === slideIdx ? "on" : ""}" data-sgo="${s.id}">${s.id + 1}. ${s.label}</button>`)}
+        const renderTvQueueCards = (maxItems = 9) => {
+          const list = iqItems.slice(0, maxItems);
+          if (iqLoading && !list.length) {
+            return html`<div class="soca-empty"><i class="spin"></i><span>Loading queue…</span></div>`;
+          }
+          return list.length ? list.map(it => {
+            const sn = sevNorm(it.severity);
+            const sm = SEV_META[sn] || SEV_META.low;
+            const hasFlow = Boolean(it.src_ip || it.dst_ip);
+            const tm = new Date(it.last_ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+            const fw = (it.observer || it.branch || "-").replace(/-FW\d+.*$/i, "").slice(0, 18);
+            return html`
+              <div class="soc-tv-qcard click" data-q-open="${it.id}" title="Open in Threat Analyst (L2)">
+                <div class="soc-tv-qtop">
+                  <div class="row" style="gap:7px">
+                    <span class="soc-tv-qsev" style="color:${sm.color};background:${sm.bg}">${sm.label}</span>
+                    <span class="soc-tv-qcnt mono">${num(it.hits)}×</span>
+                  </div>
+                  <span class="soc-tv-qtm mono">${tm}</span>
+                </div>
+                <div class="soc-tv-qttl">${it.threat_name || it.rule || it.log_type}</div>
+                <div class="soc-tv-qbot mono">
+                  <span class="soc-tv-qflow">${hasFlow ? `${it.src_ip || "-"} → ${it.dst_ip || "-"}` : (it.observer || "-")}</span>
+                  <span class="soc-tv-qfw">${fw}</span>
+                </div>
+              </div>`;
+          }) : html`<div class="soc-empty-sm">No priority incidents in queue</div>`;
+        };
+
+        const tvTrend = trendSvgTvHtml(tr, trendHidden, trendLogScale, f.hours);
+        const totalAppEv = (d.top_apps || []).reduce((a, x) => a + (x.n || 0), 0);
+        const primaryApp = (d.top_apps || [])[0]?.app || "—";
+        const primaryVector = /globalprotect|vpn/i.test(primaryApp) ? "VPN / Auth Portal"
+          : /panos-system/i.test(primaryApp) ? "VPN / System Auth"
+          : /web|ssl|http/i.test(primaryApp) ? "Web / TLS Edge"
+          : /dns/i.test(primaryApp) ? "DNS / Resolver"
+          : primaryApp;
+        const hiCritTotal = (k.critical || 0) + (k.high || 0);
+        const topThrPct = hiCritTotal > 0 ? Math.min(100, Math.round(((topThr.n || 0) / hiCritTotal) * 100)) : 0;
+        const topGwName = (d.top_firewalls?.[0]?.observer || d.vpn?.users?.[0]?.observer || "Panorama").replace(/-FW\d+.*$/i, "").slice(0, 18);
+
+        const renderTvAppCards = () => {
+          const apps = (d.top_apps || []).slice(0, 3);
+          if (!apps.length) return html`<div class="soc-empty-sm">No App-ID telemetry</div>`;
+          const icons = [
+            `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>`,
+            `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>`,
+            `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"/></svg>`,
+          ];
+          const styles = [
+            { bg: "rgba(45,212,191,.12)", col: "#2dd4bf", bar: "linear-gradient(90deg,#14b8a6,#2dd4bf)" },
+            { bg: "rgba(226,232,240,.08)", col: "#e2e8f0", bar: "linear-gradient(90deg,#cbd5e1,#f8fafc)" },
+            { bg: "rgba(148,163,184,.10)", col: "#94a3b8", bar: "#94a3b8" },
+          ];
+          return apps.map((a, idx) => {
+            const stA = styles[idx] || styles[2];
+            const share = totalAppEv > 0 ? ((a.n / totalAppEv) * 100) : 0;
+            const shareTxt = share > 0 && share < 0.1 ? "< 0.1% of hits" : `${share.toFixed(1)}% of hits`;
+            const wPct = Math.max(3, Math.round((a.n / maxApp) * 100));
+            return html`
+              <div class="soc-tv-appcard click" data-kq="app:${a.app}">
+                <div class="soc-tv-app-hd">
+                  <div class="row" style="gap:10px;min-width:0">
+                    <div class="soc-ic-row" style="background:${stA.bg};color:${stA.col}">${raw(icons[idx] || icons[2])}</div>
+                    <div style="min-width:0">
+                      <div class="soc-tv-app-nm mono">${a.app}</div>
+                      <div class="soc-tv-app-sub">${shareTxt}</div>
+                    </div>
+                  </div>
+                  <span class="soc-tv-app-val mono">${num(a.n)}</span>
+                </div>
+                <div class="soc-tv-pbar"><i style="width:${wPct}%;background:${stA.bar}"></i></div>
+              </div>`;
+          });
+        };
+
+        const renderTvUrlCol = () => {
+          const urls = (d.url_categories || []).slice(0, 5);
+          if (urls.length) {
+            return html`
+              <div class="soc-tv-url-box">
+                <div class="soc-tv-url-list">
+                  ${urls.map((u, idx) => html`
+                    <div class="soc-tv-url-item click" data-kq="url:${u.category}">
+                      <div class="soc-tv-url-top">
+                        <span class="soc-tv-url-nm">${u.category}</span>
+                        <b class="mono">${num(u.n)}</b>
+                      </div>
+                      <div class="soc-tv-pbar sm"><i style="width:${Math.max(6, Math.round((u.n / maxUrl) * 100))}%;background:${idx === 0 ? "#2dd4bf" : "#94a3b8"}"></i></div>
+                    </div>`)}
+                </div>
+                <div class="soc-tv-url-foot">
+                  <div><span>Categories</span><b class="mono">${urls.length}</b></div>
+                  <div><span>URL Profile</span><b>Active</b></div>
+                </div>
+              </div>`;
+          }
+          return html`
+            <div class="soc-tv-url-box is-empty">
+              <div class="soc-tv-url-center">
+                <div class="soc-tv-url-ic">
+                  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+                </div>
+                <div class="soc-tv-url-ttl">No Blocked URLs</div>
+                <p class="soc-tv-url-desc">No blocked URL categories triggered in the last ${f.hours}h.</p>
               </div>
-              <button type="button" class="soc-pill soc-btn-ic" id="socSlidePrev" title="Previous slide">◀</button>
-              <button type="button" class="soc-pill soc-btn-ic" id="socSlideNext" title="Next slide">▶</button>
-              <button type="button" class="soc-pill soc-btn-sm" id="socSlideTg"></button>
-              <select id="socSlideDur" class="soc-pill soc-btn-sm" aria-label="Slide duration">
+              <div class="soc-tv-url-foot">
+                <div><span>Malware / C2</span><b class="mono" style="color:#2dd4bf">0</b></div>
+                <div><span>Phishing</span><b class="mono" style="color:#2dd4bf">0</b></div>
+                <div><span>URL Profile</span><b>Active</b></div>
+              </div>
+            </div>`;
+        };
+
+        const renderTvKpiCards = () => html`
+          <div class="soc-tv-card soc-tv-kpi click" data-kq="severity:critical OR severity:high">
+            <div class="soc-tv-kpi-top">
+              <span>Total Threat Alerts</span>
+              <div class="soc-ic-kpi" style="background:rgba(217,249,75,.10);color:#d9f94b">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/></svg>
+              </div>
+            </div>
+            <div class="soc-tv-kpi-bot">
+              <div class="soc-tv-kpi-num">${num(k.threats)}</div>
+              <div class="soc-tv-kpi-sub">
+                ${k.threats_delta != null ? html`<b style="color:#d9f94b">${fmtDelta(k.threats_delta)}</b><span>·</span>` : ""}<span>${num(k.critical)} critical</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="soc-tv-card soc-tv-kpi click" data-kq="action:deny OR action:drop OR action:block-url OR action:reset-both">
+            <div class="soc-tv-kpi-top">
+              <span>Traffic Denied / Drop</span>
+              <div class="soc-ic-kpi" style="background:rgba(45,212,191,.12);color:#2dd4bf">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+              </div>
+            </div>
+            <div class="soc-tv-kpi-bot">
+              <div class="soc-tv-kpi-num">${num(k.denied)}</div>
+              <div class="soc-tv-kpi-sub"><b style="color:#2dd4bf">${deniedPct}% blocked</b><span>·</span><span>policy enforced</span></div>
+            </div>
+          </div>
+
+          <div class="soc-tv-card soc-tv-kpi click" data-kq="category:globalprotect OR action:auth-failed">
+            <div class="soc-tv-kpi-top">
+              <span>Failed Auth / VPN</span>
+              <div class="soc-ic-kpi" style="background:rgba(249,115,67,.14);color:#f97343">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg>
+              </div>
+            </div>
+            <div class="soc-tv-kpi-bot">
+              <div class="soc-tv-kpi-num">${num(k.failed_auth)}</div>
+              <div class="soc-tv-kpi-sub"><b style="color:#f97343">${k.failed_auth >= 500 ? "High" : k.failed_auth > 0 ? "Active" : "Normal"}</b><span>·</span><span>${num(d.vpn.tunnels_fail)} source IPs</span></div>
+            </div>
+          </div>
+
+          <div class="soc-tv-card soc-tv-kpi click" data-kq="severity:critical OR severity:high">
+            <div class="soc-tv-kpi-top">
+              <span>High &amp; Critical Active</span>
+              <div class="soc-ic-kpi" style="background:rgba(239,68,68,.14);color:#f87171">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+              </div>
+            </div>
+            <div class="soc-tv-kpi-bot">
+              <div class="soc-tv-kpi-num">${num(hiCritTotal)}</div>
+              <div class="soc-tv-kpi-sub"><b style="color:#f87171">${num(k.critical)} crit</b><span>·</span><b style="color:#f97343">${num(k.high)} high</b><span>·</span><span>${num(k.medium || 0)} med</span></div>
+            </div>
+          </div>
+        `;
+
+        shell.innerHTML = html`
+          <!-- TV MODE TOP BAR (Visible only in Fullscreen / TV Mode — 60px Full HD Wallboard Bar) -->
+          <div class="soc-slide-bar" id="socSlideBar">
+            <div class="soc-tv-hdr-l">
+              <div class="soc-tv-brand">
+                <div class="soc-tv-brand-ic">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#d9f94b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+                </div>
+                <div>
+                  <div class="soc-tv-brand-nm">Panorama<b style="color:#d9f94b">SOC</b></div>
+                  <div class="soc-tv-brand-sub">TV WALLBOARD · 1080P</div>
+                </div>
+              </div>
+              <div class="soc-tv-vdiv"></div>
+              <div class="soc-tv-ind mono">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+                <span id="socSlideInd">Slide ${slideIdx + 1} / ${SLIDES.length}</span>
+              </div>
+              <div class="soc-tv-pause mono is-play" id="socPauseBd">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
+                <span id="socPauseTxt">Auto Playing</span>
+              </div>
+              <div class="soc-tv-clk-pill">
+                <i class="soc-dot-p live"></i>
+                <span class="mute">Live</span>
+                <b class="mono soc-live-clk">${nowTime}</b>
+                <span class="mute">WIB</span>
+              </div>
+            </div>
+            <div class="soc-tv-hdr-r">
+              <div class="soc-slide-tabs">
+                ${SLIDES.map(s => html`<button type="button" class="soc-stab ${s.id === slideIdx ? "on" : ""}" data-sgo="${s.id}">
+                  ${s.id === 0
+                    ? raw('<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>')
+                    : raw('<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>')}
+                  <span>${s.id + 1}. ${s.label}</span>
+                </button>`)}
+              </div>
+              <button type="button" class="soc-tv-sqbtn" id="socSlidePrev" title="Previous slide">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m15 18-6-6 6-6"/></svg>
+              </button>
+              <button type="button" class="soc-tv-sqbtn" id="socSlideNext" title="Next slide">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 18 6-6-6-6"/></svg>
+              </button>
+              <button type="button" class="soc-tv-ctlbtn" id="socSlideTg"></button>
+              <select id="socSlideDur" class="soc-tv-ctlbtn" aria-label="Slide duration">
                 ${[10, 15, 20, 30].map(sec => html`<option value="${sec}" ${slideDurSec === sec ? "selected" : ""}>${sec}s</option>`)}
               </select>
-              <button type="button" class="soc-pill soc-btn-exit" id="socTvExit">${ic("close")}Exit TV</button>
+              <button type="button" class="soc-tv-exitbtn" id="socTvExit">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M18 6 6 18M6 6l12 12"/></svg>
+                <span>Exit TV</span>
+              </button>
             </div>
+            <div class="soc-slide-prog"><i id="socSlideProg"></i></div>
           </div>
 
           <!-- NORMAL MODE CONTENT (Clean & Simple Layout) -->
@@ -1012,11 +1329,11 @@
                 <div class="soc-feed-hd">
                   <div class="row" style="gap:8px">
                     <h2>Incident Queue</h2>
-                    <span class="soc-cnt-pill mono">${iqItems.length}</span>
+                    <span class="soc-cnt-pill mono" id="socIqCnt">${iqItems.length}</span>
                   </div>
                   <span class="soc-stream-lbl"><i class="soc-dot-p live"></i>L2 triage</span>
                 </div>
-                <div class="soca-qlist-neo soc-iq-list">
+                <div class="soca-qlist-neo soc-iq-list" id="socIqList">
                   ${renderIncidentQueueCards(20)}
                 </div>
                 <button type="button" class="soc-view-all" id="socOpenAnalyst">Open Threat Analyst (${iqItems.length}) →</button>
@@ -1029,109 +1346,199 @@
             </section>
           </div>
 
-          <!-- ==================== TV MODE: 2-SLIDE 100VH DECK ==================== -->
+          <!-- ==================== TV MODE: 2-SLIDE 100VH DECK (1920x1080 OPTIMIZED) ==================== -->
           <!-- SLIDE 1: 1-Screen Fitted Dashboard + Incident Queue -->
           <section class="soc-tv-slide1 soc-pane" data-pane="0">
             <div class="soc-tv-s1-grid">
               <div class="soc-tv-s1-left">
-                <div class="soc-tv-kpis">${renderKpiCards()}</div>
+                <div class="soc-tv-kpis">${renderTvKpiCards()}</div>
 
                 <div class="soc-tv-mid">
-                  <div class="soc-tile soc-tv-analytics">
-                    <div class="soc-tile-hd">
-                      <h2>Threat Analytics (${f.hours}h)</h2>
+                  <div class="soc-tv-card soc-tv-analytics">
+                    <div class="soc-tv-phd">
+                      <div class="row" style="gap:12px">
+                        <div class="soc-ic-panel" style="background:rgba(217,249,75,.10);color:#d9f94b">
+                          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/></svg>
+                        </div>
+                        <div>
+                          <h2>Threat Analytics (${f.hours}h)</h2>
+                          <p>Severity distribution, top blocked applications &amp; URL filtering</p>
+                        </div>
+                      </div>
                       <div class="soc-tleg">
                         ${[
-                          ["critical", "Critical", "#ff5c5c"],
-                          ["high", "High", "var(--soc-lime)"],
-                          ["medium", "Medium", "#e5c15a"],
-                          ["low", "Low", "#8fb4ff"],
+                          ["critical", "Critical", "#ef4444"],
+                          ["high", "High", "#f97343"],
+                          ["medium", "Medium", "#facc15"],
+                          ["low", "Low", "#60a5fa"],
                         ].map(([sk, sl, sc]) => html`<button type="button" class="soc-tleg-btn ${trendHidden.has(sk) ? "off" : ""}" data-sev-toggle="${sk}"><i style="background:${sc}"></i>${sl}</button>`)}
                       </div>
                     </div>
+
                     <div class="soc-tv-an-grid">
                       <div class="soc-tv-an-col">
-                        <div class="soc-sub-hd"><span>Severity Trend</span></div>
-                        <div class="soc-trend-box tv" id="socTrendBoxTv">${trendBarsHtml(tr, trendHidden, trendLogScale)}</div>
+                        <div class="soc-tv-subhd">
+                          <span>Severity Trend</span>
+                          <span class="soc-tv-peak mono" id="socTvPeak">${tvTrend.peak}</span>
+                        </div>
+                        <div class="soc-tv-trend-wrap" id="socTrendBoxTv">${tvTrend.body}</div>
                       </div>
-                      <div class="soc-tv-an-col">
-                        <div class="soc-sub-hd"><span>Top App-ID (blocked)</span></div>
-                        <div class="soc-bar-list">${renderAppRows(6)}</div>
+
+                      <div class="soc-tv-an-div"></div>
+
+                      <div class="soc-tv-an-col soc-tv-app-col">
+                        <div>
+                          <div class="soc-tv-subhd">
+                            <span>Top App-ID (blocked)</span>
+                            <span class="soc-tv-subcnt mono">${(d.top_apps || []).length} active</span>
+                          </div>
+                          <div class="soc-tv-applist">${renderTvAppCards()}</div>
+                        </div>
+                        <div class="soc-tv-app-sum">
+                          <div>
+                            <div class="soc-tv-sum-k">TOTAL APP EVENTS</div>
+                            <div class="soc-tv-sum-v mono">${num(totalAppEv)}</div>
+                          </div>
+                          <div style="text-align:right">
+                            <div class="soc-tv-sum-k2">Primary Vector</div>
+                            <div class="soc-tv-sum-v2">${primaryVector}</div>
+                          </div>
+                        </div>
                       </div>
+
+                      <div class="soc-tv-an-div"></div>
+
                       <div class="soc-tv-an-col">
-                        <div class="soc-sub-hd"><span>Blocked URL Categories</span></div>
-                        <div class="soc-bar-list">${renderUrlRows(6)}</div>
+                        <div class="soc-tv-subhd"><span>Blocked URL</span></div>
+                        ${renderTvUrlCol()}
                       </div>
                     </div>
                   </div>
 
-                  <div class="soc-tile soc-tv-topthr">
-                    <div class="soc-tt-hd">
-                      <span class="row" style="gap:7px">
-                        <svg viewBox="0 0 24 24" stroke="var(--soc-lime)"><path d="M12 2l8 4v6c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6z"/><path d="M12 8v4M12 16h.01"/></svg>
-                        Top Threat
-                      </span>
-                      <span class="soc-tt-zone">Zone: ${topThr.zone || "untrust"}</span>
+                  <div class="soc-tv-card soc-tv-topthr">
+                    <div class="soc-tv-tt-top">
+                      <div class="soc-tv-phd compact">
+                        <div class="row" style="gap:10px">
+                          <div class="soc-ic-panel" style="background:rgba(217,249,75,.10);color:#d9f94b">
+                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+                          </div>
+                          <h2>Top Threat</h2>
+                        </div>
+                        <span class="soc-tv-zone-pill">Zone: <b>${topThr.zone || "external"}</b></span>
+                      </div>
+
+                      <div class="soc-tv-sigbox">
+                        <div class="soc-tv-siglbl">
+                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#f97343" stroke-width="2.2"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+                          <span>DOMINANT SIGNATURE</span>
+                        </div>
+                        <div class="soc-tv-signm" title="${topThr.name}">${topThr.name}</div>
+                        <div class="soc-tv-sigmeta">${num(d.vpn.tunnels_fail)} unique source IPs · ${primaryApp}</div>
+                      </div>
+
+                      <div class="soc-tv-tt-big">
+                        <div class="row" style="gap:12px;align-items:baseline">
+                          <span class="soc-tv-tt-num">${num(topThr.n)}</span>
+                          <span class="soc-tv-tt-badge" style="color:${topThrSev.color};background:${topThrSev.bg};border-color:${topThrSev.color}55">${topThrSev.label}</span>
+                        </div>
+                        <div class="soc-tv-tt-sub">${topThrPct}% of active high-priority alerts in ${f.hours}h</div>
+                      </div>
+
+                      <div class="soc-tv-sev-grid">
+                        <div class="soc-tv-sev-tile ${k.critical > 0 ? "is-crit" : ""}"><span><i style="background:#ef4444"></i>Crit</span><b>${num(k.critical)}</b></div>
+                        <div class="soc-tv-sev-tile ${k.high > 0 ? "is-high" : ""}"><span><i style="background:#f97343"></i>High</span><b>${num(k.high)}</b></div>
+                        <div class="soc-tv-sev-tile"><span><i style="background:#facc15"></i>Med</span><b>${num(k.medium || 0)}</b></div>
+                        <div class="soc-tv-sev-tile"><span><i style="background:#60a5fa"></i>Low</span><b>${num(k.low || 0)}</b></div>
+                      </div>
                     </div>
-                    <p class="soc-tt-nm">${topThr.name}</p>
-                    <div class="soc-tt-metric">
-                      <span class="thin soc-tt-num">${num(topThr.n)}</span>
-                      <span class="soc-tt-sev" style="color:${topThrSev.color}">${topThrSev.label}</span>
-                    </div>
-                    <div class="soc-tv-sev-mini">
-                      <span><i style="background:#ff5c5c"></i>Crit <b>${fmtCompact(k.critical)}</b></span>
-                      <span><i style="background:#ff8a5c"></i>High <b>${fmtCompact(k.high)}</b></span>
-                      <span><i style="background:#e5c15a"></i>Med <b>${fmtCompact(k.medium || 0)}</b></span>
-                      <span><i style="background:#8fb4ff"></i>Low <b>${fmtCompact(k.low || 0)}</b></span>
-                    </div>
-                    <button type="button" class="soc-lime-btn" id="socTvGoFeed">Open Live Feed →</button>
+
+                    <button type="button" class="soc-tv-cta-btn" id="socTvGoFeed">
+                      <span>Open Live Feed</span>
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
+                    </button>
                   </div>
                 </div>
 
                 <div class="soc-tv-bot">
-                  <div class="soc-tile soc-stat-tile tv">
-                    <div class="soc-tile-hd">
-                      <span class="soc-stat-ttl"><svg viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>Log Ingestion</span>
-                      <span class="soc-chip" style="border-color:rgba(59,227,180,.4);color:var(--soc-teal)">${stHealthTxt}</span>
-                    </div>
-                    <div class="soc-tv-stat-row">
-                      <div class="soc-big-metric"><span class="thin">${num(st.eps, 1)}</span><span class="soc-unit">EPS · avg ${num(st.eps_avg, 2)}</span></div>
-                      <div class="soc-tv-prog-col">
-                        <div class="soc-prog-meta"><span>Firewalls reporting</span><b class="mono">${st.firewalls_reporting} / ${st.firewalls_total}</b></div>
-                        <div class="soc-bar-track"><i style="width:${fwPct}%;background:var(--soc-teal)"></i></div>
-                        <div class="soc-tile-foot">${fmtCompact(k.total_events)} events in last ${f.hours}h</div>
+                  <div class="soc-tv-card soc-tv-bstat">
+                    <div class="soc-tv-bstat-hd">
+                      <div class="row" style="gap:10px">
+                        <div class="soc-ic-panel" style="background:rgba(45,212,191,.12);color:#2dd4bf">
+                          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg>
+                        </div>
+                        <h3>Log Ingestion</h3>
                       </div>
+                      <span class="soc-tv-status-pill ${st.state === "error" ? "is-err" : "is-ok"}"><i></i>${stHealthTxt}</span>
+                    </div>
+                    <div class="soc-tv-bstat-mid">
+                      <div class="soc-tv-bmetric">
+                        <b>${num(st.eps, 1)}</b>
+                        <span class="soc-tv-bunit">EPS</span>
+                        <span class="soc-tv-bavg mono">avg ${num(st.eps_avg, 2)}</span>
+                      </div>
+                      <div class="soc-tv-bprog">
+                        <div class="soc-tv-bprog-hd">
+                          <span>Firewalls reporting</span>
+                          <b class="mono">${st.firewalls_reporting} <span class="mute">/ ${st.firewalls_total}</span></b>
+                        </div>
+                        <div class="soc-tv-pbar lg"><i style="width:${fwPct}%;background:linear-gradient(90deg,#14b8a6,#2dd4bf)"></i></div>
+                      </div>
+                    </div>
+                    <div class="soc-tv-bstat-foot">
+                      <span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#2dd4bf" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/></svg><b class="mono">${num(k.total_events)}</b> events in last ${f.hours}h</span>
+                      <span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#8b98a5" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>Syslog Pipeline: Real-time</span>
                     </div>
                   </div>
 
-                  <div class="soc-tile soc-stat-tile tv">
-                    <div class="soc-tile-hd">
-                      <span class="soc-stat-ttl"><svg viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>GlobalProtect &amp; IPSec</span>
-                      <span class="soc-chip" style="border-color:rgba(217,245,100,.45);color:var(--soc-lime)">${d.vpn.tunnels_up > 0 ? `${num(d.vpn.tunnels_up)} GW up` : "Standby"}</span>
-                    </div>
-                    <div class="soc-tv-stat-row">
-                      <div class="soc-big-metric"><span class="thin">${num(d.vpn.active_users)}</span><span class="soc-unit">active VPN ${d.vpn.active_users === 1 ? "user" : "users"}</span></div>
-                      <div class="soc-tv-prog-col">
-                        <div class="soc-prog-meta"><span>Auth success rate</span><b class="mono">${vpnSuccessPct}%</b></div>
-                        <div class="soc-bar-track"><i style="width:${Math.min(100, Math.round(vpnSuccessPct))}%;background:var(--soc-bar-fg)"></i></div>
-                        <div class="soc-tile-foot">${num(d.vpn.tunnels_fail)} failed source IPs</div>
+                  <div class="soc-tv-card soc-tv-bstat">
+                    <div class="soc-tv-bstat-hd">
+                      <div class="row" style="gap:10px">
+                        <div class="soc-ic-panel" style="background:rgba(217,249,75,.10);color:#d9f94b">
+                          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+                        </div>
+                        <h3>GlobalProtect &amp; IPSec</h3>
                       </div>
+                      <span class="soc-tv-status-pill is-lime"><i></i>${d.vpn.tunnels_up > 0 ? `${num(d.vpn.tunnels_up)} GW up` : "Standby"}</span>
+                    </div>
+                    <div class="soc-tv-bstat-mid">
+                      <div class="soc-tv-bmetric">
+                        <b>${num(d.vpn.active_users)}</b>
+                        <span class="soc-tv-bunit">active VPN ${d.vpn.active_users === 1 ? "user" : "users"}</span>
+                      </div>
+                      <div class="soc-tv-bprog">
+                        <div class="soc-tv-bprog-hd">
+                          <span>Auth success rate</span>
+                          <b class="mono">${vpnSuccessPct}%</b>
+                        </div>
+                        <div class="soc-tv-pbar lg"><i style="width:${Math.min(100, Math.round(vpnSuccessPct))}%;background:linear-gradient(90deg,#cbd5e1,#ffffff)"></i></div>
+                      </div>
+                    </div>
+                    <div class="soc-tv-bstat-foot">
+                      <span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#f97343" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg><b class="mono" style="color:#f97343">${num(d.vpn.tunnels_fail)}</b> failed source IPs</span>
+                      <span class="mono"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#8b98a5" stroke-width="2"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/></svg>GW: ${topGwName}</span>
                     </div>
                   </div>
                 </div>
               </div>
 
-              <!-- TV SLIDE 1 RIGHT: INCIDENT QUEUE -->
-              <aside class="soc-tile soc-tv-s1-queue">
-                <div class="soc-feed-hd" style="flex:none">
-                  <div class="row" style="gap:8px">
+              <!-- TV SLIDE 1 RIGHT: INCIDENT QUEUE (452px on 1920x1080) -->
+              <aside class="soc-tv-card soc-tv-s1-queue">
+                <div class="soc-tv-qhd">
+                  <div class="row" style="gap:10px">
+                    <div class="soc-ic-panel" style="background:rgba(249,115,67,.14);color:#f97343">
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>
+                    </div>
                     <h2>Incident Queue</h2>
-                    <span class="soc-cnt-pill mono">${iqItems.length}</span>
+                    <span class="soc-tv-qbadge mono" id="socTvIqCnt">${iqItems.length}</span>
                   </div>
-                  <span class="soc-stream-lbl"><i class="soc-dot-p live"></i>L2</span>
+                  <span class="soc-tv-l2pill"><i></i>L2</span>
                 </div>
-                <div class="soca-qlist-neo soc-tv-iq-list">
-                  ${renderIncidentQueueCards(15)}
+                <div class="soc-tv-iq-list" id="socTvIqList">
+                  ${renderTvQueueCards(9)}
+                </div>
+                <div class="soc-tv-qfoot">
+                  <span id="socTvIqFoot">Showing top ${Math.min(9, iqItems.length)} of ${iqItems.length} active</span>
+                  <button type="button" class="soc-tv-qall" id="socTvIqAll">View all →</button>
                 </div>
               </aside>
             </div>
@@ -1149,16 +1556,33 @@
         $("#socTvExit", shell).onclick = () => toggleFs(0);
         $("#socOpenAnalyst", shell)?.addEventListener("click", () => { location.hash = "#/socanalyst" });
         $("#socTvGoFeed", shell)?.addEventListener("click", () => { slideIdx = 1; applySlide(); startSlideTimer() });
+        $("#socTvIqAll", shell)?.addEventListener("click", () => { slideIdx = 1; applySlide(); startSlideTimer() });
         $("#socOpenTriageBtn", shell)?.addEventListener("click", () => {
           const bf = $("#socBottomFeed", shell);
           if (bf) bf.scrollIntoView({ behavior: "smooth", block: "start" });
           else if (sortedSideFeed.length) openEventDrawer(sortedSideFeed[0]);
         });
-        $$("[data-q-open]", shell).forEach(el => el.onclick = () => {
+        const bindQueueOpen = () => $$("[data-q-open]", shell).forEach(el => el.onclick = () => {
           if (document.fullscreenElement) { try { document.exitFullscreen() } catch { } }
           shell.classList.remove("is-fs");
           (NODE.F.socanalyst ||= {}).event_id = +el.dataset.qOpen;
           location.hash = "#/socanalyst";
+        });
+        bindQueueOpen();
+        qPromise.then(items => {
+          if (!v.isConnected || mySeq !== drawSeq) return;
+          iqLoading = false;
+          if (items) iqItems = items;
+          const cnt = String(iqItems.length);
+          const c1 = $("#socIqCnt", shell), c2 = $("#socTvIqCnt", shell), btnA = $("#socOpenAnalyst", shell);
+          if (c1) c1.textContent = cnt;
+          if (c2) c2.textContent = cnt;
+          if (btnA) btnA.textContent = `Open Threat Analyst (${cnt}) →`;
+          const l1 = $("#socIqList", shell), l2 = $("#socTvIqList", shell), ft = $("#socTvIqFoot", shell);
+          if (l1) l1.innerHTML = html`${renderIncidentQueueCards(20)}`.s;
+          if (l2) l2.innerHTML = html`${renderTvQueueCards(9)}`.s;
+          if (ft) ft.textContent = `Showing top ${Math.min(9, iqItems.length)} of ${iqItems.length} active`;
+          bindQueueOpen();
         });
         $("#socSlidePrev", shell).onclick = () => { slideIdx = (slideIdx + SLIDES.length - 1) % SLIDES.length; applySlide(); startSlideTimer() };
         $("#socSlideNext", shell).onclick = () => { slideIdx = (slideIdx + 1) % SLIDES.length; applySlide(); startSlideTimer() };
@@ -1177,9 +1601,12 @@
         const redrawTrend = () => {
           const htm = trendBarsHtml(tr, trendHidden, trendLogScale).s;
           const tb = $("#socTrendBox", shell);
-          const tbTv = $("#socTrendBoxTv", shell);
           if (tb) tb.innerHTML = htm;
-          if (tbTv) tbTv.innerHTML = htm;
+          const tvT = trendSvgTvHtml(tr, trendHidden, trendLogScale, f.hours);
+          const tbTv = $("#socTrendBoxTv", shell);
+          if (tbTv) tbTv.innerHTML = tvT.body.s;
+          const pkTv = $("#socTvPeak", shell);
+          if (pkTv) pkTv.textContent = tvT.peak;
         };
         $$("[data-sev-toggle]", shell).forEach(b => b.onclick = () => {
           const sk = b.dataset.sevToggle;
@@ -1915,14 +2342,26 @@
       renderResult();
     };
 
+    let qSeq = 0;
     const loadQueue = async () => {
+      const mySeq = ++qSeq;
       loadingQueue = true;
       newCritCount = 0;
+      renderPage();
       const p = new URLSearchParams({ hours: String(st.hours), category: st.category || "security", limit: "45" });
       if (st.q) p.set("q", st.q);
-      queueData = await api(`/soc/analyst/queue?${p}`);
-      knownCritIds = new Set((queueData.items || []).filter(x => x.severity === "critical").map(x => x.id));
-      loadingQueue = false;
+      try {
+        const res = await api(`/soc/analyst/queue?${p}`);
+        if (!v.isConnected || mySeq !== qSeq) return;
+        queueData = res;
+        knownCritIds = new Set((queueData.items || []).filter(x => x.severity === "critical").map(x => x.id));
+      } catch (er) {
+        if (!v.isConnected || mySeq !== qSeq) return;
+        fail(er);
+      } finally {
+        if (mySeq === qSeq) loadingQueue = false;
+      }
+      if (!v.isConnected || mySeq !== qSeq) return;
       if (st.event_id) {
         selId = st.event_id;
         st.event_id = null;
@@ -1933,7 +2372,7 @@
         analysis = null;
       }
       renderPage();
-      if (selId && st.tab === "queue") await runAnalyze({ event_id: selId });
+      if (selId && st.tab === "queue") runAnalyze({ event_id: selId });
     };
 
     const checkNewCritical = async () => {
