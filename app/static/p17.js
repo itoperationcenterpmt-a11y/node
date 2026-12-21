@@ -229,33 +229,60 @@ NODE.pages.geomap = async v => {
   const openSiteModal = (preset = {}) => {
     if (!canEdit) return;
     const allSites = data.sites || [];
-    const unmapped = allSites.filter(s => s.lat == null || s.lon == null);
+    const unmapped = allSites
+      .filter(s => (s.lat == null || s.lon == null) && s.name && s.name.toLowerCase() !== "default")
+      .sort((a, b) => (b.devices || 0) - (a.devices || 0) || a.name.localeCompare(b.name));
     const mapped = allSites.filter(s => s.lat != null && s.lon != null);
     const isEdit = !!preset.isEdit;
+    const presetInUnm = !isEdit && preset.name && unmapped.some(s => s.name === preset.name);
+    const initSel = !isEdit ? (presetInUnm ? preset.name : (!preset.name && unmapped.length ? unmapped[0].name : "")) : (preset.name || "");
+    const initSite = initSel ? siteBy()[initSel] : null;
+    const matchCity = nm => {
+      const nl = (nm || "").toLowerCase().replace(/^(branch|cabang|kawasan|terminal|pelabuhan|ho)\s+/i, "").trim();
+      if (!nl || nl.length < 3) return null;
+      return ID_CITIES.find(([c]) => {
+        const parts = c.toLowerCase().split(/\s*\/\s*/);
+        return parts.some(p => nl.includes(p) || p.includes(nl));
+      }) || null;
+    };
+    const initCity = !isEdit && initSel && preset.lat == null ? matchCity(initSel) : null;
+    const initReg = preset.region || initSite?.region || (initCity ? initCity[3] : "");
+    const initCode = preset.code || initSite?.code || "";
+    const initLat = preset.lat != null ? Number(preset.lat).toFixed(4) : (initCity ? Number(initCity[1]).toFixed(4) : "");
+    const initLon = preset.lon != null ? Number(preset.lon).toFixed(4) : (initCity ? Number(initCity[2]).toFixed(4) : "");
+    const useSelect = !isEdit && unmapped.length > 0 && (!preset.name || presetInUnm);
+
     const m = openModalFs(html`
       <div class="row" style="margin-bottom:10px">
         <h3 style="margin:0">${isEdit ? t("Edit branch location") : t("Add branch location")}</h3>
         <button type="button" class="btn sm right" data-act="closeModal">${ic("close")}</button>
       </div>
       <form id="gmsf">
-        ${!isEdit && unmapped.length ? html`
-          <label class="f">
-            <span>${t("Pick existing unmapped site")} <small class="mute">(${t("optional")})</small></span>
-            <select id="gmUnm"><option value="">— ${t("Create new branch location")} —</option>${unmapped.map(s => html`<option value="${s.name}" ${preset.name === s.name ? "selected" : ""}>${s.name}${s.devices ? ` (${s.devices} ${t("devices")})` : ""}</option>`)}</select>
-          </label>` : ""}
         <div class="topo-form-row">
-          <label class="f"><span>${t("Branch name")}</span><input name="name" id="gmName" value="${preset.name || ""}" placeholder="Branch Surabaya, Head Office…" required ${isEdit ? "readonly" : ""}></label>
+          <label class="f">
+            <span>${t("Branch name")}${!isEdit && unmapped.length ? html` <small class="mute">(${unmapped.length} ${t("from Asset Inventory")})</small>` : ""}</span>
+            ${useSelect ? html`
+              <select name="name" id="gmName" required>
+                ${unmapped.map(s => html`<option value="${s.name}" ${initSel === s.name ? "selected" : ""}>${s.name}${s.devices ? ` (${s.devices} ${t("devices")})` : ""}</option>`)}
+                <option value="__custom__">— ${t("Other / custom branch name")} —</option>
+              </select>
+              <input id="gmNameCustom" placeholder="Branch Surabaya, Head Office…" style="margin-top:6px" hidden>
+            ` : html`
+              <input name="name" id="gmName" value="${preset.name || ""}" placeholder="Branch Surabaya, Head Office…" required ${isEdit ? "readonly" : ""}>
+              ${!isEdit && !unmapped.length ? html`<small class="mute">${t("All Asset Inventory locations are already on the map.")}</small>` : ""}
+            `}
+          </label>
           <label class="f"><span>${t("Indonesia city preset")} <small class="mute">(${t("optional")})</small></span>
             <select id="gmCity"><option value="">— ${t("Choose city")} —</option>${ID_CITIES.filter(([, , , reg]) => mapScope === "full" || (reg !== "Maluku" && reg !== "Papua")).map(([c, la, lo, reg]) => html`<option value="${la},${lo},${reg}">${c}</option>`)}</select>
           </label>
         </div>
         <div class="topo-form-row">
-          <label class="f"><span>${t("Region")}</span><input name="region" id="gmReg" value="${preset.region || ""}" placeholder="Sumatera, Jawa, Kalimantan…"></label>
-          <label class="f"><span>${t("Code")} <small class="mute">(${t("optional")})</small></span><input name="code" value="${preset.code || ""}" placeholder="HO, SBY, MDN…" maxlength="12"></label>
+          <label class="f"><span>${t("Region")}</span><input name="region" id="gmReg" value="${initReg}" placeholder="Sumatera, Jawa, Kalimantan…"></label>
+          <label class="f"><span>${t("Code")} <small class="mute">(${t("optional")})</small></span><input name="code" id="gmCode" value="${initCode}" placeholder="HO, SBY, MDN…" maxlength="12"></label>
         </div>
         <div class="topo-form-row">
-          <label class="f"><span>Latitude</span><input name="lat" id="gmLat" type="number" step="0.0001" min="-12.5" max="8" value="${preset.lat != null ? Number(preset.lat).toFixed(4) : ""}" placeholder="-6.2088" required></label>
-          <label class="f"><span>Longitude</span><input name="lon" id="gmLon" type="number" step="0.0001" min="94" max="142.5" value="${preset.lon != null ? Number(preset.lon).toFixed(4) : ""}" placeholder="106.8456" required></label>
+          <label class="f"><span>Latitude</span><input name="lat" id="gmLat" type="number" step="0.0001" min="-12.5" max="8" value="${initLat}" placeholder="-6.2088" required></label>
+          <label class="f"><span>Longitude</span><input name="lon" id="gmLon" type="number" step="0.0001" min="94" max="142.5" value="${initLon}" placeholder="106.8456" required></label>
         </div>
         <div class="row" style="margin:-2px 0 10px">
           <button type="button" class="btn sm" id="gmPickBtn">${ic("pin")}${t("Pick coordinates on map")}</button>
@@ -281,22 +308,47 @@ NODE.pages.geomap = async v => {
         </div>
       </form>
     `);
-    $("#gmUnm", m)?.addEventListener("change", e => {
-      if (!e.target.value) return;
-      const s = siteBy()[e.target.value];
-      $("#gmName", m).value = e.target.value;
-      if (s?.region) $("#gmReg", m).value = s.region;
-    });
+    const getBranchName = () => {
+      const selEl = $("#gmName", m), cusEl = $("#gmNameCustom", m);
+      if (selEl?.tagName === "SELECT" && selEl.value === "__custom__") return (cusEl?.value || "").trim();
+      return (selEl?.value || "").trim();
+    };
+    if (useSelect) {
+      $("#gmName", m).addEventListener("change", e => {
+        const val = e.target.value;
+        const cusEl = $("#gmNameCustom", m);
+        if (val === "__custom__") {
+          cusEl.hidden = false;
+          cusEl.required = true;
+          cusEl.focus();
+          return;
+        }
+        cusEl.hidden = true;
+        cusEl.required = false;
+        const s = siteBy()[val];
+        const mc = matchCity(val);
+        $("#gmReg", m).value = s?.region || (mc ? mc[3] : "");
+        if ($("#gmCode", m)) $("#gmCode", m).value = s?.code || "";
+        if (mc && preset.lat == null) {
+          $("#gmLat", m).value = Number(mc[1]).toFixed(4);
+          $("#gmLon", m).value = Number(mc[2]).toFixed(4);
+        }
+      });
+    }
     $("#gmCity", m)?.addEventListener("change", e => {
       if (!e.target.value) return;
       const [la, lo, reg] = e.target.value.split(",");
       $("#gmLat", m).value = (+la).toFixed(4);
       $("#gmLon", m).value = (+lo).toFixed(4);
       if (!$("#gmReg", m).value) $("#gmReg", m).value = reg || "";
-      if (!$("#gmName", m).value) $("#gmName", m).value = "Branch " + e.target.selectedOptions[0].textContent.split(" / ")[0];
+      const nmEl = $("#gmName", m);
+      if (nmEl && nmEl.tagName === "INPUT" && !nmEl.value) {
+        nmEl.value = "Branch " + e.target.selectedOptions[0].textContent.split(" / ")[0];
+      }
     });
     $("#gmPickBtn", m).onclick = () => {
       const draft = Object.fromEntries(new FormData($("#gmsf", m)));
+      draft.name = getBranchName();
       draft.isEdit = isEdit;
       m.remove();
       pickMode = { draft };
@@ -306,12 +358,14 @@ NODE.pages.geomap = async v => {
     $("#gmsf", m).onsubmit = async e => {
       e.preventDefault();
       const fd = Object.fromEntries(new FormData(e.target));
+      const bName = getBranchName();
+      if (!bName) return toast(t("Enter a branch name"), true);
       const lat = parseFloat(fd.lat), lon = parseFloat(fd.lon);
       if (isNaN(lat) || isNaN(lon)) return toast(t("Enter valid coordinates"), true);
       try {
-        await post("/map/sites", { name: fd.name.trim(), region: (fd.region || "").trim(), code: (fd.code || "").trim(), lat, lon });
-        if (fd.connect_to && fd.connect_to !== fd.name.trim()) {
-          await post("/map/links", { a_site: fd.name.trim(), b_site: fd.connect_to, link_type: fd.link_type || "sdwan", label: "" });
+        await post("/map/sites", { name: bName, region: (fd.region || "").trim(), code: (fd.code || "").trim(), lat, lon });
+        if (fd.connect_to && fd.connect_to !== bName) {
+          await post("/map/links", { a_site: bName, b_site: fd.connect_to, link_type: fd.link_type || "sdwan", label: "" });
         }
         m.remove();
         loadSites();
@@ -666,8 +720,7 @@ NODE.pages.geomap = async v => {
     /* Orient every link consistently Hub -> Branch (so animated flow never runs backwards) */
     const pairCount = {}, pairSeen = {};
     activeLinks.forEach(l => { const k = `${l.a}||${l.b}`; pairCount[k] = (pairCount[k] || 0) + 1 });
-    const fsBoost = (document.fullscreenElement === $("#gmcard", v) || $("#gmcard", v)?.classList.contains("is-fs")) ? 1.18 : 1;
-    const invK = Math.max(0.45, Math.min(1.5, (1 / Math.sqrt(vp.k)) * fsBoost));
+    const invK = Math.max(0.45, Math.min(1.35, 1 / Math.sqrt(vp.k)));
 
     const orientedLinks = activeLinks.map((l, li) => {
       const sa = SMap[l.a], sb = SMap[l.b];
@@ -713,7 +766,7 @@ NODE.pages.geomap = async v => {
       </g>`;
     }).join("");
 
-    /* Single dot per site + 8-direction anti-overlap label solver */
+    /* Always-visible compact labels with tight proximity & strict anti-overlap solver */
     const labelPos = {};
     if (showLabels) {
       const boxArea = (a, b) => {
@@ -726,48 +779,58 @@ NODE.pages.geomap = async v => {
         return [px - pr, py - pr, px + pr, py + pr];
       });
       const placedBoxes = [];
-      /* Place labels for down/hub sites first, then north-to-south so clusters fan cleanly */
+      /* Place labels for down/hub sites first, then north-to-south, west-to-east so clusters fan cleanly */
       const labelOrder = [...mapped].sort((a, b) =>
         (b.down > 0 ? 1 : 0) - (a.down > 0 ? 1 : 0) ||
         (isHub(b) ? 1 : 0) - (isHub(a) ? 1 : 0) ||
-        pinPts[a.name][1] - pinPts[b.name][1]
+        pinPts[a.name][1] - pinPts[b.name][1] ||
+        pinPts[a.name][0] - pinPts[b.name][0]
       );
       labelOrder.forEach(s => {
         const [x, y] = pinPts[s.name];
         const r = isHub(s) ? 8.5 : 6.5;
         const shortName = s.name.replace(/^Branch\s+/i, "").replace(/^Kawasan\s+/i, "");
-        const w = Math.max(36, shortName.length * 6.3 + 8);
-        const h = 13;
+        const w = Math.max(28, shortName.length * 5.2 + 6);
+        const h = 10.5;
         const cands = [
-          { dx: 0, dy: r + 15, anc: "middle", far: false },
-          { dx: 0, dy: -(r + 8), anc: "middle", far: false },
-          { dx: r + 9, dy: 3.5, anc: "start", far: false },
-          { dx: -(r + 9), dy: 3.5, anc: "end", far: false },
-          { dx: r + 8, dy: -(r + 5), anc: "start", far: false },
-          { dx: -(r + 8), dy: -(r + 5), anc: "end", far: false },
-          { dx: r + 8, dy: r + 14, anc: "start", far: false },
-          { dx: -(r + 8), dy: r + 14, anc: "end", far: false },
-          { dx: r + 24, dy: -12, anc: "start", far: true },
-          { dx: -(r + 24), dy: -12, anc: "end", far: true },
-          { dx: r + 24, dy: 18, anc: "start", far: true },
-          { dx: -(r + 24), dy: 18, anc: "end", far: true },
+          /* Tight ring 1: right next to the dot (8 directions) */
+          { dx: 0, dy: r + 11.5, anc: "middle", far: false },
+          { dx: 0, dy: -(r + 5.5), anc: "middle", far: false },
+          { dx: r + 6.5, dy: 3, anc: "start", far: false },
+          { dx: -(r + 6.5), dy: 3, anc: "end", far: false },
+          { dx: r + 5.5, dy: -(r + 3), anc: "start", far: false },
+          { dx: -(r + 5.5), dy: -(r + 3), anc: "end", far: false },
+          { dx: r + 5.5, dy: r + 10.5, anc: "start", far: false },
+          { dx: -(r + 5.5), dy: r + 10.5, anc: "end", far: false },
+          /* Compact ring 2: slightly further for dense clusters (short leader line) */
+          { dx: 0, dy: -(r + 16), anc: "middle", far: true },
+          { dx: 0, dy: r + 22, anc: "middle", far: true },
+          { dx: r + 15, dy: -8, anc: "start", far: true },
+          { dx: -(r + 15), dy: -8, anc: "end", far: true },
+          { dx: r + 15, dy: 14, anc: "start", far: true },
+          { dx: -(r + 15), dy: 14, anc: "end", far: true },
+          { dx: r + 18, dy: 3, anc: "start", far: true },
+          { dx: -(r + 18), dy: 3, anc: "end", far: true },
+          /* Ring 3 fallback for extreme clusters */
+          { dx: r + 22, dy: -16, anc: "start", far: true },
+          { dx: -(r + 22), dy: -16, anc: "end", far: true },
+          { dx: r + 22, dy: 22, anc: "start", far: true },
+          { dx: -(r + 22), dy: 22, anc: "end", far: true },
         ];
         let best = cands[0], bestScore = Infinity, bestBox = null;
         for (let ci = 0; ci < cands.length; ci++) {
           const c = cands[ci];
           const x0 = c.anc === "middle" ? x + (c.dx - w / 2) * invK : c.anc === "start" ? x + c.dx * invK : x + (c.dx - w) * invK;
           const x1 = x0 + w * invK;
-          const y0 = y + (c.dy - h + 2) * invK, y1 = y + (c.dy + 3) * invK;
-          const box = [x0 - 2 * invK, y0 - 1.5 * invK, x1 + 2 * invK, y1 + 1.5 * invK];
-          let pen = ci * 0.25 + (c.far ? 6 : 0);
-          for (const pb of pinBoxes) pen += boxArea(box, pb) * 6;
-          for (const lb of placedBoxes) pen += boxArea(box, lb) * 10;
-          if (x0 < 6 || x1 > bnd.w - 6 || y0 < 6 || y1 > bnd.h - 6) pen += 500;
+          const y0 = y + (c.dy - h + 1.5) * invK, y1 = y + (c.dy + 2) * invK;
+          const box = [x0 - 2.2 * invK, y0 - 1.8 * invK, x1 + 2.2 * invK, y1 + 1.8 * invK];
+          const distPen = Math.hypot(c.dx, c.dy) * 0.18 + (c.far ? 4 : 0) + ci * 0.08;
+          let pen = distPen;
+          for (const pb of pinBoxes) pen += boxArea(box, pb) * 35;
+          for (const lb of placedBoxes) pen += boxArea(box, lb) * 60;
+          if (x0 < 4 || x1 > bnd.w - 4 || y0 < 4 || y1 > bnd.h - 4) pen += 800;
           if (pen < bestScore) { bestScore = pen; best = c; bestBox = box }
-          if (pen < 1.2) break;
-        }
-        if (bestScore >= 120 && vp.k < 1.8 && s.down === 0 && !(s.degraded > 0) && !isHub(s) && sel !== s.name) {
-          return; /* suppress overlapping low-priority healthy label at low zoom; shows automatically when zooming in */
+          if (pen < distPen + 0.01 && !c.far) break;
         }
         labelPos[s.name] = best;
         if (bestBox) placedBoxes.push(bestBox);
@@ -1189,33 +1252,39 @@ NODE.renderSiteMapWidget = async (b, c) => {
   const placedBoxes = [], labelPos = {};
   const labelOrder = [...sites].sort((a, b2) => (b2.down > 0 ? 1 : 0) - (a.down > 0 ? 1 : 0) || (isHub(b2) ? 1 : 0) - (isHub(a) ? 1 : 0) || pinPts[a.name][1] - pinPts[b2.name][1]);
   labelOrder.forEach(s => {
-    const [x, y] = pinPts[s.name], r = isHub(s) ? 9 : 7;
+    const [x, y] = pinPts[s.name], r = isHub(s) ? 8.5 : 6.5;
     const shortName = s.name.replace(/^Branch\s+/i, "").replace(/^Kawasan\s+/i, "");
-    const w = Math.max(36, shortName.length * 6.3 + 8), h = 13;
+    const w = Math.max(28, shortName.length * 5.2 + 6), h = 10.5;
     const cands = [
-      { dx: 0, dy: r + 15, anc: "middle", far: false },
-      { dx: 0, dy: -(r + 8), anc: "middle", far: false },
-      { dx: r + 9, dy: 3.5, anc: "start", far: false },
-      { dx: -(r + 9), dy: 3.5, anc: "end", far: false },
-      { dx: r + 8, dy: -(r + 5), anc: "start", far: false },
-      { dx: -(r + 8), dy: -(r + 5), anc: "end", far: false },
-      { dx: r + 8, dy: r + 14, anc: "start", far: false },
-      { dx: -(r + 8), dy: r + 14, anc: "end", far: false },
+      { dx: 0, dy: r + 11.5, anc: "middle", far: false },
+      { dx: 0, dy: -(r + 5.5), anc: "middle", far: false },
+      { dx: r + 6.5, dy: 3, anc: "start", far: false },
+      { dx: -(r + 6.5), dy: 3, anc: "end", far: false },
+      { dx: r + 5.5, dy: -(r + 3), anc: "start", far: false },
+      { dx: -(r + 5.5), dy: -(r + 3), anc: "end", far: false },
+      { dx: r + 5.5, dy: r + 10.5, anc: "start", far: false },
+      { dx: -(r + 5.5), dy: r + 10.5, anc: "end", far: false },
+      { dx: 0, dy: -(r + 16), anc: "middle", far: true },
+      { dx: 0, dy: r + 22, anc: "middle", far: true },
+      { dx: r + 15, dy: -8, anc: "start", far: true },
+      { dx: -(r + 15), dy: -8, anc: "end", far: true },
+      { dx: r + 15, dy: 14, anc: "start", far: true },
+      { dx: -(r + 15), dy: 14, anc: "end", far: true },
     ];
     let best = cands[0], bestScore = Infinity, bestBox = null;
     for (let ci = 0; ci < cands.length; ci++) {
       const ca = cands[ci];
       const x0 = ca.anc === "middle" ? x + (ca.dx - w / 2) : ca.anc === "start" ? x + ca.dx : x + (ca.dx - w);
-      const x1 = x0 + w, y0 = y + (ca.dy - h + 2), y1 = y + (ca.dy + 3);
-      const box = [x0 - 2, y0 - 1.5, x1 + 2, y1 + 1.5];
-      let pen = ci * 0.25;
-      for (const pb of pinBoxes) pen += boxArea(box, pb) * 6;
-      for (const lb of placedBoxes) pen += boxArea(box, lb) * 10;
-      if (x0 < 6 || x1 > bnd.w - 6 || y0 < 6 || y1 > bnd.h - 6) pen += 500;
+      const x1 = x0 + w, y0 = y + (ca.dy - h + 1.5), y1 = y + (ca.dy + 2);
+      const box = [x0 - 2.2, y0 - 1.8, x1 + 2.2, y1 + 1.8];
+      const distPen = Math.hypot(ca.dx, ca.dy) * 0.18 + (ca.far ? 4 : 0) + ci * 0.08;
+      let pen = distPen;
+      for (const pb of pinBoxes) pen += boxArea(box, pb) * 35;
+      for (const lb of placedBoxes) pen += boxArea(box, lb) * 60;
+      if (x0 < 4 || x1 > bnd.w - 4 || y0 < 4 || y1 > bnd.h - 4) pen += 800;
       if (pen < bestScore) { bestScore = pen; best = ca; bestBox = box }
-      if (pen < 1.2) break;
+      if (pen < distPen + 0.01 && !ca.far) break;
     }
-    if (bestScore >= 120 && s.down === 0 && !(s.degraded > 0) && !isHub(s)) return;
     labelPos[s.name] = best;
     if (bestBox) placedBoxes.push(bestBox);
   });

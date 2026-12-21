@@ -339,7 +339,7 @@ td.wrap{white-space:normal}
 .gmap-pin .pin-radar.r2{animation-delay:.85s}
 .gmap-pin .pin-spec{opacity:.85;pointer-events:none}
 .gmap-pin .pin-bad-t{fill:#fff;font:800 9px/1 var(--f-mono);pointer-events:none}
-.gmap-pin .pin-lbl{fill:var(--gmap-lbl);font:600 10px/1 var(--f-body);paint-order:stroke;stroke:var(--gmap-lbl-halo);stroke-width:3.2px;stroke-linejoin:round;pointer-events:none}
+.gmap-pin .pin-lbl{fill:var(--gmap-lbl);font:600 8.5px/1 var(--f-body);paint-order:stroke;stroke:var(--gmap-lbl-halo);stroke-width:2.6px;stroke-linejoin:round;pointer-events:none}
 .gmap-pin .pin-ldr{stroke:rgba(148,163,184,.55);stroke-width:1;stroke-dasharray:2 2;pointer-events:none}
 .gmap-pin .pin-lbl.dn{fill:#fca5a5;font-weight:700}
 :root[data-theme=light] .gmap-pin .pin-lbl.dn{fill:#dc2626}
@@ -2414,7 +2414,7 @@ a.dwt:hover::after{opacity:1;transform:translate(1px,-1px)}
 
 /* Fullscreen Map Readability, Legend, Zoom Controls, Alert Box & Footer */
 .gmap-card:fullscreen .gmap-pin .pin-lbl,.gmap-card.is-fs .gmap-pin .pin-lbl{
-  font-size:11px;font-weight:700;stroke-width:3.6px;
+  font-size:9.5px;font-weight:600;stroke-width:2.8px;
 }
 .gmap-card:fullscreen .gmap-alert-box,.gmap-card.is-fs .gmap-alert-box{
   top:16px;right:20px;width:min(360px,calc(100vw - 40px));
