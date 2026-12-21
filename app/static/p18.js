@@ -168,7 +168,7 @@
     return raw(`<div class="soc-tbars">${bars}</div><div class="soc-taxes mono">${ticks}</div>`);
   };
 
-  const trendSvgTvHtml = (trends, hiddenSet = new Set(), logScale = false, hours = 24) => {
+  const trendSvgTvHtml = (trends, hiddenSet = new Set(), logScale = false, hours = 24, idPrefix = "socTv") => {
     const emptyBox = msg => ({
       peak: "No data",
       body: raw(`<div class="soc-tv-chart-box"><div class="soc-empty-sm" style="margin:auto">${esc(msg)}</div></div>`),
@@ -230,9 +230,9 @@
       const hasCrit = !hiddenSet.has("critical") && (r.critical || 0) > 0;
       const isPeak = i === peakIdx && v > 0;
       const fill = v <= 0 ? "#242b31"
-        : hasCrit ? "url(#socTvBarCrit)"
-        : isPeak ? "url(#socTvBarPeak)"
-        : frac >= 0.55 ? "url(#socTvBarMid)" : "url(#socTvBarLow)";
+        : hasCrit ? `url(#${idPrefix}BarCrit)`
+        : isPeak ? `url(#${idPrefix}BarPeak)`
+        : frac >= 0.55 ? `url(#${idPrefix}BarMid)` : `url(#${idPrefix}BarLow)`;
       const lblCol = hasCrit ? "#f87171" : isPeak ? "#e8ff75" : frac >= 0.55 ? "#c7e457" : "#9fb268";
       const tm = new Date(r.t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
       const tip = `${tm} · Total: ${num(v)} (Crit ${num(r.critical || 0)}, High ${num(r.high || 0)}, Med ${num(r.medium || 0)}, Low ${num(r.low || 0)})`;
@@ -249,10 +249,10 @@
       body: raw(`<div class="soc-tv-chart-box">
         <svg viewBox="0 0 ${W} 372" class="soc-tv-chart-svg" preserveAspectRatio="xMidYMid meet">
           <defs>
-            <linearGradient id="socTvBarPeak" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#e3ff59"/><stop offset="100%" stop-color="#a8c934"/></linearGradient>
-            <linearGradient id="socTvBarMid" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#bad648"/><stop offset="100%" stop-color="#7c922c"/></linearGradient>
-            <linearGradient id="socTvBarLow" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#879c3a"/><stop offset="100%" stop-color="#536124"/></linearGradient>
-            <linearGradient id="socTvBarCrit" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#f87171"/><stop offset="100%" stop-color="#b91c1c"/></linearGradient>
+            <linearGradient id="${idPrefix}BarPeak" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#e3ff59"/><stop offset="100%" stop-color="#a8c934"/></linearGradient>
+            <linearGradient id="${idPrefix}BarMid" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#bad648"/><stop offset="100%" stop-color="#7c922c"/></linearGradient>
+            <linearGradient id="${idPrefix}BarLow" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#879c3a"/><stop offset="100%" stop-color="#536124"/></linearGradient>
+            <linearGradient id="${idPrefix}BarCrit" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#f87171"/><stop offset="100%" stop-color="#b91c1c"/></linearGradient>
           </defs>
           ${gridLines}
           ${barsSvg}
@@ -926,7 +926,8 @@
           }) : html`<div class="soc-empty-sm">No priority incidents in queue</div>`;
         };
 
-        const tvTrend = trendSvgTvHtml(tr, trendHidden, trendLogScale, f.hours);
+        const tvTrend = trendSvgTvHtml(tr, trendHidden, trendLogScale, f.hours, "socTv");
+        const normTrend = trendSvgTvHtml(tr, trendHidden, trendLogScale, f.hours, "socNm");
         const totalAppEv = (d.top_apps || []).reduce((a, x) => a + (x.n || 0), 0);
         const primaryApp = (d.top_apps || [])[0]?.app || "—";
         const primaryVector = /globalprotect|vpn/i.test(primaryApp) ? "VPN / Auth Portal"
@@ -1067,289 +1068,17 @@
           </div>
         `;
 
-        shell.innerHTML = html`
-          <!-- TV MODE TOP BAR (Visible only in Fullscreen / TV Mode — 60px Full HD Wallboard Bar) -->
-          <div class="soc-slide-bar" id="socSlideBar">
-            <div class="soc-tv-hdr-l">
-              <div class="soc-tv-brand">
-                <div class="soc-tv-brand-ic">
-                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#d9f94b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
-                </div>
-                <div>
-                  <div class="soc-tv-brand-nm">Panorama<b style="color:#d9f94b">SOC</b></div>
-                  <div class="soc-tv-brand-sub">TV WALLBOARD · 1080P</div>
-                </div>
-              </div>
-              <div class="soc-tv-vdiv"></div>
-              <div class="soc-tv-ind mono">
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
-                <span id="socSlideInd">Slide ${slideIdx + 1} / ${SLIDES.length}</span>
-              </div>
-              <div class="soc-tv-pause mono is-play" id="socPauseBd">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
-                <span id="socPauseTxt">Auto Playing</span>
-              </div>
-              <div class="soc-tv-clk-pill">
-                <i class="soc-dot-p live"></i>
-                <span class="mute">Live</span>
-                <b class="mono soc-live-clk">${nowTime}</b>
-                <span class="mute">WIB</span>
-              </div>
-            </div>
-            <div class="soc-tv-hdr-r">
-              <div class="soc-slide-tabs">
-                ${SLIDES.map(s => html`<button type="button" class="soc-stab ${s.id === slideIdx ? "on" : ""}" data-sgo="${s.id}">
-                  ${s.id === 0
-                    ? raw('<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>')
-                    : raw('<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>')}
-                  <span>${s.id + 1}. ${s.label}</span>
-                </button>`)}
-              </div>
-              <button type="button" class="soc-tv-sqbtn" id="socSlidePrev" title="Previous slide">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m15 18-6-6 6-6"/></svg>
-              </button>
-              <button type="button" class="soc-tv-sqbtn" id="socSlideNext" title="Next slide">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 18 6-6-6-6"/></svg>
-              </button>
-              <button type="button" class="soc-tv-ctlbtn" id="socSlideTg"></button>
-              <select id="socSlideDur" class="soc-tv-ctlbtn" aria-label="Slide duration">
-                ${[10, 15, 20, 30].map(sec => html`<option value="${sec}" ${slideDurSec === sec ? "selected" : ""}>${sec}s</option>`)}
-              </select>
-              <button type="button" class="soc-tv-exitbtn" id="socTvExit">
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M18 6 6 18M6 6l12 12"/></svg>
-                <span>Exit TV</span>
-              </button>
-            </div>
-            <div class="soc-slide-prog"><i id="socSlideProg"></i></div>
-          </div>
-
-          <!-- NORMAL MODE CONTENT (Clean & Simple Layout) -->
-          <div class="soc-normal-wrap">
-            <!-- COMPACT COMMAND HEADER -->
-            <header class="soc-tile soc-simple-hdr">
-              <div class="soc-sh-left">
-                <div class="row" style="gap:10px;flex-wrap:wrap">
-                  <span class="mono soc-brand-word">Panorama<b style="color:var(--soc-lime)">SOC</b></span>
-                  <span class="soc-pan-pill">PAN-OS</span>
-                  ${st.has_sample ? html`<span class="soc-demo-tag">DEMO</span>` : ""}
-                  <span class="soc-live-tag"><i class="soc-dot-p live"></i>Live <b class="mono soc-live-clk">${nowTime}</b> WIB</span>
-                </div>
-                <div class="soc-sh-sub">Security Operations Center · Last synced <span class="mono">${lastSyncStr}</span></div>
-              </div>
-
-              <div class="soc-sh-right">
-                <div class="soc-pill soc-status-strip">
-                  <button type="button" class="soc-st-btn" id="socPanCfg" title="Configure Panorama XML API">
-                    <i class="soc-dot-p ${st.state === "error" ? "bad" : st.state === "standby" ? "warn" : ""}"></i>XML API
-                  </button>
-                  <button type="button" class="soc-st-btn" data-open-pan="1" title="Syslog 514">
-                    <i class="soc-dot-p"></i>Syslog
-                  </button>
-                  <button type="button" class="soc-st-btn" data-open-pan="1" title="HTTP Log Forwarding">
-                    <i class="soc-dot-p"></i>HTTP
-                  </button>
-                </div>
-                <div class="soc-pill soc-ref-pill">
-                  <select id="socAutoSel" aria-label="Auto-Refresh">
-                    ${REFRESH_OPTS.map(([sec, lbl]) => html`<option value="${sec}" ${refreshSec === sec ? "selected" : ""}>${lbl}</option>`)}
-                  </select>
-                  <span class="mono soc-cd-txt" id="socCd">${refreshSec === 0 ? "OFF" : `${countdownSec}s`}</span>
-                </div>
-                ${canOpNow && st.panorama ? html`<button type="button" class="soc-pill soc-btn-ic" id="socSyncBtn" title="Manual Panorama Sync">${ic("refresh")}</button>` : ""}
-                ${isAdmin ? html`<button type="button" class="soc-pill soc-btn-ic" data-open-pan="1" title="Configure Panorama">${ic("cfg")}</button>` : ""}
-                <button type="button" class="soc-lime-btn sm soc-tv-cta" id="socFsBtn" title="TV Mode (2 Slides)">${ic("tv")}<span>TV Mode</span></button>
-              </div>
-            </header>
-
-            ${topThr.n > 0 ? html`
-              <!-- SLIM TOP THREAT STRIP -->
-              <div class="soc-top-banner">
-                <div class="row" style="gap:10px;min-width:0;flex:1">
-                  <span class="soc-chip" style="color:${topThrSev.color};background:${topThrSev.bg};font-weight:600">TOP THREAT · ${topThrSev.label.toUpperCase()}</span>
-                  <b class="soc-tb-nm" title="${topThr.name}">${topThr.name}</b>
-                  <span class="sm mute hide-sm">Zone: ${topThr.zone || "untrust"}</span>
-                </div>
-                <div class="row" style="gap:10px;flex:none">
-                  <span class="mono" style="font-size:13px;color:var(--soc-txt-hi)"><b>${num(topThr.n)}</b> events</span>
-                  <button type="button" class="soc-pill soc-btn-sm" id="socOpenTriageBtn">Inspect Feed ↓</button>
-                </div>
-              </div>` : ""}
-
-            <!-- CLEAN FILTER STRIP -->
-            <section class="soc-flt-neo">
-              <form class="soc-flt-row" id="socFltForm">
-                <label class="soc-pill soc-flt-sel">
-                  <span>Time</span>
-                  <select id="socHours">
-                    ${[[1, "1h"], [6, "6h"], [24, "24h"], [168, "7d"], [720, "30d"]].map(([h, lbl]) => html`<option value="${h}" ${f.hours == h ? "selected" : ""}>${lbl}</option>`)}
-                  </select>
-                </label>
-                <label class="soc-pill soc-flt-sel">
-                  <span>Location</span>
-                  <select id="socSite">
-                    <option value="">All</option>
-                    ${(d.facets.locations || []).map(loc => html`<option value="${loc}" ${f.site === loc ? "selected" : ""}>${loc}</option>`)}
-                  </select>
-                </label>
-                <label class="soc-pill soc-flt-sel">
-                  <span>Zone</span>
-                  <select id="socZone">
-                    <option value="">All</option>
-                    ${(d.facets.zones || []).map(z => html`<option value="${z}" ${f.zone === z ? "selected" : ""}>${z}</option>`)}
-                  </select>
-                </label>
-                <label class="soc-pill soc-flt-sel">
-                  <span>Action</span>
-                  <select id="socAct">
-                    <option value="">All</option>
-                    ${(d.facets.actions || []).map(a => html`<option value="${a}" ${f.action === a ? "selected" : ""}>${a}</option>`)}
-                  </select>
-                </label>
-                <div class="soc-pill soc-kql-pill">
-                  <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4-4"/></svg>
-                  <input id="socQ" value="${f.q || ""}" maxlength="300" placeholder="Filter KQL (e.g. severity:critical)" autocomplete="off">
-                  ${f.q ? html`<button type="button" class="soc-kql-x" id="socQClr" title="Clear KQL">×</button>` : ""}
-                </div>
-                <button type="submit" class="soc-search-btn">Search</button>
-                <button type="button" class="soc-pill soc-btn-sm" id="socKqlHelpBtn" title="KQL Cheat-Sheet">?</button>
-                <a class="soc-pill soc-btn-sm" href="/api/soc/events?${qs()}&format=csv" title="Export CSV">CSV</a>
-                ${isAdmin && !k.total_events ? html`<button type="button" class="soc-pill soc-btn-sm" id="socDemoLoad">Demo</button>` : ""}
-                ${isAdmin && st.has_sample ? html`<button type="button" class="soc-pill soc-btn-exit" id="socDemoClr">Clear Demo</button>` : ""}
-              </form>
-              <div class="soc-kql-err sm" id="socKqlErr" hidden></div>
-              ${activeChips.length ? html`
-                <div class="soc-act-chips">
-                  <span class="sm mute">Active Filters:</span>
-                  ${activeChips.map(([ck, cl]) => html`<span class="soc-fchip">${cl}<button type="button" data-rmf="${ck}" title="Remove filter">×</button></span>`)}
-                  <button type="button" class="soc-reset-lnk" id="socClr">Reset all</button>
-                </div>` : ""}
-            </section>
-
-            ${!st.panorama && !k.total_events ? html`
-              <div class="soc-onboard-neo">
-                <div>
-                  <b>Palo Alto Panorama is not connected yet</b>
-                  <div class="sm mute">Configure Panorama XML API credentials or forward PAN-OS Syslog to <span class="mono">${location.hostname}:514</span>.</div>
-                </div>
-                <div class="row" style="gap:8px">
-                  ${isAdmin ? html`<button type="button" class="soc-lime-btn sm" id="socPanCfg2">Configure Panorama</button><button type="button" class="soc-pill soc-btn-sm" id="socDemoLoad2">Load Demo Data</button>` : ""}
-                </div>
-              </div>` : ""}
-
-            <!-- MAIN 2-COLUMN GRID -->
-            <div class="soc-main-neo">
-              <div class="soc-left-neo">
-                <!-- 4 KPI TILES -->
-                <div class="soc-kpis-neo">${renderKpiCards()}</div>
-
-                <!-- THREAT ANALYTICS -->
-                <div class="soc-tile soc-analytics-neo">
-                  <div class="soc-tile-hd">
-                    <h2>Threat Analytics</h2>
-                    <div class="row" style="gap:8px;flex-wrap:wrap">
-                      <div class="soc-seg">
-                        ${[[24, "24 h"], [168, "7 days"], [720, "30 days"]].map(([hrs, lbl]) => html`<button type="button" class="${f.hours == hrs ? "on" : ""}" data-hrs="${hrs}">${lbl}</button>`)}
-                      </div>
-                      <div class="soc-seg">
-                        <button type="button" class="${!trendLogScale ? "on" : ""}" data-scale="linear">Lin</button>
-                        <button type="button" class="${trendLogScale ? "on" : ""}" data-scale="log">Log</button>
-                      </div>
-                    </div>
-                  </div>
-                  <div class="soc-analytics-grid">
-                    <div>
-                      <div class="soc-sub-hd">
-                        <span>Severity Trend</span>
-                        <div class="soc-tleg">
-                          ${[
-                            ["critical", "Crit", "#ff5c5c"],
-                            ["high", "High", "var(--soc-lime)"],
-                            ["medium", "Med", "#e5c15a"],
-                            ["low", "Low", "#8fb4ff"],
-                          ].map(([sk, sl, sc]) => html`<button type="button" class="soc-tleg-btn ${trendHidden.has(sk) ? "off" : ""}" data-sev-toggle="${sk}"><i style="background:${sc}"></i>${sl}</button>`)}
-                        </div>
-                      </div>
-                      <div class="soc-trend-box" id="socTrendBox">${trendBarsHtml(tr, trendHidden, trendLogScale)}</div>
-                    </div>
-                    <div>
-                      <div class="soc-sub-hd"><span>Top App-ID (blocked)</span></div>
-                      <div class="soc-bar-list">${renderAppRows(5)}</div>
-                    </div>
-                    <div>
-                      <div class="soc-sub-hd"><span>Blocked URL Categories</span></div>
-                      <div class="soc-bar-list">${renderUrlRows(5)}</div>
-                    </div>
-                  </div>
-                </div>
-
-                <!-- LOG INGESTION + GLOBALPROTECT VPN -->
-                <div class="soc-bottom-neo">
-                  <div class="soc-tile soc-stat-tile">
-                    <div class="soc-tile-hd">
-                      <span class="soc-stat-ttl">
-                        <svg viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>Log Ingestion
-                      </span>
-                      <span class="soc-chip" style="border-color:${st.state === "error" ? "rgba(255,92,92,.45)" : "rgba(59,227,180,.4)"};color:${st.state === "error" ? "#ff5c5c" : "var(--soc-teal)"}">${stHealthTxt}</span>
-                    </div>
-                    <div class="soc-big-metric">
-                      <span class="thin">${num(st.eps, 1)}</span>
-                      <span class="soc-unit">EPS · avg ${num(st.eps_avg, 2)}</span>
-                    </div>
-                    <div class="soc-prog-meta">
-                      <span>Firewalls reporting</span>
-                      <b class="mono">${st.firewalls_reporting} / ${st.firewalls_total}</b>
-                    </div>
-                    <div class="soc-bar-track"><i style="width:${fwPct}%;background:var(--soc-teal)"></i></div>
-                    <p class="soc-tile-foot">${fmtCompact(k.total_events)} events in last ${f.hours}h</p>
-                  </div>
-
-                  <div class="soc-tile soc-stat-tile">
-                    <div class="soc-tile-hd">
-                      <span class="soc-stat-ttl">
-                        <svg viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>GlobalProtect &amp; IPSec
-                      </span>
-                      <span class="soc-chip" style="border-color:rgba(217,245,100,.45);color:var(--soc-lime)">${d.vpn.tunnels_up > 0 ? `${num(d.vpn.tunnels_up)} GW up` : "Standby"}</span>
-                    </div>
-                    <div class="soc-big-metric">
-                      <span class="thin">${num(d.vpn.active_users)}</span>
-                      <span class="soc-unit">active VPN ${d.vpn.active_users === 1 ? "user" : "users"}</span>
-                    </div>
-                    <div class="soc-prog-meta">
-                      <span>Auth success rate</span>
-                      <b class="mono">${vpnSuccessPct}%</b>
-                    </div>
-                    <div class="soc-bar-track"><i style="width:${Math.min(100, Math.round(vpnSuccessPct))}%;background:var(--soc-bar-fg)"></i></div>
-                    <button type="button" class="soc-lnk-btn" id="socVpnUsersBtn">View list →</button>
-                  </div>
-                </div>
-              </div>
-
-              <!-- INCIDENT QUEUE SIDEBAR (Synced with Threat Analyst) -->
-              <aside class="soc-tile soc-iq-side">
-                <div class="soc-feed-hd">
-                  <div class="row" style="gap:8px">
-                    <h2>Incident Queue</h2>
-                    <span class="soc-cnt-pill mono" id="socIqCnt">${iqItems.length}</span>
-                  </div>
-                  <span class="soc-stream-lbl"><i class="soc-dot-p live"></i>L2 triage</span>
-                </div>
-                <div class="soca-qlist-neo soc-iq-list" id="socIqList">
-                  ${renderIncidentQueueCards(20)}
-                </div>
-                <button type="button" class="soc-view-all" id="socOpenAnalyst">Open Threat Analyst (${iqItems.length}) →</button>
-              </aside>
-            </div>
-
-            <!-- FULL-WIDTH LIVE THREAT FEED (Bottom Section, Same Full View as TV Slide 2) -->
-            <section class="soc-tile soc-live-feed-bottom" id="socBottomFeed">
-              ${renderFullLiveFeed("socNormTbody")}
-            </section>
-          </div>
-
-          <!-- ==================== TV MODE: 2-SLIDE 100VH DECK (1920x1080 OPTIMIZED) ==================== -->
-          <!-- SLIDE 1: 1-Screen Fitted Dashboard + Incident Queue -->
-          <section class="soc-tv-slide1 soc-pane" data-pane="0">
-            <div class="soc-tv-s1-grid">
+        const renderSlide1Deck = isTv => {
+          const tObj = isTv ? tvTrend : normTrend;
+          const peakId = isTv ? "socTvPeak" : "socNormPeak";
+          const trendId = isTv ? "socTrendBoxTv" : "socTrendBox";
+          const goFeedId = isTv ? "socTvGoFeed" : "socNormGoFeed";
+          const iqCntId = isTv ? "socTvIqCnt" : "socIqCnt";
+          const iqListId = isTv ? "socTvIqList" : "socIqList";
+          const iqFootId = isTv ? "socTvIqFoot" : "socIqFoot";
+          const iqAllId = isTv ? "socTvIqAll" : "socOpenAnalyst";
+          return html`
+            <div class="soc-tv-s1-grid ${isTv ? "" : "is-norm"}">
               <div class="soc-tv-s1-left">
                 <div class="soc-tv-kpis">${renderTvKpiCards()}</div>
 
@@ -1379,9 +1108,9 @@
                       <div class="soc-tv-an-col">
                         <div class="soc-tv-subhd">
                           <span>Severity Trend</span>
-                          <span class="soc-tv-peak mono" id="socTvPeak">${tvTrend.peak}</span>
+                          <span class="soc-tv-peak mono" id="${peakId}">${tObj.peak}</span>
                         </div>
-                        <div class="soc-tv-trend-wrap" id="socTrendBoxTv">${tvTrend.body}</div>
+                        <div class="soc-tv-trend-wrap" id="${trendId}">${tObj.body}</div>
                       </div>
 
                       <div class="soc-tv-an-div"></div>
@@ -1452,7 +1181,7 @@
                       </div>
                     </div>
 
-                    <button type="button" class="soc-tv-cta-btn" id="socTvGoFeed">
+                    <button type="button" class="soc-tv-cta-btn" id="${goFeedId}">
                       <span>Open Live Feed</span>
                       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
                     </button>
@@ -1501,9 +1230,9 @@
                       <span class="soc-tv-status-pill is-lime"><i></i>${d.vpn.tunnels_up > 0 ? `${num(d.vpn.tunnels_up)} GW up` : "Standby"}</span>
                     </div>
                     <div class="soc-tv-bstat-mid">
-                      <div class="soc-tv-bmetric">
+                      <div class="soc-tv-bmetric ${isTv ? "" : "click"}" ${raw(isTv ? "" : 'id="socVpnUsersBtn" title="View active VPN users"')}>
                         <b>${num(d.vpn.active_users)}</b>
-                        <span class="soc-tv-bunit">active VPN ${d.vpn.active_users === 1 ? "user" : "users"}</span>
+                        <span class="soc-tv-bunit">active VPN ${d.vpn.active_users === 1 ? "user" : "users"}${isTv ? "" : " →"}</span>
                       </div>
                       <div class="soc-tv-bprog">
                         <div class="soc-tv-bprog-hd">
@@ -1521,7 +1250,7 @@
                 </div>
               </div>
 
-              <!-- TV SLIDE 1 RIGHT: INCIDENT QUEUE (452px on 1920x1080) -->
+              <!-- INCIDENT QUEUE SIDEBAR (452px on 1920x1080) -->
               <aside class="soc-tv-card soc-tv-s1-queue">
                 <div class="soc-tv-qhd">
                   <div class="row" style="gap:10px">
@@ -1529,19 +1258,203 @@
                       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>
                     </div>
                     <h2>Incident Queue</h2>
-                    <span class="soc-tv-qbadge mono" id="socTvIqCnt">${iqItems.length}</span>
+                    <span class="soc-tv-qbadge mono" id="${iqCntId}">${iqItems.length}</span>
                   </div>
                   <span class="soc-tv-l2pill"><i></i>L2</span>
                 </div>
-                <div class="soc-tv-iq-list" id="socTvIqList">
+                <div class="soc-tv-iq-list" id="${iqListId}">
                   ${renderTvQueueCards(9)}
                 </div>
                 <div class="soc-tv-qfoot">
-                  <span id="socTvIqFoot">Showing top ${Math.min(9, iqItems.length)} of ${iqItems.length} active</span>
-                  <button type="button" class="soc-tv-qall" id="socTvIqAll">View all →</button>
+                  <span id="${iqFootId}">Showing top ${Math.min(9, iqItems.length)} of ${iqItems.length} active</span>
+                  <button type="button" class="soc-tv-qall" id="${iqAllId}">View all →</button>
                 </div>
               </aside>
             </div>
+          `;
+        };
+
+        shell.innerHTML = html`
+          <!-- TV MODE TOP BAR (Visible only in Fullscreen / TV Mode — 60px Full HD Wallboard Bar) -->
+          <div class="soc-slide-bar" id="socSlideBar">
+            <div class="soc-tv-hdr-l">
+              <div class="soc-tv-brand">
+                <div class="soc-tv-brand-ic">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#d9f94b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+                </div>
+                <div>
+                  <div class="soc-tv-brand-nm">Panorama<b style="color:#d9f94b">SOC</b></div>
+                  <div class="soc-tv-brand-sub">TV WALLBOARD · 1080P</div>
+                </div>
+              </div>
+              <div class="soc-tv-vdiv"></div>
+              <div class="soc-tv-ind mono">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+                <span id="socSlideInd">Slide ${slideIdx + 1} / ${SLIDES.length}</span>
+              </div>
+              <div class="soc-tv-pause mono is-play" id="socPauseBd">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
+                <span id="socPauseTxt">Auto Playing</span>
+              </div>
+              <div class="soc-tv-clk-pill">
+                <i class="soc-dot-p live"></i>
+                <span class="mute">Live</span>
+                <b class="mono soc-live-clk">${nowTime}</b>
+                <span class="mute">WIB</span>
+              </div>
+            </div>
+            <div class="soc-tv-hdr-r">
+              <div class="soc-slide-tabs">
+                ${SLIDES.map(s => html`<button type="button" class="soc-stab ${s.id === slideIdx ? "on" : ""}" data-sgo="${s.id}">
+                  ${s.id === 0
+                    ? raw('<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>')
+                    : raw('<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>')}
+                  <span>${s.id + 1}. ${s.label}</span>
+                </button>`)}
+              </div>
+              <button type="button" class="soc-tv-sqbtn" id="socSlidePrev" title="Previous slide">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m15 18-6-6 6-6"/></svg>
+              </button>
+              <button type="button" class="soc-tv-sqbtn" id="socSlideNext" title="Next slide">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 18 6-6-6-6"/></svg>
+              </button>
+              <button type="button" class="soc-tv-ctlbtn" id="socSlideTg"></button>
+              <select id="socSlideDur" class="soc-tv-ctlbtn" aria-label="Slide duration">
+                ${[10, 15, 20, 30].map(sec => html`<option value="${sec}" ${slideDurSec === sec ? "selected" : ""}>${sec}s</option>`)}
+              </select>
+              <button type="button" class="soc-tv-exitbtn" id="socTvExit">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M18 6 6 18M6 6l12 12"/></svg>
+                <span>Exit TV</span>
+              </button>
+            </div>
+            <div class="soc-slide-prog"><i id="socSlideProg"></i></div>
+          </div>
+
+          <!-- NORMAL MODE CONTENT (Unified with 1920x1080 Slide 1 Design) -->
+          <div class="soc-normal-wrap">
+            <!-- COMPACT COMMAND HEADER -->
+            <header class="soc-tv-card soc-simple-hdr">
+              <div class="soc-sh-left">
+                <div class="row" style="gap:12px;flex-wrap:wrap">
+                  <div class="soc-tv-brand">
+                    <div class="soc-tv-brand-ic">
+                      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#d9f94b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+                    </div>
+                    <div>
+                      <div class="soc-tv-brand-nm">Panorama<b style="color:#d9f94b">SOC</b></div>
+                      <div class="soc-tv-brand-sub">LIVE MONITORING · 1080P · SYNCED ${lastSyncStr}</div>
+                    </div>
+                  </div>
+                  ${st.has_sample ? html`<span class="soc-demo-tag">DEMO</span>` : ""}
+                  <div class="soc-tv-clk-pill">
+                    <i class="soc-dot-p live"></i>
+                    <span class="mute">Live</span>
+                    <b class="mono soc-live-clk">${nowTime}</b>
+                    <span class="mute">WIB</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="soc-sh-right">
+                <div class="soc-pill soc-status-strip">
+                  <button type="button" class="soc-st-btn" id="socPanCfg" title="Configure Panorama XML API">
+                    <i class="soc-dot-p ${st.state === "error" ? "bad" : st.state === "standby" ? "warn" : ""}"></i>XML API
+                  </button>
+                  <button type="button" class="soc-st-btn" data-open-pan="1" title="Syslog 514">
+                    <i class="soc-dot-p"></i>Syslog
+                  </button>
+                  <button type="button" class="soc-st-btn" data-open-pan="1" title="HTTP Log Forwarding">
+                    <i class="soc-dot-p"></i>HTTP
+                  </button>
+                </div>
+                <div class="soc-pill soc-ref-pill">
+                  <select id="socAutoSel" aria-label="Auto-Refresh">
+                    ${REFRESH_OPTS.map(([sec, lbl]) => html`<option value="${sec}" ${refreshSec === sec ? "selected" : ""}>${lbl}</option>`)}
+                  </select>
+                  <span class="mono soc-cd-txt" id="socCd">${refreshSec === 0 ? "OFF" : `${countdownSec}s`}</span>
+                </div>
+                ${canOpNow && st.panorama ? html`<button type="button" class="soc-pill soc-btn-ic" id="socSyncBtn" title="Manual Panorama Sync">${ic("refresh")}</button>` : ""}
+                ${isAdmin ? html`<button type="button" class="soc-pill soc-btn-ic" data-open-pan="1" title="Configure Panorama">${ic("cfg")}</button>` : ""}
+                <button type="button" class="soc-lime-btn sm soc-tv-cta" id="socFsBtn" title="TV Mode (2 Slides)">${ic("tv")}<span>TV Mode</span></button>
+              </div>
+            </header>
+
+            <!-- CLEAN FILTER STRIP -->
+            <section class="soc-flt-neo">
+              <form class="soc-flt-row" id="socFltForm">
+                <label class="soc-pill soc-flt-sel">
+                  <span>Time</span>
+                  <select id="socHours">
+                    ${[[1, "1h"], [6, "6h"], [24, "24h"], [168, "7d"], [720, "30d"]].map(([h, lbl]) => html`<option value="${h}" ${f.hours == h ? "selected" : ""}>${lbl}</option>`)}
+                  </select>
+                </label>
+                <label class="soc-pill soc-flt-sel">
+                  <span>Location</span>
+                  <select id="socSite">
+                    <option value="">All</option>
+                    ${(d.facets.locations || []).map(loc => html`<option value="${loc}" ${f.site === loc ? "selected" : ""}>${loc}</option>`)}
+                  </select>
+                </label>
+                <label class="soc-pill soc-flt-sel">
+                  <span>Zone</span>
+                  <select id="socZone">
+                    <option value="">All</option>
+                    ${(d.facets.zones || []).map(z => html`<option value="${z}" ${f.zone === z ? "selected" : ""}>${z}</option>`)}
+                  </select>
+                </label>
+                <label class="soc-pill soc-flt-sel">
+                  <span>Action</span>
+                  <select id="socAct">
+                    <option value="">All</option>
+                    ${(d.facets.actions || []).map(a => html`<option value="${a}" ${f.action === a ? "selected" : ""}>${a}</option>`)}
+                  </select>
+                </label>
+                <div class="soc-pill soc-kql-pill">
+                  <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4-4"/></svg>
+                  <input id="socQ" value="${f.q || ""}" maxlength="300" placeholder="Filter KQL (e.g. severity:critical)" autocomplete="off">
+                  ${f.q ? html`<button type="button" class="soc-kql-x" id="socQClr" title="Clear KQL">×</button>` : ""}
+                </div>
+                <button type="submit" class="soc-search-btn">Search</button>
+                <button type="button" class="soc-pill soc-btn-sm" id="socKqlHelpBtn" title="KQL Cheat-Sheet">?</button>
+                <a class="soc-pill soc-btn-sm" href="/api/soc/events?${qs()}&format=csv" title="Export CSV">CSV</a>
+                ${isAdmin && !k.total_events ? html`<button type="button" class="soc-pill soc-btn-sm" id="socDemoLoad">Demo</button>` : ""}
+                ${isAdmin && st.has_sample ? html`<button type="button" class="soc-pill soc-btn-exit" id="socDemoClr">Clear Demo</button>` : ""}
+              </form>
+              <div class="soc-kql-err sm" id="socKqlErr" hidden></div>
+              ${activeChips.length ? html`
+                <div class="soc-act-chips">
+                  <span class="sm mute">Active Filters:</span>
+                  ${activeChips.map(([ck, cl]) => html`<span class="soc-fchip">${cl}<button type="button" data-rmf="${ck}" title="Remove filter">×</button></span>`)}
+                  <button type="button" class="soc-reset-lnk" id="socClr">Reset all</button>
+                </div>` : ""}
+            </section>
+
+            ${!st.panorama && !k.total_events ? html`
+              <div class="soc-onboard-neo">
+                <div>
+                  <b>Palo Alto Panorama is not connected yet</b>
+                  <div class="sm mute">Configure Panorama XML API credentials or forward PAN-OS Syslog to <span class="mono">${location.hostname}:514</span>.</div>
+                </div>
+                <div class="row" style="gap:8px">
+                  ${isAdmin ? html`<button type="button" class="soc-lime-btn sm" id="socPanCfg2">Configure Panorama</button><button type="button" class="soc-pill soc-btn-sm" id="socDemoLoad2">Load Demo Data</button>` : ""}
+                </div>
+              </div>` : ""}
+
+            <!-- 1920x1080 SLIDE 1 DECK (Unified with TV Mode Slide 1) -->
+            <div class="soc-norm-stage">
+              ${renderSlide1Deck(false)}
+            </div>
+
+            <!-- FULL-WIDTH LIVE THREAT FEED (Bottom Section, Same Full View as TV Slide 2) -->
+            <section class="soc-tv-card soc-live-feed-bottom" id="socBottomFeed">
+              ${renderFullLiveFeed("socNormTbody")}
+            </section>
+          </div>
+
+          <!-- ==================== TV MODE: 2-SLIDE 100VH DECK (1920x1080 OPTIMIZED) ==================== -->
+          <!-- SLIDE 1: 1-Screen Fitted Dashboard + Incident Queue -->
+          <section class="soc-tv-slide1 soc-pane" data-pane="0">
+            ${renderSlide1Deck(true)}
           </section>
 
           <!-- SLIDE 2: Live Threat Feed (All Severities + Prioritize High & Critical on Top) -->
@@ -1557,7 +1470,7 @@
         $("#socOpenAnalyst", shell)?.addEventListener("click", () => { location.hash = "#/socanalyst" });
         $("#socTvGoFeed", shell)?.addEventListener("click", () => { slideIdx = 1; applySlide(); startSlideTimer() });
         $("#socTvIqAll", shell)?.addEventListener("click", () => { slideIdx = 1; applySlide(); startSlideTimer() });
-        $("#socOpenTriageBtn", shell)?.addEventListener("click", () => {
+        $("#socNormGoFeed", shell)?.addEventListener("click", () => {
           const bf = $("#socBottomFeed", shell);
           if (bf) bf.scrollIntoView({ behavior: "smooth", block: "start" });
           else if (sortedSideFeed.length) openEventDrawer(sortedSideFeed[0]);
@@ -1574,14 +1487,17 @@
           iqLoading = false;
           if (items) iqItems = items;
           const cnt = String(iqItems.length);
-          const c1 = $("#socIqCnt", shell), c2 = $("#socTvIqCnt", shell), btnA = $("#socOpenAnalyst", shell);
+          const c1 = $("#socIqCnt", shell), c2 = $("#socTvIqCnt", shell);
           if (c1) c1.textContent = cnt;
           if (c2) c2.textContent = cnt;
-          if (btnA) btnA.textContent = `Open Threat Analyst (${cnt}) →`;
-          const l1 = $("#socIqList", shell), l2 = $("#socTvIqList", shell), ft = $("#socTvIqFoot", shell);
-          if (l1) l1.innerHTML = html`${renderIncidentQueueCards(20)}`.s;
-          if (l2) l2.innerHTML = html`${renderTvQueueCards(9)}`.s;
-          if (ft) ft.textContent = `Showing top ${Math.min(9, iqItems.length)} of ${iqItems.length} active`;
+          const l1 = $("#socIqList", shell), l2 = $("#socTvIqList", shell);
+          const ft1 = $("#socIqFoot", shell), ft2 = $("#socTvIqFoot", shell);
+          const qHtml = html`${renderTvQueueCards(9)}`.s;
+          const ftTxt = `Showing top ${Math.min(9, iqItems.length)} of ${iqItems.length} active`;
+          if (l1) l1.innerHTML = qHtml;
+          if (l2) l2.innerHTML = qHtml;
+          if (ft1) ft1.textContent = ftTxt;
+          if (ft2) ft2.textContent = ftTxt;
           bindQueueOpen();
         });
         $("#socSlidePrev", shell).onclick = () => { slideIdx = (slideIdx + SLIDES.length - 1) % SLIDES.length; applySlide(); startSlideTimer() };
@@ -1599,10 +1515,12 @@
         $$("[data-sgo]", shell).forEach(b => b.onclick = () => { slideIdx = +b.dataset.sgo; applySlide(); startSlideTimer() });
 
         const redrawTrend = () => {
-          const htm = trendBarsHtml(tr, trendHidden, trendLogScale).s;
+          const nmT = trendSvgTvHtml(tr, trendHidden, trendLogScale, f.hours, "socNm");
           const tb = $("#socTrendBox", shell);
-          if (tb) tb.innerHTML = htm;
-          const tvT = trendSvgTvHtml(tr, trendHidden, trendLogScale, f.hours);
+          if (tb) tb.innerHTML = nmT.body.s;
+          const pkNm = $("#socNormPeak", shell);
+          if (pkNm) pkNm.textContent = nmT.peak;
+          const tvT = trendSvgTvHtml(tr, trendHidden, trendLogScale, f.hours, "socTv");
           const tbTv = $("#socTrendBoxTv", shell);
           if (tbTv) tbTv.innerHTML = tvT.body.s;
           const pkTv = $("#socTvPeak", shell);
