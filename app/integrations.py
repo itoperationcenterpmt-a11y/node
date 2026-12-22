@@ -43,8 +43,19 @@ def _base(url: str, default_port: int | None = None) -> str:
     return f"{p.scheme}://{host}"
 
 
+def _secret_safe(src) -> tuple[dict, bool]:
+    """Decrypt integration credentials safely. Returns (dict, ok); ok=False if stored data_enc cannot be decrypted."""
+    if not src or not src.get("data_enc"):
+        return {}, True
+    try:
+        return security.dec(src["data_enc"]), True
+    except Exception as e:
+        log.warning("integration %s: cannot decrypt stored credentials (%s)", src.get("name", src.get("id", "?")), type(e).__name__)
+        return {}, False
+
+
 def secret(src) -> dict:
-    return security.dec(src["data_enc"]) if src["data_enc"] else {}
+    return _secret_safe(src)[0]
 
 
 # ---------- Panorama / PAN-OS ----------
@@ -346,15 +357,20 @@ def vsz_disconnect(src, sec, mode, mac, ap_mac):
 
 # ---------- running them ----------
 def sync_one(src):
-    sec, t0 = secret(src), time.time()
+    t0 = time.time()
     try:
+        sec, ok = _secret_safe(src)
+        if not ok:
+            raise RuntimeError("Stored credentials cannot be decrypted (APP_SECRET changed). Please re-enter Password or API Key in Configure Panorama and Save.")
         msg = pan_sync(src, sec) if src["kind"] == "panorama" else vsz_sync(src, sec)
-        db.ex("UPDATE integrations SET last_ok=true, last_at=now(), last_detail=%s WHERE id=%s", (f"{msg} in {time.time() - t0:.1f} s", src["id"]))
+        detail = f"{msg} in {time.time() - t0:.1f} s".replace("\x00", "")
+        db.ex("UPDATE integrations SET last_ok=true, last_at=now(), last_detail=%s WHERE id=%s", (detail, src["id"]))
         if src["kind"] == "panorama" and (db.q1("SELECT cursor FROM integrations WHERE id=%s", (src["id"],)) or {}).get("cursor", {}).get("more"):
             db.ex("UPDATE integrations SET last_at = now() - make_interval(mins => interval_min) + interval '20 seconds' WHERE id=%s", (src["id"],))  # backlog left: run again soon
     except Exception as e:
-        db.ex("UPDATE integrations SET last_ok=false, last_at=now(), last_detail=%s WHERE id=%s", (str(e)[:300], src["id"]))
-        log.info("integration %s failed: %s", src["name"], str(e)[:200])
+        err_msg = str(e).replace("\x00", "")[:300]
+        db.ex("UPDATE integrations SET last_ok=false, last_at=now(), last_detail=%s WHERE id=%s", (err_msg, src["id"]))
+        log.info("integration %s failed: %s", src["name"], err_msg[:200])
 
 
 def loop():
@@ -393,7 +409,14 @@ class IntegIn(BaseModel):
 
 
 def _public(r):
-    return {k: r[k] for k in ("id", "name", "kind", "url", "verify_tls", "enabled", "interval_min", "last_ok", "last_at", "last_detail")} | {"user": secret(r).get("user", ""), "has_secret": bool(secret(r).get("password") or secret(r).get("api_key")), "logs": (r["options"] or {}).get("logs", list(PAN_LOGS)), "tz": (r["options"] or {}).get("tz", "Asia/Jakarta")}
+    sec, ok = _secret_safe(r)
+    return {k: r[k] for k in ("id", "name", "kind", "url", "verify_tls", "enabled", "interval_min", "last_ok", "last_at", "last_detail")} | {
+        "user": sec.get("user", ""),
+        "has_secret": ok and bool(sec.get("password") or sec.get("api_key")),
+        "secret_error": not ok,
+        "logs": (r["options"] or {}).get("logs", list(PAN_LOGS)),
+        "tz": (r["options"] or {}).get("tz", "Asia/Jakarta"),
+    }
 
 
 def _check(b: IntegIn):
@@ -455,14 +478,16 @@ def test(iid: int, u=A):
     if not src:
         raise HTTPException(404, "Unknown integration")
     try:
-        sec = secret(src)
+        sec, ok = _secret_safe(src)
+        if not ok:
+            return {"ok": False, "detail": "Stored credentials cannot be decrypted (APP_SECRET changed). Please re-enter Password or API Key and Save."}
         if src["kind"] == "panorama":
             return {"ok": True, "detail": pan_info(src, sec)}
         ver, ticket = vsz_login(src, sec)
         vsz_logout(src, ver, ticket)
         return {"ok": True, "detail": f"Logged in to the vSZ API {ver}"}
     except Exception as e:
-        return {"ok": False, "detail": str(e)[:300]}
+        return {"ok": False, "detail": str(e).replace("\x00", "")[:300]}
 
 
 @router.post("/integrations/{iid}/sync")

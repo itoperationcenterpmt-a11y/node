@@ -464,7 +464,9 @@
       try {
         const list = await api("/integrations");
         cur = list.find(x => x.kind === "panorama") || null;
-      } catch { }
+      } catch (er) {
+        return fail(er);
+      }
       const r = cur || { name: "Palo Alto Panorama", kind: "panorama", url: "https://", verify_tls: false, enabled: true, interval_min: 5, tz: "Asia/Jakarta", logs: ["threat", "traffic", "url", "globalprotect", "system", "config"] };
       const allLogs = ["threat", "traffic", "url", "globalprotect", "system", "config"];
       const m = openModalFs(html`
@@ -472,6 +474,7 @@
           <h3 style="margin:0">${t("Palo Alto Panorama SIEM Integration")}</h3>
           <button type="button" class="btn sm right" data-act="closeModal">${ic("close")}</button>
         </div>
+        ${r.secret_error ? html`<div class="sm" style="margin:0 0 10px;padding:8px 12px;border-radius:8px;background:rgba(245,158,11,.14);border:1px solid rgba(245,158,11,.4);color:var(--amber)">⚠ ${t("Stored Panorama credentials could not be decrypted (APP_SECRET changed). Please re-enter Username/Password or API Key and click Save.")}</div>` : ""}
         <p class="sm mute" style="margin:0 0 12px">${t("Connect Panorama XML API to pull Threat, Traffic, URL, GlobalProtect, System & Config logs, or forward live PAN-OS CSV Syslog to")} <b class="mono">${location.hostname}:514</b> (UDP/TCP).</p>
         <form id="panCfgForm" class="grid g2">
           ${fld("name", t("Integration name"), r.name, "text", "required")}
