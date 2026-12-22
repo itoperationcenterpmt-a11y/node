@@ -726,7 +726,7 @@ def _soc_dashboard_compute(hours: int, site: str, host: str, zone: str, action: 
     obs_cnt = db.q1(f"SELECT count(DISTINCT observer) n FROM soc_events WHERE ts >= now() - (%s * interval '1 hour') AND observer <> ''", (hours,))["n"]
     has_sample = bool(db.q1("SELECT 1 FROM soc_events WHERE source='sample' LIMIT 1"))
 
-    # Time bucket step for trends & KPI totals (computed in a single pass over {wh})
+    # Time bucket step for trends & KPI totals (computed in a single pass over {wh}; avoid regexes on millions of rows)
     bucket_sec = 300 if hours <= 2 else 1800 if hours <= 12 else 7200 if hours <= 48 else 21600 if hours <= 168 else 86400
     trends = db.q(f"""SELECT to_timestamp(floor(extract(epoch FROM ts) / %s) * %s) AS t,
         count(*) total,
@@ -735,10 +735,10 @@ def _soc_dashboard_compute(hours: int, site: str, host: str, zone: str, action: 
         count(*) FILTER (WHERE severity='high') high,
         count(*) FILTER (WHERE severity='medium') medium,
         count(*) FILTER (WHERE severity NOT IN ('critical','high','medium')) low,
-        count(*) FILTER (WHERE lower(action) = ANY(%s)) denied,
-        count(*) FILTER (WHERE log_type='globalprotect' AND lower(action) NOT LIKE '%%fail%%') vpn_ok,
-        count(*) FILTER (WHERE (log_type='globalprotect' AND lower(action) LIKE '%%fail%%') OR lower(threat_name) ~* 'auth.*fail|brute|login fail') auth_fail,
-        count(*) FILTER (WHERE log_type='globalprotect' AND (lower(action) LIKE '%%fail%%' OR severity IN ('critical','high')) OR (lower(threat_name) ~* 'auth.*fail|brute|login fail|invalid.*pass')) failed_auth
+        count(*) FILTER (WHERE action = ANY(%s)) denied,
+        count(*) FILTER (WHERE log_type='globalprotect' AND action <> 'auth-failed' AND action NOT LIKE '%%fail%%') vpn_ok,
+        count(*) FILTER (WHERE action = 'auth-failed' OR (log_type='globalprotect' AND action LIKE '%%fail%%')) auth_fail,
+        count(*) FILTER (WHERE action = 'auth-failed' OR (log_type='globalprotect' AND (action LIKE '%%fail%%' OR severity IN ('critical','high')))) failed_auth
         FROM soc_events WHERE {wh} GROUP BY 1 ORDER BY 1""", [bucket_sec, bucket_sec, list(DENY_ACTIONS)] + args)
 
     kpi = {
@@ -758,8 +758,8 @@ def _soc_dashboard_compute(hours: int, site: str, host: str, zone: str, action: 
     if prev is None:
         prev = db.q1(f"""SELECT
             count(*) FILTER (WHERE log_type IN ('threat','url') OR severity IN ('critical','high')) threats,
-            count(*) FILTER (WHERE lower(action) = ANY(%s)) denied,
-            count(*) FILTER (WHERE log_type='globalprotect' AND (lower(action) LIKE '%%fail%%' OR severity IN ('critical','high')) OR (lower(threat_name) ~* 'auth.*fail|brute|login fail|invalid.*pass')) failed_auth
+            count(*) FILTER (WHERE action = ANY(%s)) denied,
+            count(*) FILTER (WHERE action = 'auth-failed' OR (log_type='globalprotect' AND (action LIKE '%%fail%%' OR severity IN ('critical','high')))) failed_auth
             FROM soc_events WHERE {wh_prev}""", [list(DENY_ACTIONS)] + args_prev)
         _cache_set(pk, prev)
 
