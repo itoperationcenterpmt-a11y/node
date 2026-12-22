@@ -336,3 +336,10 @@ CREATE TABLE IF NOT EXISTS soc_triage (
   updated_by text NOT NULL DEFAULT '',
   updated_at timestamptz NOT NULL DEFAULT now()
 );
+CREATE TABLE IF NOT EXISTS soc_edl (
+  ip text PRIMARY KEY,
+  reason text NOT NULL DEFAULT '',
+  added_by text NOT NULL DEFAULT '',
+  added_at timestamptz NOT NULL DEFAULT now(),
+  expires_at timestamptz
+);

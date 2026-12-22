@@ -364,10 +364,16 @@ def maybe_jobs():
             flow.analyze()
         except Exception:
             log.warning("flow analysis failed: %s", traceback.format_exc())
+    if now - _last.get("siem_purge", 0) > 21600:  # every 6 hours: keep events & soc_events lean without waiting 24h
+        _last["siem_purge"] = now
+        try:
+            siem.purge()
+        except Exception:
+            log.warning("6h siem/soc purge failed: %s", traceback.format_exc())
     if now - _last["retention"] > 86400:
         _last["retention"] = now
         from . import reports
-        for job in (siem.purge, flow.purge, monitor.purge, cmdb.warranty_check, topology.infer_links, cmdb.pull_all_daily, reports.scheduled_sla):
+        for job in (flow.purge, monitor.purge, cmdb.warranty_check, topology.infer_links, cmdb.pull_all_daily, reports.scheduled_sla):
             try:
                 job()
             except Exception:

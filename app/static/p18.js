@@ -664,6 +664,138 @@
       $("#socVpnAllLogs", m).onclick = () => { m.remove(); f.q = "category:globalprotect"; draw(true) };
     };
 
+    const openFirewallsDrawer = async () => {
+      const m = openDrawerFs(html`
+        <div class="row" style="margin-bottom:12px">
+          <div>
+            <h3 style="margin:0">Firewall Telemetry Coverage (${f.hours}h)</h3>
+            <div class="sm mute">Identify silent / non-reporting firewalls to close SOC visibility blind spots</div>
+          </div>
+          <button type="button" class="btn sm right" data-act="closeModal">${ic("close")}</button>
+        </div>
+        <div id="socFwBody"><div class="soca-empty"><i class="spin"></i><span>Loading firewall telemetry…</span></div></div>
+      `);
+      try {
+        const res = await api(`/soc/firewalls?hours=${f.hours}`);
+        const body = $("#socFwBody", m);
+        if (!body) return;
+        const rep = res.reporting || [], sil = res.silent || [];
+        body.innerHTML = html`
+          <div class="row" style="gap:10px;margin-bottom:12px;flex-wrap:wrap">
+            <span class="soc-chip" style="color:#2dd4bf;background:rgba(45,212,191,.14)">Reporting: ${num(rep.length)}</span>
+            <span class="soc-chip" style="color:${sil.length ? "#f97343" : "#2dd4bf"};background:${sil.length ? "rgba(249,115,67,.14)" : "rgba(45,212,191,.14)"}">Silent / No Logs: ${num(sil.length)}</span>
+          </div>
+          ${sil.length ? html`
+            <h4 class="sm" style="margin:10px 0 6px;color:#f97343">Silent / Non-Reporting Firewalls (${sil.length})</h4>
+            <div class="tw" style="max-height:240px;overflow:auto;margin-bottom:14px">
+              <table class="soc-tab">
+                <thead><tr><th>Device Name</th><th>Site</th><th>IP</th><th>Model</th><th>Status</th></tr></thead>
+                <tbody>${sil.map(d => html`<tr>
+                  <td><b>${d.name}</b></td>
+                  <td>${d.site || "-"}</td>
+                  <td class="mono">${d.ip || "-"}</td>
+                  <td class="sm mute">${d.vendor || ""} ${d.model || ""}</td>
+                  <td>${chip(d.status || "unknown")}</td>
+                </tr>`)}</tbody>
+              </table>
+            </div>` : html`<div class="sm" style="margin-bottom:12px;color:#2dd4bf">✓ All enabled firewalls are actively reporting telemetry.</div>`}
+          <h4 class="sm" style="margin:10px 0 6px;color:#2dd4bf">Actively Reporting (${rep.length})</h4>
+          <div class="tw" style="max-height:280px;overflow:auto">
+            <table class="soc-tab">
+              <thead><tr><th>Observer / Firewall</th><th>Site</th><th>Events</th><th>Crit/High</th><th>Last Seen</th><th></th></tr></thead>
+              <tbody>${rep.length ? rep.map(r => html`<tr>
+                <td class="mono"><b>${r.observer}</b></td>
+                <td>${r.site || "-"}</td>
+                <td class="mono">${num(r.events_n)}</td>
+                <td class="mono" style="color:${r.hi_n ? "#f97343" : "inherit"}">${num(r.hi_n)}</td>
+                <td class="mono sm nowrap" title="${dt(r.last_seen)}">${ago(r.last_seen)}</td>
+                <td><button type="button" class="btn sm" data-fwflt="${r.observer}">Filter</button></td>
+              </tr>`) : html`<tr><td colspan="6" class="empty">No firewalls reporting in this window.</td></tr>`}</tbody>
+            </table>
+          </div>
+        `.s;
+        $$("[data-fwflt]", m).forEach(b => b.onclick = () => { m.remove(); f.host = b.dataset.fwflt; draw(true) });
+      } catch (er) {
+        const body = $("#socFwBody", m);
+        if (body) body.innerHTML = `<div class="empty">${esc(er.message || String(er))}</div>`;
+      }
+    };
+
+    const openEdlDrawer = async () => {
+      const m = openDrawerFs(html`
+        <div class="row" style="margin-bottom:12px">
+          <div>
+            <h3 style="margin:0">Panorama EDL Blocklist (External Dynamic List)</h3>
+            <div class="sm mute">Manage blocked attacker IPs/CIDRs and connect directly to Palo Alto Panorama EDL</div>
+          </div>
+          <button type="button" class="btn sm right" data-act="closeModal">${ic("close")}</button>
+        </div>
+        <div class="soc-syslog-hint" style="margin-bottom:12px">
+          <div class="row" style="justify-content:space-between;gap:8px;flex-wrap:wrap">
+            <div>
+              <b>Panorama EDL Feed URL:</b>
+              <div class="mono sm" style="margin-top:3px;color:#2dd4bf">${location.origin}/api/soc/edl/blocklist.txt</div>
+              <div class="sm mute" style="margin-top:2px">Add <span class="mono">?auto_bf=1</span> to also include active brute-force IPs (≥10 failed auths / 24h)</div>
+            </div>
+            <button type="button" class="btn sm" id="socEdlCopyUrl">${ic("copy")}Copy URL</button>
+          </div>
+        </div>
+        ${canOpNow ? html`
+          <form id="socEdlForm" class="row" style="gap:8px;margin-bottom:12px;flex-wrap:wrap">
+            <input name="ip" placeholder="IP or CIDR (e.g. 213.177.179.162)" required style="flex:1;min-width:170px;min-height:34px;padding:4px 10px" class="mono">
+            <input name="reason" placeholder="Reason (e.g. GlobalProtect Brute-Force)" style="flex:1.4;min-width:180px;min-height:34px;padding:4px 10px">
+            <select name="ttl_hours" style="min-height:34px;padding:4px 8px">
+              <option value="0">Permanent</option>
+              <option value="24">24 hours</option>
+              <option value="168">7 days</option>
+              <option value="720">30 days</option>
+            </select>
+            <button class="btn pri sm" type="submit">+ Add IP</button>
+          </form>` : ""}
+        <div id="socEdlList"><div class="soca-empty"><i class="spin"></i><span>Loading EDL…</span></div></div>
+      `);
+      $("#socEdlCopyUrl", m).onclick = () => navigator.clipboard?.writeText(`${location.origin}/api/soc/edl/blocklist.txt`).then(() => toast("EDL URL copied"));
+      const loadEdl = async () => {
+        try {
+          const res = await api("/soc/edl");
+          const items = res.items || [];
+          const box = $("#socEdlList", m);
+          if (!box) return;
+          box.innerHTML = html`
+            <div class="tw" style="max-height:calc(100vh - 300px);overflow:auto">
+              <table class="soc-tab">
+                <thead><tr><th>IP / CIDR</th><th>Reason</th><th>Added By</th><th>Added</th><th>Expires</th><th></th></tr></thead>
+                <tbody>${items.length ? items.map(x => html`<tr>
+                  <td class="mono"><b>${x.ip}</b></td>
+                  <td>${x.reason || "-"}</td>
+                  <td class="sm mute">${x.added_by || "-"}</td>
+                  <td class="mono sm nowrap">${ago(x.added_at)}</td>
+                  <td class="mono sm nowrap">${x.expires_at ? dt(x.expires_at) : "Permanent"}</td>
+                  <td style="text-align:right">${canOpNow ? html`<button type="button" class="btn sm dng" data-edl-del="${x.ip}">Remove</button>` : ""}</td>
+                </tr>`) : html`<tr><td colspan="6" class="empty">No IPs in Panorama EDL blocklist yet.</td></tr>`}</tbody>
+              </table>
+            </div>
+          `.s;
+          $$("[data-edl-del]", box).forEach(b => b.onclick = async () => {
+            b.disabled = true;
+            try { await api(`/soc/edl/${encodeURIComponent(b.dataset.edlDel)}`, { method: "DELETE" }); toast(`Removed ${b.dataset.edlDel}`); await loadEdl(); draw(true) } catch (er) { fail(er); b.disabled = false }
+          });
+        } catch (er) { fail(er) }
+      };
+      $("#socEdlForm", m)?.addEventListener("submit", async e => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        try {
+          await post("/soc/edl", { ip: fd.get("ip"), reason: fd.get("reason"), ttl_hours: +fd.get("ttl_hours") || 0 });
+          e.target.reset();
+          toast("IP added to Panorama EDL Blocklist");
+          await loadEdl();
+          draw(true);
+        } catch (er) { fail(er) }
+      });
+      await loadEdl();
+    };
+
     const draw = async (force = false) => {
       if (busy && !force) return;
       busy = true;
@@ -911,18 +1043,21 @@
             const hasFlow = Boolean(it.src_ip || it.dst_ip);
             const tm = new Date(it.last_ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
             const fw = (it.observer || it.branch || "-").replace(/-FW\d+.*$/i, "").slice(0, 18);
+            const dIps = +(it.distinct_ips || 0);
+            const srcLbl = dIps > 1 ? `${dIps} source IPs` : (it.src_ip || "-");
             return html`
               <div class="soc-tv-qcard click" data-q-open="${it.id}" title="Open in Threat Analyst (L2)">
                 <div class="soc-tv-qtop">
-                  <div class="row" style="gap:7px">
+                  <div class="row" style="gap:6px">
                     <span class="soc-tv-qsev" style="color:${sm.color};background:${sm.bg}">${sm.label}</span>
                     <span class="soc-tv-qcnt mono">${num(it.hits)}×</span>
+                    ${dIps > 1 ? html`<span class="soc-tv-qcamp mono">${num(dIps)} IPs</span>` : ""}
                   </div>
                   <span class="soc-tv-qtm mono">${tm}</span>
                 </div>
                 <div class="soc-tv-qttl">${it.threat_name || it.rule || it.log_type}</div>
                 <div class="soc-tv-qbot mono">
-                  <span class="soc-tv-qflow">${hasFlow ? `${it.src_ip || "-"} → ${it.dst_ip || "-"}` : (it.observer || "-")}</span>
+                  <span class="soc-tv-qflow">${hasFlow ? `${srcLbl} → ${it.dst_ip || "-"}` : (it.observer || "-")}</span>
                   <span class="soc-tv-qfw">${fw}</span>
                 </div>
               </div>`;
@@ -1057,7 +1192,7 @@
             </div>
           </div>
 
-          <div class="soc-tv-card soc-tv-kpi click" data-kq="severity:critical OR severity:high">
+          <div class="soc-tv-card soc-tv-kpi click" data-kq="${(k.allowed_crit_high || 0) > 0 ? "(severity:critical OR severity:high) AND (action:allow OR action:alert)" : "severity:critical OR severity:high"}">
             <div class="soc-tv-kpi-top">
               <span>High &amp; Critical Active</span>
               <div class="soc-ic-kpi" style="background:rgba(239,68,68,.14);color:#f87171">
@@ -1066,7 +1201,11 @@
             </div>
             <div class="soc-tv-kpi-bot">
               <div class="soc-tv-kpi-num">${num(hiCritTotal)}</div>
-              <div class="soc-tv-kpi-sub"><b style="color:#f87171">${num(k.critical)} crit</b><span>·</span><b style="color:#f97343">${num(k.high)} high</b><span>·</span><span>${num(k.medium || 0)} med</span></div>
+              <div class="soc-tv-kpi-sub">
+                ${(k.allowed_crit_high || 0) > 0
+                  ? html`<b class="soc-allow-alarm">ALLOW RISK: ${num(k.allowed_crit_high)}</b>`
+                  : html`<b style="color:#f87171">${num(k.critical)} crit</b><span>·</span><b style="color:#f97343">${num(k.high)} high</b><span>·</span><span>0 allow</span>`}
+              </div>
             </div>
           </div>
         `;
@@ -1208,9 +1347,9 @@
                         <span class="soc-tv-bunit">EPS</span>
                         <span class="soc-tv-bavg mono">avg ${num(st.eps_avg, 2)}</span>
                       </div>
-                      <div class="soc-tv-bprog">
+                      <div class="soc-tv-bprog ${isTv ? "" : "click"}" ${raw(isTv ? "" : 'id="socFwCovBtn" title="Click to inspect silent / non-reporting firewalls"')}>
                         <div class="soc-tv-bprog-hd">
-                          <span>Firewalls reporting</span>
+                          <span>Firewalls reporting${isTv ? "" : " →"}</span>
                           <b class="mono">${st.firewalls_reporting} <span class="mute">/ ${st.firewalls_total}</span></b>
                         </div>
                         <div class="soc-tv-pbar lg"><i style="width:${fwPct}%;background:linear-gradient(90deg,#14b8a6,#2dd4bf)"></i></div>
@@ -1377,10 +1516,56 @@
                   <span class="mono soc-cd-txt" id="socCd">${refreshSec === 0 ? "OFF" : `${countdownSec}s`}</span>
                 </div>
                 ${canOpNow && st.panorama ? html`<button type="button" class="soc-pill soc-btn-ic" id="socSyncBtn" title="Manual Panorama Sync">${ic("refresh")}</button>` : ""}
+                <button type="button" class="soc-pill soc-btn-sm" id="socEdlBtn" title="Panorama EDL IP Blocklist">EDL (${num(d.sla?.edl_count || 0)})</button>
                 ${isAdmin ? html`<button type="button" class="soc-pill soc-btn-ic" data-open-pan="1" title="Configure Panorama">${ic("cfg")}</button>` : ""}
                 <button type="button" class="soc-lime-btn sm soc-tv-cta" id="socFsBtn" title="TV Mode (2 Slides)">${ic("tv")}<span>TV Mode</span></button>
               </div>
             </header>
+
+            <!-- SOC OPERATIONS SLA & CORRELATION STRIP -->
+            <div class="soc-ops-strip">
+              <div class="soc-ops-pill ${(k.allowed_crit_high || 0) > 0 ? "is-bad" : "is-ok"} click" data-kq="(severity:critical OR severity:high) AND (action:allow OR action:alert)">
+                <span>Actionable Allowed (Crit/High)</span>
+                <b class="mono">${num(k.allowed_crit_high || 0)}</b>
+              </div>
+              <div class="soc-ops-pill ${(d.sla?.open_aging_15m || 0) > 0 ? "is-warn" : "is-ok"}">
+                <span>Open Aging &gt;15m</span>
+                <b class="mono">${num(d.sla?.open_aging_15m || 0)}</b>
+              </div>
+              <div class="soc-ops-pill">
+                <span>L2 Triaged (${f.hours}h)</span>
+                <b class="mono">${num(d.sla?.reviewed || 0)} rev · ${num(d.sla?.escalated || 0)} esc · ${num(d.sla?.false_positive || 0)} fp</b>
+              </div>
+              <button type="button" class="soc-ops-pill click ${(st.firewalls_total - st.firewalls_reporting) > 0 ? "is-warn" : "is-ok"}" id="socFwCovPill">
+                <span>Silent Firewalls</span>
+                <b class="mono">${num(Math.max(0, (st.firewalls_total || 0) - (st.firewalls_reporting || 0)))}</b>
+              </button>
+              <button type="button" class="soc-ops-pill click" id="socEdlPill">
+                <span>Panorama EDL Blocklist</span>
+                <b class="mono" style="color:#d9f94b">${num(d.sla?.edl_count || 0)} IPs →</b>
+              </button>
+            </div>
+
+            ${(d.correlations || []).length ? html`
+              <section class="soc-corr-strip">
+                <div class="soc-corr-hd">
+                  <span class="soc-chip" style="color:#f87171;background:rgba(239,68,68,.18);font-weight:700">P1 CORRELATED DETECTIONS (${d.correlations.length})</span>
+                  <span class="sm mute">High-fidelity multi-event alerts requiring immediate L2 verification</span>
+                </div>
+                <div class="soc-corr-list">
+                  ${d.correlations.slice(0, 4).map(c => html`
+                    <div class="soc-corr-item is-${c.severity}">
+                      <div style="min-width:0;flex:1">
+                        <div class="soc-corr-ttl">${c.title}</div>
+                        <div class="soc-corr-det sm mute">${c.detail}</div>
+                      </div>
+                      <div class="row" style="gap:6px;flex:none">
+                        <button type="button" class="soc-pill soc-btn-sm" data-kq="${c.kql}">Investigate</button>
+                        ${canOpNow && c.src_ip ? html`<button type="button" class="soc-pill soc-btn-exit" data-edl-quick="${c.src_ip}" data-edl-rsn="${c.title}">Block EDL</button>` : ""}
+                      </div>
+                    </div>`)}
+                </div>
+              </section>` : ""}
 
             <!-- CLEAN FILTER STRIP -->
             <section class="soc-flt-neo">
@@ -1605,6 +1790,19 @@
         }));
         $$("[data-kq]", v).forEach(el => el.onclick = () => { f.q = el.dataset.kq; draw(true) });
         $("#socVpnUsersBtn", v)?.addEventListener("click", openVpnDrawer);
+        $("#socFwCovBtn", v)?.addEventListener("click", openFirewallsDrawer);
+        $("#socFwCovPill", v)?.addEventListener("click", openFirewallsDrawer);
+        $("#socEdlBtn", v)?.addEventListener("click", openEdlDrawer);
+        $("#socEdlPill", v)?.addEventListener("click", openEdlDrawer);
+        $$("[data-edl-quick]", v).forEach(b => b.onclick = async e => {
+          e.stopPropagation();
+          b.disabled = true;
+          try {
+            await post("/soc/edl", { ip: b.dataset.edlQuick, reason: b.dataset.edlRsn || "Blocked via SOC Correlation" });
+            toast(`Blocked ${b.dataset.edlQuick} in Panorama EDL`);
+            draw(true);
+          } catch (er) { fail(er); b.disabled = false }
+        });
         const bindFeedTable = tb => tb?.addEventListener("click", e => {
           const escBtn = e.target.closest("[data-esc-id]");
           if (escBtn) {
@@ -1875,6 +2073,16 @@
             </div>` : ""}
         </div>
 
+        ${ev.src_ip ? html`
+          <div class="soca-intel-bar">
+            <span class="soca-disp-lbl">Threat Intel &amp; Containment</span>
+            <a class="soc-pill soc-btn-sm" href="https://www.virustotal.com/gui/ip-address/${encodeURIComponent(ev.src_ip)}" target="_blank" rel="noopener">VirusTotal ↗</a>
+            <a class="soc-pill soc-btn-sm" href="https://www.abuseipdb.com/check/${encodeURIComponent(ev.src_ip)}" target="_blank" rel="noopener">AbuseIPDB ↗</a>
+            <a class="soc-pill soc-btn-sm" href="https://www.shodan.io/host/${encodeURIComponent(ev.src_ip)}" target="_blank" rel="noopener">Shodan ↗</a>
+            <a class="soc-pill soc-btn-sm" href="https://viz.greynoise.io/ip/${encodeURIComponent(ev.src_ip)}" target="_blank" rel="noopener">GreyNoise ↗</a>
+            ${canOpNow ? html`<button type="button" class="soc-pill soc-btn-exit" id="socaBlockEdl" style="margin-left:auto">⊘ Block ${ev.src_ip} in Panorama EDL</button>` : ""}
+          </div>` : ""}
+
         ${r.fp && canOpNow ? html`
           <div class="soca-disp-neo">
             <div class="soca-disp-row">
@@ -1949,6 +2157,16 @@
             </details>` : ""}
         </div>
       `.s;
+
+      $("#socaBlockEdl", box)?.addEventListener("click", async e => {
+        const btn = e.currentTarget;
+        btn.disabled = true;
+        try {
+          await post("/soc/edl", { ip: ev.src_ip, reason: (ev.threat_name || r.verdict || "Blocked via L2 Threat Analyst").slice(0, 200) });
+          toast(`Blocked ${ev.src_ip} in Panorama EDL`);
+          btn.textContent = `✓ Blocked ${ev.src_ip} in EDL`;
+        } catch (er) { fail(er); btn.disabled = false }
+      });
 
       $$("[data-tr-act]", box).forEach(btn => btn.onclick = async () => {
         const status = btn.dataset.trAct;
@@ -2133,10 +2351,11 @@
                             ${risky ? html`<span class="soca-risk-tag">ALLOW RISK</span>` : ""}
                             ${trM ? html`<span class="soca-tr-pill ${trM.cls}">${trM.lbl}</span>` : ""}
                             <span class="soc-chip soc-chip-out mono">${num(it.hits)}×</span>
+                            ${(it.distinct_ips || 0) > 1 ? html`<span class="soc-tv-qcamp mono">${num(it.distinct_ips)} IPs</span>` : ""}
                             <span class="soca-q-tm mono">${new Date(it.last_ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false })}</span>
                           </div>
                           <div class="soca-q-sig">${it.threat_name || it.rule || it.log_type}</div>
-                          <div class="soca-q-flow mono">${hasFlow ? `${it.src_ip || "-"} → ${it.dst_ip || "-"}` : `Host: ${it.observer || "-"}`}${it.src_country ? ` · ${it.src_country}` : ""}</div>
+                          <div class="soca-q-flow mono">${hasFlow ? `${(it.distinct_ips || 0) > 1 ? `${it.distinct_ips} source IPs` : (it.src_ip || "-")} → ${it.dst_ip || "-"}` : `Host: ${it.observer || "-"}`}${it.src_country ? ` · ${it.src_country}` : ""}</div>
                           <div class="soca-q-fw">${it.app || it.log_type}${hasFlow && it.observer ? ` · ${it.observer}` : ""}</div>
                         </div>`;
                     }) : html`<div class="soc-empty-sm">${t("No priority security alerts in this category & time range.")}</div>`}

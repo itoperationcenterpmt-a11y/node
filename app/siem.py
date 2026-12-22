@@ -276,20 +276,23 @@ def process(batch):
         dev = dm["ip"].get(src) or dm["name"].get(host.lower()) or dm["name"].get(host.split(".")[0].lower()) if host or src else None
         ev = {"src_ip": src, "device_id": dev["id"] if dev else None, "source": source, "facility": fac, "severity": sev, "host": host, "app": app, "message": msg}
         ev_ts = ts or datetime.now(timezone.utc)
-        rows.append((src, ev["device_id"], source, fac, sev, host, app, msg, ev_ts))
         if source == "syslog":
             try:
                 p = soc.parse_pan_syslog(msg, host=host, src_ip=src, ts=ev_ts, device_id=ev["device_id"])
                 if p:
                     soc_rows.append(p)
+                elif ",TRAFFIC," in msg[:140]:
+                    continue  # skip noisy PAN-OS TRAFFIC allow lines from events table as well
             except Exception:
                 pass
+        rows.append((src, ev["device_id"], source, fac, sev, host, app, msg, ev_ts))
         try:
             if not ts or ts > old:  # history pulled afterwards is stored, but must not raise alerts about the past
                 evaluate(ev, dev, hits)
         except Exception:
             log.warning("SIEM rule failed: %s", traceback.format_exc())
-    db.copy_rows("events (src_ip,device_id,source,facility,severity,host,app,message,ts)", rows)
+    if rows:
+        db.copy_rows("events (src_ip,device_id,source,facility,severity,host,app,message,ts)", rows)
     if soc_rows:
         try:
             soc.store_batch(soc_rows)

@@ -2449,3 +2449,47 @@ a.dwt:hover::after{opacity:1;transform:translate(1px,-1px)}
 .gmap-card:fullscreen .topo-side,.gmap-card.is-fs .topo-side{
   top:76px;right:20px;bottom:60px;width:380px;z-index:35;
 }
+
+/* ================= SOC SENIOR ANALYST ENHANCEMENTS (SLA, CORRELATIONS, CAMPAIGNS, INTEL) ================= */
+.soc-tv-qcamp{
+  padding:2px 6px;border-radius:5px;font-size:10.5px;font-weight:700;
+  background:rgba(96,165,250,.15);color:#60a5fa;border:1px solid rgba(96,165,250,.3);
+}
+.soc-allow-alarm{
+  padding:2px 7px;border-radius:5px;background:rgba(239,68,68,.2);color:#fca5a5;
+  border:1px solid rgba(239,68,68,.45);animation:socNeoPulse 1.6s infinite;
+}
+.soc-ops-strip{
+  display:flex;align-items:center;gap:10px;flex-wrap:wrap;
+}
+.soc-ops-pill{
+  display:inline-flex;align-items:center;gap:10px;padding:7px 13px;border-radius:10px;
+  background:#121619;border:1px solid #22282d;color:#9aa7b4;font-size:12px;
+}
+.soc-ops-pill b{color:#f1f5f9;font-size:12.5px}
+.soc-ops-pill.is-ok b{color:#2dd4bf}
+.soc-ops-pill.is-warn{border-color:rgba(249,115,67,.35);background:rgba(249,115,67,.08)}
+.soc-ops-pill.is-warn b{color:#f97343}
+.soc-ops-pill.is-bad{border-color:rgba(239,68,68,.48);background:rgba(239,68,68,.12)}
+.soc-ops-pill.is-bad b{color:#f87171}
+.soc-ops-pill.click:hover{border-color:#d9f94b}
+.soc-corr-strip{
+  padding:14px 16px;border-radius:14px;
+  background:linear-gradient(135deg,rgba(239,68,68,.10),#121619 65%);
+  border:1px solid rgba(239,68,68,.35);display:flex;flex-direction:column;gap:10px;
+}
+.soc-corr-hd{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.soc-corr-list{display:flex;flex-direction:column;gap:8px}
+.soc-corr-item{
+  display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;
+  padding:10px 12px;border-radius:10px;background:rgba(15,18,20,.78);border:1px solid #252c33;
+}
+.soc-corr-item.is-critical{border-left:3px solid #ef4444}
+.soc-corr-item.is-high{border-left:3px solid #f97343}
+.soc-corr-ttl{font-size:13px;font-weight:600;color:#fff}
+.soc-corr-det{margin-top:2px}
+.soca-intel-bar{
+  margin-top:14px;display:flex;align-items:center;gap:7px;flex-wrap:wrap;
+  padding:10px 12px;border-radius:12px;background:#14181b;border:1px solid #22282d;
+}
+.soca-intel-bar a{text-decoration:none}
