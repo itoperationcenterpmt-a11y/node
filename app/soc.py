@@ -19,24 +19,26 @@ R, O, A = Depends(need("viewer")), Depends(need("operator")), Depends(need("admi
 _eps_lock = threading.Lock()
 _eps_ring: deque[float] = deque(maxlen=200_000)
 
-# Short-TTL cache for expensive facet / observer-to-site lookups (60s)
+# Short-TTL cache for expensive facet, dashboard, and queue lookups
 _soc_cache_lock = threading.Lock()
 _soc_meta_cache: dict[tuple, tuple[float, object]] = {}
 _SOC_CACHE_TTL = 60.0
+_soc_dash_lock = threading.Lock()
+_soc_queue_lock = threading.Lock()
 
 
-def _cache_get(key: tuple):
+def _cache_get(key: tuple, ttl: float = _SOC_CACHE_TTL):
     now = time.monotonic()
     with _soc_cache_lock:
         hit = _soc_meta_cache.get(key)
-        if hit and now - hit[0] < _SOC_CACHE_TTL:
+        if hit and now - hit[0] < ttl:
             return hit[1]
     return None
 
 
 def _cache_set(key: tuple, val):
     with _soc_cache_lock:
-        if len(_soc_meta_cache) > 64:
+        if len(_soc_meta_cache) > 128:
             _soc_meta_cache.clear()
         _soc_meta_cache[key] = (time.monotonic(), val)
     return val
@@ -275,7 +277,7 @@ def parse_pan_xml(kind: str, e: dict, ts: dt.datetime | None = None) -> dict:
         "severity": sev,
         "action": action[:40],
         "bytes": _to_int(e.get("bytes")) or 0,
-        "raw": json.dumps(e, ensure_ascii=False)[:2000],
+        "raw": "" if (k == "traffic" and sev == "low") else json.dumps(e, ensure_ascii=False)[:1500],
     }
 
 
@@ -302,6 +304,9 @@ def parse_pan_syslog(msg: str, host: str = "", src_ip: str = "", ts: dt.datetime
 
     if ltype == "TRAFFIC":
         action = g(30).lower()
+        # Drop normal allowed traffic from Syslog 514 (matches Panorama XML API filter) to prevent DB bloat
+        if action in ("allow", "allowed", ""):
+            return None
         sev = "medium" if action in DENY_ACTIONS else "low"
         return {
             "ts": ts or dt.datetime.now(dt.timezone.utc),
@@ -326,7 +331,7 @@ def parse_pan_syslog(msg: str, host: str = "", src_ip: str = "", ts: dt.datetime
             "severity": sev,
             "action": action[:40],
             "bytes": _to_int(g(31)) or 0,
-            "raw": msg[:2000],
+            "raw": "" if sev == "low" else msg[:1500],
         }
 
     if ltype == "THREAT":
@@ -483,7 +488,14 @@ def store_batch(rows: list[dict]):
 
 def purge():
     days = max(1, int(settings.get("siem_retention_days") or 30))
-    db.purge_batched("soc_events", "ts < now() - (%s * interval '1 day')", (days,))
+    low_days = min(days, 7)
+    n1 = db.purge_batched("soc_events", "ts < now() - (%s * interval '1 day') AND (severity='low' OR log_type='traffic')", (low_days,))
+    n2 = db.purge_batched("soc_events", "ts < now() - (%s * interval '1 day')", (days,))
+    if n1 + n2 > 0:
+        try:
+            db.ex("ANALYZE soc_events")
+        except Exception:
+            pass
 
 
 # ---------- Safe KQL-style query compiler ----------
@@ -691,6 +703,19 @@ def _build_where(hours: int, host: str = "", zone: str = "", action: str = "", q
 @router.get("/soc/dashboard")
 def soc_dashboard(hours: int = 24, site: str = "", host: str = "", zone: str = "", action: str = "", q: str = "", u=R):
     hours = max(1, min(hours, 720))
+    dk = ("dash", hours, site, host, zone, action, q)
+    cached = _cache_get(dk, ttl=12.0)
+    if cached is not None:
+        return cached
+    with _soc_dash_lock:
+        cached = _cache_get(dk, ttl=12.0)
+        if cached is not None:
+            return cached
+        res = _soc_dashboard_compute(hours, site, host, zone, action, q)
+        return _cache_set(dk, res)
+
+
+def _soc_dashboard_compute(hours: int, site: str, host: str, zone: str, action: str, q: str):
     loc_obs = _location_observers(hours)
     wh, args = _build_where(hours, host, zone, action, q, site=site, loc_obs=loc_obs)
     wh_prev, args_prev = _build_where(hours, host, zone, action, q, offset_hours=hours, site=site, loc_obs=loc_obs)
@@ -727,11 +752,16 @@ def soc_dashboard(hours: int = 24, site: str = "", host: str = "", zone: str = "
         "failed_auth": sum(r["failed_auth"] for r in trends),
     }
 
-    prev = db.q1(f"""SELECT
-        count(*) FILTER (WHERE log_type IN ('threat','url') OR severity IN ('critical','high')) threats,
-        count(*) FILTER (WHERE lower(action) = ANY(%s)) denied,
-        count(*) FILTER (WHERE log_type='globalprotect' AND (lower(action) LIKE '%%fail%%' OR severity IN ('critical','high')) OR (lower(threat_name) ~* 'auth.*fail|brute|login fail|invalid.*pass')) failed_auth
-        FROM soc_events WHERE {wh_prev}""", [list(DENY_ACTIONS)] + args_prev)
+    # Previous window (24h-48h ago) is historical; cache for 5 minutes to avoid rescanning on every refresh
+    pk = ("prev", hours, site, host, zone, action, q)
+    prev = _cache_get(pk, ttl=300.0)
+    if prev is None:
+        prev = db.q1(f"""SELECT
+            count(*) FILTER (WHERE log_type IN ('threat','url') OR severity IN ('critical','high')) threats,
+            count(*) FILTER (WHERE lower(action) = ANY(%s)) denied,
+            count(*) FILTER (WHERE log_type='globalprotect' AND (lower(action) LIKE '%%fail%%' OR severity IN ('critical','high')) OR (lower(threat_name) ~* 'auth.*fail|brute|login fail|invalid.*pass')) failed_auth
+            FROM soc_events WHERE {wh_prev}""", [list(DENY_ACTIONS)] + args_prev)
+        _cache_set(pk, prev)
 
     def pct_delta(cur_v: int, prev_v: int) -> float | None:
         if not prev_v:
@@ -1558,6 +1588,19 @@ def soc_analyst_queue(hours: int = 24, category: str = "security", q: str = "", 
     """Prioritized deduplicated security incident queue for SOC Analyst L2.
     Default category='security' focuses on real security threats/blocks/auth failures (excluding operational system/config noise)."""
     hours = max(1, min(hours, 720))
+    qk = ("queue", hours, (category or "security").lower(), q.strip()[:120], min(limit, 100))
+    cached = _cache_get(qk, ttl=12.0)
+    if cached is not None:
+        return cached
+    with _soc_queue_lock:
+        cached = _cache_get(qk, ttl=12.0)
+        if cached is not None:
+            return cached
+        res = _soc_analyst_queue_compute(hours, category, q, limit)
+        return _cache_set(qk, res)
+
+
+def _soc_analyst_queue_compute(hours: int, category: str, q: str, limit: int):
     cat_map = {
         "security": ("threat", "url", "globalprotect", "traffic"),
         "threat": ("threat",),
@@ -1707,6 +1750,7 @@ def soc_analyst_triage(b: SocTriageIn, request: Request, u=O):
         VALUES (%s, %s, %s, %s, now())
         ON CONFLICT (fp) DO UPDATE SET status=EXCLUDED.status, note=EXCLUDED.note, updated_by=EXCLUDED.updated_by, updated_at=now()""",
           (fp, st, note, who))
+    _clear_soc_cache()
     audit(request, "soc.triage", fp, f"{st}: {note[:120]}")
     return {"ok": True, "fp": fp, "status": st, "note": note, "updated_by": who, "updated_at": dt.datetime.now(dt.timezone.utc).isoformat()}
 

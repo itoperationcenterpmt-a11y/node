@@ -1471,10 +1471,10 @@ def admin_system(u=A):
         """SELECT relname AS name, n_live_tup AS rows, n_dead_tup AS dead_rows,
                   pg_size_pretty(pg_total_relation_size(relid)) AS size,
                   GREATEST(last_analyze, last_autoanalyze) AS last_analyzed
-           FROM pg_stat_user_tables WHERE relname IN ('devices','interfaces','metrics','alerts','events','flows','config_snapshots','audit','clients')
+           FROM pg_stat_user_tables WHERE relname IN ('devices','interfaces','metrics','alerts','events','soc_events','flows','config_snapshots','audit','clients')
            ORDER BY pg_total_relation_size(relid) DESC"""
     )
-    high_vol = [t for t in tbls if t["name"] in ("events", "metrics", "flows")]
+    high_vol = [t for t in tbls if t["name"] in ("events", "soc_events", "metrics", "flows")]
     part_needed = [t["name"] for t in high_vol if (t["rows"] or 0) > 5_000_000]
     analyze_needed = [t["name"] for t in tbls if (t["dead_rows"] or 0) > 50_000 or t["last_analyzed"] is None]
     storage_advisor = {

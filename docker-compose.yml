@@ -2,6 +2,21 @@ services:
   db:
     image: postgres:16-alpine
     restart: unless-stopped
+    mem_limit: ${DB_MEM_LIMIT:-4g}
+    command:
+      - postgres
+      - -c
+      - shared_buffers=512MB
+      - -c
+      - effective_cache_size=2GB
+      - -c
+      - work_mem=16MB
+      - -c
+      - maintenance_work_mem=128MB
+      - -c
+      - max_connections=100
+      - -c
+      - statement_timeout=30000
     environment:
       POSTGRES_USER: node
       POSTGRES_PASSWORD: ${DB_PASSWORD:-node}
@@ -18,10 +33,12 @@ services:
   guacd:
     image: guacamole/guacd:1.5.5
     restart: unless-stopped
+    mem_limit: 512m
 
   app:
     build: .
     restart: unless-stopped
+    mem_limit: ${APP_MEM_LIMIT:-2g}
     depends_on:
       db:
         condition: service_healthy

@@ -268,7 +268,7 @@
   NODE.pages.soc = async v => {
     const f = NODE.F.soc = Object.assign({ hours: 24, site: "", host: "", zone: "", action: "", q: "" }, NODE.F.soc || {});
     const savedRef = lsGet("node.soc.refresh");
-    let refreshSec = savedRef != null && !isNaN(+savedRef) ? +savedRef : 15;
+    let refreshSec = savedRef != null && !isNaN(+savedRef) ? +savedRef : 30;
     let countdownSec = refreshSec;
     let busy = false, lastData = null, lastSyncStr = "--:--:-- WIB";
     const REFRESH_OPTS = [[0, "Off"], [5, "5s"], [15, "15s"], [30, "30s"], [60, "1m"], [300, "5m"]];
