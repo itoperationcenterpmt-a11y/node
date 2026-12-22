@@ -1249,11 +1249,11 @@ NODE.pages.ssh = async (v, r) => {
       <button class="btn pri" id="cn">${t("Connect")}</button><button class="btn" id="dc" disabled>${t("Disconnect")}</button>
       <span class="mute sm" id="st"></span>
       <span class="right row sm">
-        <button type="button" class="btn sm" id="refBtn" title="${t("CLI Reference by Vendor (opens without disconnecting)")}">📖 ${t("Reference")}</button>
-        <button type="button" class="btn sm ${colorCli ? "pri" : ""}" id="clrBtn" title="${t("Toggle CLI semantic syntax coloring")}">🎨 Color</button>
-        <button type="button" class="btn sm" id="syncLive" title="${t("Pull & auto-detect config, VLANs, ACLs & insights")}">⚡ ${t("Sync Config")}</button>
-        <button type="button" class="btn sm" id="dlLog" title="${t("Download session transcript")}">${ic("dl")} .txt</button>
-        <button type="button" class="btn sm" id="tgSide">${t("Workbench")} ◧</button>
+        <button type="button" class="btn sm" id="refBtn" title="${t("CLI Reference by Vendor (opens without disconnecting)")}">${raw('<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 5h7a3 3 0 0 1 3 3v12a2.5 2.5 0 0 0-2.5-2.5H2zM22 5h-7a3 3 0 0 0-3 3v12a2.5 2.5 0 0 1 2.5-2.5H22z"/></svg>')}${t("Reference")}</button>
+        <button type="button" class="btn sm ${colorCli ? "pri" : ""}" id="clrBtn" title="${t("Toggle CLI semantic syntax coloring")}">${raw('<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 0 0 0 18h1.5a2.5 2.5 0 0 0 0-5H12a2 2 0 0 1 0-4h5a4 4 0 0 0 4-4c0-2.8-3.8-5-9-5z"/><circle cx="7.5" cy="11.5" r=".8"/><circle cx="9.5" cy="7.5" r=".8"/><circle cx="14.5" cy="7.5" r=".8"/></svg>')}Color</button>
+        <button type="button" class="btn sm" id="syncLive" title="${t("Pull & auto-detect config, VLANs, ACLs & insights")}">${raw('<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg>')}${t("Sync Config")}</button>
+        <button type="button" class="btn sm" id="dlLog" title="${t("Download session transcript")}">${ic("dl")}.txt</button>
+        <button type="button" class="btn sm" id="tgSide">${raw('<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg>')}${t("Workbench")}</button>
       </span>
     </div>
     <div class="row sm" style="margin-bottom:6px;gap:8px;align-items:center">
