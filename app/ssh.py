@@ -68,21 +68,53 @@ def connect(dev, manual: dict | None = None) -> paramiko.SSHClient:
     return cli
 
 
-def _drain(chan, quiet=0.8, limit=20, prompt=None):
+_PRESS_KEY_RE = re.compile(r"press any key to continue", re.I)
+_MORE_RE = re.compile(r"(--\s*more\s*--|----\s*more\s*----|next page:\s*space)", re.I)
+_PROMPT_END_RE = re.compile(r"[#>$%\]\)]\s*$")
+
+
+def _drain(chan, quiet=1.2, limit=20, prompt=None, min_lines=1, cmd_echo=""):
     buf, last, t0 = "", time.time(), time.time()
+    cmd_l = (cmd_echo or "").strip().lower()
     while time.time() - t0 < limit:
         if chan.recv_ready():
-            buf += chan.recv(65535).decode("utf-8", "replace")
+            chunk = chan.recv(65535).decode("utf-8", "replace")
+            buf += chunk
             last = time.time()
-            if "--More--" in buf[-40:] or "---- More ----" in buf[-40:]:
+            tail = ANSI.sub("", buf[-140:])
+            if _MORE_RE.search(tail):
                 chan.send(" ")
-            if prompt and ANSI.sub("", buf).rstrip().endswith(prompt):
+                continue
+            if _PRESS_KEY_RE.search(tail):
+                chan.send(" ")
+                continue
+            if prompt:
+                clean_lines = [l.strip() for l in ANSI.sub("", buf).splitlines() if l.strip()]
+                if len(clean_lines) >= min_lines and clean_lines[-1] == prompt:
+                    # Wait briefly if we've only seen the command echo + prompt (avoid stopping before streaming starts)
+                    has_body = any(l.lower() != cmd_l and l != prompt for l in clean_lines)
+                    if has_body or (time.time() - last > 0.6):
+                        break
+        elif buf:
+            clean_lines = [l.strip() for l in ANSI.sub("", buf).splitlines() if l.strip()]
+            only_echo = cmd_l and all(l.lower().endswith(cmd_l) or (prompt and l == prompt) for l in clean_lines)
+            wait_s = max(quiet, 4.0) if only_echo else quiet
+            if time.time() - last > wait_s:
                 break
-        elif time.time() - last > quiet and buf:
-            break
         else:
             time.sleep(0.05)
+        time.sleep(0.04)
     return ANSI.sub("", buf)
+
+
+def _last_prompt(text: str) -> str:
+    lines = [l.strip() for l in text.splitlines() if l.strip()]
+    for ln in reversed(lines):
+        if _PRESS_KEY_RE.search(ln):
+            continue
+        if _PROMPT_END_RE.search(ln):
+            return ln
+    return lines[-1] if lines else ""
 
 
 def run_commands(dev, cmds: list, profile: dict | None = None, limit=30, manual: dict | None = None):
@@ -90,21 +122,39 @@ def run_commands(dev, cmds: list, profile: dict | None = None, limit=30, manual:
     cli = connect(dev, manual=manual)
     try:
         chan = cli.invoke_shell(width=250, height=1000)
-        first = _drain(chan, 1.0, 8)
-        lines = [l for l in first.strip().splitlines() if l.strip()]
-        prompt = lines[-1].strip() if lines else ""
+        first = _drain(chan, 1.5, 10)
+        if _PRESS_KEY_RE.search(first):
+            chan.send("\n")
+            first += "\n" + _drain(chan, 1.2, 8)
+        prompt = _last_prompt(first)
+        if not prompt or not _PROMPT_END_RE.search(prompt):
+            chan.send("\n")
+            first += "\n" + _drain(chan, 1.5, 8)
+            prompt = _last_prompt(first)
         if profile and profile.get("paging_cmd"):
             for pc in profile["paging_cmd"].splitlines():
+                pc = pc.strip()
+                if not pc:
+                    continue
                 chan.send(pc + "\n")
-                _drain(chan, 0.6, 5, prompt)
+                p_out = _drain(chan, 1.0, 6, prompt, min_lines=1, cmd_echo=pc)
+                new_p = _last_prompt(p_out)
+                if new_p and _PROMPT_END_RE.search(new_p):
+                    prompt = new_p
+        quiet_cmd = 3.5 if limit >= 60 else 2.0
         res = []
         for cmd in cmds:
             chan.send(cmd + "\n")
-            out = _drain(chan, 1.5, limit, prompt)
+            out = _drain(chan, quiet_cmd, limit, prompt, min_lines=2, cmd_echo=cmd)
             ol = out.splitlines()
             if ol and ol[0].strip().endswith(cmd.strip()):
                 ol = ol[1:]
+            while ol and not ol[0].strip():
+                ol = ol[1:]
             if ol and prompt and ol[-1].strip() == prompt:
+                ol = ol[:-1]
+            # Strip trailing echoed/blank prompt lines left by some AOS-CX builds
+            while ol and not ol[-1].strip():
                 ol = ol[:-1]
             res.append((cmd, "\n".join(ol).rstrip() + "\n"))
         return res

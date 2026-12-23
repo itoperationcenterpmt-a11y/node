@@ -1037,6 +1037,56 @@ def snmp_test(b: SnmpTestIn, u=O):
     }
 
 
+class SshTestIn(BaseModel):
+    host: str
+    port: int = 22
+    cred_id: int | None = None
+    device_id: int | None = None
+
+
+@api.post("/ssh/test")
+def ssh_test(b: SshTestIn, u=O):
+    """Test an SSH credential against a host/port and report auth status, latency, and remote SSH banner."""
+    import time as _t
+    host = (b.host or "").strip()
+    if not netutil.valid_host(host):
+        raise HTTPException(400, "Invalid address")
+    port = int(b.port or 22)
+    if not 1 <= port <= 65535:
+        raise HTTPException(400, "SSH port must be between 1 and 65535")
+    if not b.cred_id:
+        raise HTTPException(400, "Select an SSH credential first")
+    row = db.q1("SELECT name, data_enc FROM credentials WHERE id=%s AND kind='ssh'", (b.cred_id,))
+    if not row:
+        raise HTTPException(404, "SSH credential not found")
+    try:
+        c = security.dec(row["data_enc"])
+    except Exception:
+        raise HTTPException(400, "SSH credential cannot be decrypted (SECRET_KEY changed?). Re-enter it in Admin > Credentials.")
+    dev = {"id": b.device_id, "ip": host, "ssh_port": port, "ssh_cred": b.cred_id}
+    t0 = _t.monotonic()
+    cli = None
+    try:
+        cli = ssh.connect(dev, manual=c)
+        tr = cli.get_transport()
+        banner = (getattr(tr, "remote_version", "") or "").strip()
+        latency_ms = round((_t.monotonic() - t0) * 1000)
+        return {
+            "ok": True,
+            "username": c.get("username", ""),
+            "cred_name": row["name"],
+            "port": port,
+            "latency_ms": latency_ms,
+            "banner": banner[:120],
+        }
+    except ssh.RemoteError as e:
+        raise HTTPException(502, str(e))
+    finally:
+        if cli:
+            with contextlib.suppress(Exception):
+                cli.close()
+
+
 class Exec(BaseModel):
     device_ids: list[int]
     commands: list[str]
@@ -1115,6 +1165,55 @@ def snap(sid: int, u=R):
         raise HTTPException(404, "Not found")
     r["content"] = security.dec_text(r["content"])  # stored encrypted: device configs hold passwords and SNMP communities
     return r
+
+
+@api.delete("/config/snapshots/{sid}")
+def snap_del(sid: int, request: Request, u=O):
+    r = db.q1("SELECT s.id, d.name device, d.site FROM config_snapshots s JOIN devices d ON d.id=s.device_id WHERE s.id=%s", (sid,))
+    if not r or not security.site_ok(u, r["site"]):
+        raise HTTPException(404, "Snapshot not found")
+    db.ex("DELETE FROM config_snapshots WHERE id=%s", (sid,))
+    audit(request, "config.snapshot.delete", r["device"], f"snapshot={sid}")
+    return {"ok": True}
+
+
+@api.get("/config/search")
+def config_search(q: str = "", u=R):
+    """Search inside the latest decrypted running-config snapshot of every device in scope."""
+    needle = (q or "").strip()
+    if len(needle) < 2:
+        return []
+    nl = needle.lower()
+    own = scoped(u)
+    w = "WHERE d.site=%s" if own else ""
+    rows = db.q(f"""SELECT DISTINCT ON (s.device_id) s.id AS snapshot_id, s.device_id, d.name AS device, d.ip, d.site, s.taken_at, s.content
+                    FROM config_snapshots s JOIN devices d ON d.id=s.device_id
+                    {w} ORDER BY s.device_id, s.taken_at DESC""", [own] if own else None)
+    out = []
+    for r in rows:
+        try:
+            txt = security.dec_text(r["content"])
+        except Exception:
+            continue
+        matches = []
+        for idx, line in enumerate(txt.splitlines(), 1):
+            if nl in line.lower():
+                matches.append({"line": idx, "text": line.strip()[:180]})
+                if len(matches) >= 6:
+                    break
+        if matches:
+            out.append({
+                "snapshot_id": r["snapshot_id"],
+                "device_id": r["device_id"],
+                "device": r["device"],
+                "ip": r["ip"],
+                "site": r["site"],
+                "taken_at": r["taken_at"],
+                "matches": matches,
+            })
+            if len(out) >= 100:
+                break
+    return out
 
 
 @api.get("/config/diff")
@@ -1200,12 +1299,19 @@ def push(b: Push, request: Request, u=O):
 
 @api.get("/config/jobs")
 def jobs(u=R):
-    rows = db.q("SELECT id,name,kind,status,started_by,started_at,finished_at,device_ids FROM config_jobs ORDER BY id DESC LIMIT 50")
+    rows = db.q("SELECT id,name,kind,status,started_by,started_at,finished_at,device_ids,commands,results FROM config_jobs ORDER BY id DESC LIMIT 50")
     own = scoped(u)
-    if own:
-        keep = {r["id"] for r in db.q("SELECT id FROM devices WHERE site=%s", (own,))}
-        return [r for r in rows if r["device_ids"] and all(i in keep for i in r["device_ids"])]
-    return rows
+    keep = {r["id"] for r in db.q("SELECT id FROM devices WHERE site=%s", (own,))} if own else None
+    out = []
+    for r in rows:
+        if keep is not None and (not r["device_ids"] or not all(i in keep for i in r["device_ids"])):
+            continue
+        res = r.pop("results", None) or []
+        ok_n = sum(1 for x in res if x.get("ok"))
+        fail_n = sum(1 for x in res if not x.get("ok"))
+        fail_devs = [x.get("device") for x in res if not x.get("ok") and x.get("device")]
+        out.append({**r, "ok_count": ok_n, "fail_count": fail_n, "failed_devices": fail_devs})
+    return out
 
 
 @api.get("/config/jobs/{jid}")

@@ -1,52 +1,394 @@
 /* Configure and Admin */
-const diffHtml = lines => html`<pre class="out diff">${lines.length ? lines.map(l => html`<span class="${l.startsWith("+") && !l.startsWith("+++") ? "a" : l.startsWith("-") && !l.startsWith("---") ? "d" : l.startsWith("@@") ? "h" : ""}">${l}</span>\n`) : t("No differences")}</pre>`;
+const diffStats = lines => {
+  let add = 0, del = 0;
+  for (const l of lines || []) {
+    if (l.startsWith("+") && !l.startsWith("+++")) add++;
+    else if (l.startsWith("-") && !l.startsWith("---")) del++;
+  }
+  return { add, del };
+};
+const diffHtml = lines => {
+  const { add, del } = diffStats(lines);
+  return html`${lines.length ? html`<div class="cfg-diff-sum mono"><span class="is-add">+${add} added</span><span class="is-del">-${del} removed</span></div>` : ""}<pre class="out diff">${lines.length ? lines.map(l => html`<span class="${l.startsWith("+") && !l.startsWith("+++") ? "a" : l.startsWith("-") && !l.startsWith("---") ? "d" : l.startsWith("@@") ? "h" : ""}">${l}</span>\n`) : t("No differences")}</pre>`;
+};
 const tabBar = (list, cur) => html`<div class="tabs">${list.map(([k, l]) => html`<button data-t="${k}" class="${k === cur ? "on" : ""}">${t(l)}</button>`)}</div>`;
 const mlabel = m => t({ duty: "On duty", people: "Personnel", ssh: "SSH", remote: "Tools", ipam: "IPAM", cmdb: "CMDB assets", reference: "Reference", utilities: "Utilities", clients: "Clients", wifi: "Wi-Fi", ifaces: "Interfaces", sites: "Sites", maintenance: "Maintenance", map: "Service map", services: "CMDB services", apps: "Applications", servers: "Servers", traffic: "Traffic", siem: "Security events", siemrules: "Security rules" }[m] || m.charAt(0).toUpperCase() + m.slice(1));
 const BUILTIN = ["name", "ip", "site", "vendor", "model"];
 
 NODE.pages.configure = async (v, r) => {
   const admin = S.user.role === "admin", op = S.user.role !== "viewer";
+  const CFG_IC = {
+    backups: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0-4-4m4 4 4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>',
+    push: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 2 11 13"/><path d="m22 2-7 20-4-9-9-4 20-7z"/></svg>',
+    compliance: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>',
+    jobs: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+    templates: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>',
+  };
   const tabs = [["backups", "Backups"], ["push", "Push"], ["compliance", "Compliance"], ["jobs", "Jobs"], ...(admin ? [["templates", "Templates"]] : [])];
   const initTab = tabs.some(x => x[0] === r?.q?.get("tab")) ? r.q.get("tab") : "backups";
-  let tab = initTab; const devs = (await api("/devices")).filter(d => !S.site || d.site === S.site);
+  let tab = initTab;
+  let retryDraft = null;
+  const [devs, pr, initSnaps, initDrift, initComp, initJobs] = await Promise.all([
+    api("/devices").then(l => l.filter(d => !S.site || d.site === S.site)),
+    api("/profiles").catch(() => []),
+    api("/config/snapshots").catch(() => []),
+    api("/config/drift").catch(() => []),
+    api("/config/compliance").catch(() => []),
+    api("/config/jobs").catch(() => []),
+  ]);
+  const prMap = Object.fromEntries(pr.map(p => [p.key, p.name]));
+  const sshDevs = devs.filter(d => d.enabled !== false && d.ssh_cred);
+  const tabBadges = {
+    backups: (() => {
+      const bIds = new Set((initSnaps || []).map(x => x.device_id));
+      const miss = sshDevs.filter(d => !bIds.has(d.id)).length;
+      return miss > 0 ? { txt: String(miss), cls: "warn", title: `${miss} missing backups` } : null;
+    })(),
+    compliance: (() => {
+      const bad = (initComp || []).filter(x => !x.pass).length + (initDrift || []).filter(x => x.drifted).length;
+      return bad > 0 ? { txt: String(bad), cls: "bad", title: `${bad} compliance/drift issues` } : null;
+    })(),
+    jobs: (() => {
+      if ((initJobs || []).some(j => j.status === "running")) return { txt: "LIVE", cls: "live", title: "Job running" };
+      const fail = (initJobs || [])[0]?.fail_count || 0;
+      return fail > 0 ? { txt: String(fail), cls: "bad", title: `${fail} failed in latest job` } : null;
+    })(),
+  };
+
+  const renderCfgTabs = cur => html`<div class="tabs cfg-tabs">${tabs.map(([k, l]) => {
+    const bd = tabBadges[k];
+    return html`<button data-t="${k}" class="${k === cur ? "on" : ""}">${raw(CFG_IC[k] || "")}<span>${t(l)}</span>${bd ? html`<em class="cfg-tbd is-${bd.cls}" title="${bd.title}">${bd.txt}</em>` : ""}</button>`;
+  })}</div>`.s;
+
   const open = async (k, sync = true) => {
     tab = k;
     if (sync) history.replaceState(null, "", "#/configure?tab=" + k);
-    v.innerHTML = tabBar(tabs, tab).s + `<div id="tb"></div>`; $$("[data-t]", v).forEach(b => b.onclick = () => open(b.dataset.t)); await T[k]($("#tb", v));
+    v.innerHTML = renderCfgTabs(tab) + `<div id="tb"></div>`;
+    $$("[data-t]", v).forEach(b => b.onclick = () => open(b.dataset.t));
+    await T[k]($("#tb", v));
   };
+
+  const openSnapModal = async sid => {
+    const s = await api("/config/snapshots/" + sid);
+    const allLines = (s.content || "").split("\n");
+    const m = modal(html`
+      <div class="row" style="margin-bottom:8px;gap:10px">
+        <div><h3 style="margin:0">${s.device}</h3><div class="mute sm">${dt(s.taken_at)} · <span class="mono">${(s.sha || "").slice(0, 8)}</span> · ${allLines.length} lines</div></div>
+        <button type="button" class="btn sm right" data-act="closeModal">${ic("close")}</button>
+      </div>
+      <div class="row" style="gap:8px;margin-bottom:8px;flex-wrap:wrap">
+        <input type="search" id="snSearch" placeholder="${t("Filter lines in config (e.g. vlan, ntp, interface)…")}" style="flex:1;min-width:200px;min-height:32px;padding:4px 10px">
+        <span class="mute sm mono" id="snCnt">${allLines.length} lines</span>
+        <button type="button" class="btn sm" id="snCp">${ic("copy")}${t("Copy")}</button>
+        <button type="button" class="btn sm" id="snDl">${ic("dl")}${t("Download .cfg")}</button>
+      </div>
+      <pre class="out cfg-viewer" id="snPre" style="max-height:58vh;overflow:auto"></pre>
+      <div class="row" style="justify-content:flex-end;margin-top:10px"><button type="button" class="btn" data-act="closeModal">${t("Close")}</button></div>`);
+    const renderLines = qStr => {
+      const ql = (qStr || "").trim().toLowerCase();
+      const matched = ql ? allLines.map((ln, i) => [i + 1, ln]).filter(([, ln]) => ln.toLowerCase().includes(ql)) : allLines.map((ln, i) => [i + 1, ln]);
+      $("#snCnt", m).textContent = ql ? `${matched.length} / ${allLines.length} matches` : `${allLines.length} lines`;
+      $("#snPre", m).innerHTML = matched.length
+        ? matched.map(([no, ln]) => `<span class="cfg-ln"><i class="cfg-lno">${no}</i>${esc(ln)}</span>`).join("\n")
+        : `<span class="mute">${esc(t("No matching lines"))}</span>`;
+    };
+    renderLines("");
+    $("#snSearch", m).oninput = e => renderLines(e.target.value);
+    $("#snCp", m).onclick = () => navigator.clipboard?.writeText(s.content || "").then(() => toast(t("Copied")));
+    $("#snDl", m).onclick = () => {
+      const blob = new Blob([s.content || ""], { type: "text/plain;charset=utf-8" });
+      const a = document.createElement("a"); a.href = URL.createObjectURL(blob);
+      a.download = `${(s.device || "device").replace(/[^a-z0-9_-]/gi, "_")}-${(s.sha || "cfg").slice(0, 8)}.cfg`;
+      a.click(); URL.revokeObjectURL(a.href);
+    };
+  };
+
   const T = {
     async backups(el) {
-      let dev = ""; const draw = async () => {
-        const rows = await api("/config/snapshots" + (dev ? "?device_id=" + dev : "")), picked = new Set();
-        el.innerHTML = html`<div class="bar"><select id="dv"><option value="">${t("All devices")}</option>${devs.map(d => html`<option value="${d.id}" ${d.id == dev ? "selected" : ""}>${d.name}</option>`)}</select>
-          ${op ? html`<button class="btn pri" id="bk">${t("Back up")} ${dev ? t("this device") : t("all devices")}</button>` : ""}<button class="btn" id="cmp" disabled>${t("Compare selected")}</button></div>
-          <div class="tw"><table><thead><tr><th></th><th>${t("Device")}</th><th>${t("Taken")}</th><th>${t("Source")}</th><th>${t("By")}</th><th>SHA</th><th></th></tr></thead><tbody>
-          ${rows.map(r => html`<tr><td><input type="checkbox" class="pk" value="${r.id}" style="min-height:auto;width:auto"></td><td><b>${r.device}</b> ${r.is_golden ? html`<span class="chip c-up" style="margin-left:4px">★ GOLDEN</span>` : ""}</td><td>${dt(r.taken_at)}</td><td>${r.source}</td><td>${r.taken_by}</td><td class="mono">${r.sha.slice(0, 8)}</td><td class="nowrap"><button class="btn sm" data-view="${r.id}">${t("View")}</button> ${op && !r.is_golden ? html`<button class="btn sm" data-gold="${r.id}" title="${t("Set as Golden baseline")}">★ ${t("Golden")}</button>` : ""}</td></tr>`)}</tbody></table></div>${rows.length ? "" : html`<div class="empty">${t("No backups yet")}</div>`}`.s;
+      let dev = "", q = "", searchMode = "table", goldenOnly = false;
+      const devIp = Object.fromEntries(devs.map(d => [d.name, (d.ip || "").toLowerCase()]));
+      const draw = async () => {
+        const [rows, allSnaps] = await Promise.all([
+          api("/config/snapshots" + (dev ? "?device_id=" + dev : "")),
+          dev ? api("/config/snapshots") : Promise.resolve(null),
+        ]);
+        const covRows = allSnaps || rows;
+        const backedIds = new Set(covRows.map(x => x.device_id));
+        const goldenIds = new Set(covRows.filter(x => x.is_golden).map(x => x.device_id));
+        const missingDevs = sshDevs.filter(d => !backedIds.has(d.id));
+        const picked = new Set();
+        el.innerHTML = html`
+          <div class="cfg-kpis">
+            <div class="card cfg-kpi ${missingDevs.length ? "is-warn" : "is-ok"}">
+              <div class="cfg-kpi-top"><span>${t("Backup Coverage")}</span><div class="cfg-kpi-ic" style="background:rgba(45,212,191,.12);color:#2dd4bf">${raw('<svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>')}</div></div>
+              <div class="cfg-kpi-bot"><b class="mono">${sshDevs.length - missingDevs.length}<small> / ${sshDevs.length}</small></b><span>${t("SSH devices backed up")}</span></div>
+            </div>
+            <div class="card cfg-kpi ${missingDevs.length ? "is-warn click" : "is-ok"}" id="bkMissTile">
+              <div class="cfg-kpi-top"><span>${t("Missing Backups")}</span><div class="cfg-kpi-ic" style="background:${missingDevs.length ? "rgba(249,115,67,.14);color:#f97343" : "rgba(45,212,191,.12);color:#2dd4bf"}">${raw('<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/></svg>')}</div></div>
+              <div class="cfg-kpi-bot"><b class="mono">${missingDevs.length}</b><span>${missingDevs.length ? t("Click to inspect & back up →") : t("100% covered")}</span></div>
+            </div>
+            <div class="card cfg-kpi">
+              <div class="cfg-kpi-top"><span>${t("Golden Baselines")}</span><div class="cfg-kpi-ic" style="background:rgba(217,249,75,.12);color:#d9f94b">${raw('<svg viewBox="0 0 24 24"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>')}</div></div>
+              <div class="cfg-kpi-bot"><b class="mono">${goldenIds.size}</b><span>${t("Drift detection baselines")}</span></div>
+            </div>
+            <div class="card cfg-kpi">
+              <div class="cfg-kpi-top"><span>${t("Snapshots Stored")}</span><div class="cfg-kpi-ic" style="background:rgba(96,165,250,.14);color:#60a5fa">${raw('<svg viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/></svg>')}</div></div>
+              <div class="cfg-kpi-bot"><b class="mono">${covRows.length}</b><span>${t("Encrypted revisions")}</span></div>
+            </div>
+          </div>
+
+          <div class="cfg-toolbar">
+            <form id="cfgUniForm" class="cfg-search-group">
+              <div class="cfg-smode">
+                <button type="button" class="${searchMode === "table" ? "on" : ""}" data-smode="table">${t("Devices")}</button>
+                <button type="button" class="${searchMode === "content" ? "on" : ""}" data-smode="content">${t("Inside Configs")}</button>
+              </div>
+              <input type="search" id="dvq" value="${q}" placeholder="${searchMode === "content" ? t("Press Enter to search inside configs (e.g. vlan 120)…") : t("Search device, IP, user, or SHA…")}">
+              ${searchMode === "content" ? html`<button type="submit" class="btn sm pri" style="flex:none">${t("Find")}</button>` : ""}
+            </form>
+            <div class="cfg-tb-acts">
+              <select id="dv" style="max-width:210px"></select>
+              <button type="button" class="btn sm ${goldenOnly ? "pri" : ""}" id="bkGoldOnly" title="${t("Show Golden baselines only")}">★ ${t("Golden")}</button>
+              ${op ? html`<button class="btn pri sm" id="bk">${t("Back up")} ${dev ? t("this device") : t("all devices")}</button>` : ""}
+              <span class="mute sm mono" id="bkCnt"></span>
+            </div>
+          </div>
+
+          <div class="cfg-cmp-bar" id="bkCmpBar" hidden>
+            <span id="bkCmpTxt" class="sm"></span>
+            <div class="row" style="gap:6px">
+              <button type="button" class="btn sm" id="bkCmpClr">${t("Clear")}</button>
+              <button type="button" class="btn sm pri" id="cmp" disabled>${t("Compare 2 snapshots")}</button>
+            </div>
+          </div>
+
+          <div id="cfgSRes"></div>
+          <div class="tw"><table><thead><tr><th style="width:32px"></th><th>${t("Device")}</th><th>${t("Taken")}</th><th>${t("Source")}</th><th>${t("By")}</th><th>SHA</th><th style="text-align:right"></th></tr></thead><tbody id="bkTb"></tbody></table></div><div class="empty" id="bkEmpty" hidden>${t("No backups yet")}</div>`.s;
+
+        if (missingDevs.length) {
+          $("#bkMissTile", el).onclick = () => {
+            const m = modal(html`
+              <div class="row" style="margin-bottom:10px"><h3 style="margin:0">${t("Devices Missing Backup")} (${missingDevs.length})</h3><button type="button" class="btn sm right" data-act="closeModal">${ic("close")}</button></div>
+              <div class="tw" style="max-height:55vh;overflow:auto"><table><thead><tr><th>${t("Device")}</th><th>IP</th><th>${t("Site")}</th><th>${t("OS profile")}</th></tr></thead><tbody>
+                ${missingDevs.map(d => html`<tr><td><b>${d.name}</b></td><td class="mono">${d.ip || "-"}</td><td>${d.site || "-"}</td><td class="mono sm">${d.os_profile || "generic"}</td></tr>`)}
+              </tbody></table></div>
+              <div class="row" style="justify-content:flex-end;margin-top:12px;gap:8px">
+                <button type="button" class="btn" data-act="closeModal">${t("Close")}</button>
+                ${op ? html`<button type="button" class="btn pri" id="bkRunMiss">${t("Back up missing")} (${missingDevs.length})</button>` : ""}
+              </div>`);
+            $("#bkRunMiss", m)?.addEventListener("click", async e => {
+              e.target.disabled = true;
+              try {
+                const res = await post("/config/backup", { device_ids: missingDevs.map(x => x.id) });
+                const okN = res.filter(x => x.ok).length, bad = res.filter(x => !x.ok);
+                toast(bad.length ? `${okN} OK, ${bad.length} failed — ${bad[0].device}: ${bad[0].error || "failed"}` : `${okN} OK`, !!bad.length);
+                m.remove(); draw();
+              } catch (er) { fail(er); e.target.disabled = false }
+            });
+          };
+        }
+
+        const syncCmpBar = () => {
+          const bar = $("#bkCmpBar", el), txt = $("#bkCmpTxt", el), btn = $("#cmp", el);
+          if (!bar) return;
+          bar.hidden = picked.size === 0;
+          if (txt) txt.textContent = picked.size === 2 ? t("2 snapshots selected — ready to compare diff.") : `${picked.size} / 2 ${t("selected (pick 1 more snapshot to compare)")}`;
+          if (btn) btn.disabled = picked.size !== 2;
+        };
+
+        const runCfgSearch = async term => {
+          const box = $("#cfgSRes", el);
+          if (!term || term.trim().length < 2) { box.innerHTML = ""; return }
+          box.innerHTML = `<div class="card" style="margin-bottom:12px"><span class="mute sm">${esc(t("Searching inside latest configs"))}…</span></div>`;
+          try {
+            const hits = await api(`/config/search?q=${encodeURIComponent(term.trim())}`);
+            box.innerHTML = html`<div class="card" style="margin-bottom:12px">
+              <div class="hd"><h3>${t("Config Search Results")}: <code class="mono">${term.trim()}</code> (${hits.length} ${t("devices")})</h3><button type="button" class="btn sm right" id="cfgSClr">${ic("close")}</button></div>
+              ${hits.length ? hits.map(h => html`<div style="padding:8px 0;border-top:1px solid var(--line)">
+                <div class="row" style="justify-content:space-between;margin-bottom:4px">
+                  <span><b>${h.device}</b> <span class="mono sm mute">${h.ip || ""} · ${h.site || ""}</span></span>
+                  <button type="button" class="btn sm" data-sview="${h.snapshot_id}">${t("View full config")}</button>
+                </div>
+                <pre class="out mono" style="margin:0;padding:8px 10px;font-size:11.5px">${h.matches.map(m => `L${m.line}: ${m.text}`).join("\n")}</pre>
+              </div>`) : html`<div class="mute sm">${t("No matching lines found in latest device configs.")}</div>`}
+            </div>`.s;
+            $("#cfgSClr", box).onclick = () => { q = ""; $("#dvq", el).value = ""; box.innerHTML = "" };
+            $$("[data-sview]", box).forEach(b => b.onclick = () => openSnapModal(b.dataset.sview));
+          } catch (er) { box.innerHTML = ""; fail(er) }
+        };
+
+        const renderFiltered = () => {
+          const ql = searchMode === "table" ? q.trim().toLowerCase() : "";
+          const fDevs = ql ? devs.filter(d => `${d.name} ${d.ip || ""} ${d.site || ""}`.toLowerCase().includes(ql) || String(d.id) === String(dev)) : devs;
+          $("#dv", el).innerHTML = html`<option value="">${t("All devices")}</option>${fDevs.map(d => html`<option value="${d.id}" ${d.id == dev ? "selected" : ""}>${d.name}${d.ip ? ` (${d.ip})` : ""}</option>`)}`.s;
+          let fRows = ql ? rows.filter(r => `${r.device} ${devIp[r.device] || ""} ${r.source} ${r.taken_by} ${r.sha}`.toLowerCase().includes(ql)) : rows;
+          if (goldenOnly) fRows = fRows.filter(r => r.is_golden);
+          picked.clear();
+          syncCmpBar();
+          $("#bkCnt", el).textContent = (ql || goldenOnly) ? `${fRows.length} / ${rows.length}` : `${rows.length}`;
+          $("#bkEmpty", el).hidden = fRows.length > 0;
+          $("#bkTb", el).innerHTML = html`${fRows.map(r => html`<tr><td><input type="checkbox" class="pk" value="${r.id}" style="min-height:auto;width:auto"></td><td><b>${r.device}</b> ${r.is_golden ? html`<span class="chip c-up" style="margin-left:4px">★ GOLDEN</span>` : ""}</td><td>${dt(r.taken_at)}</td><td>${r.source}</td><td>${r.taken_by}</td><td class="mono">${r.sha.slice(0, 8)}</td><td class="nowrap" style="text-align:right"><button class="btn sm" data-view="${r.id}">${t("View")}</button> ${op && !r.is_golden ? html`<button class="btn sm" data-gold="${r.id}" title="${t("Set as Golden baseline")}">★ ${t("Golden")}</button>` : ""} ${op ? html`<button class="btn sm dng" data-sdel="${r.id}" title="${t("Delete snapshot")}">${ic("trash")}</button>` : ""}</td></tr>`)}`.s;
+          $$(".pk", el).forEach(c => c.onchange = () => { c.checked ? picked.add(c.value) : picked.delete(c.value); syncCmpBar() });
+          $$("[data-view]", el).forEach(b => b.onclick = () => openSnapModal(b.dataset.view));
+          $$("[data-gold]", el).forEach(b => b.onclick = async () => { try { await post(`/config/snapshots/${b.dataset.gold}/golden`); toast(t("Golden baseline updated")); draw() } catch (er) { fail(er) } });
+          $$("[data-sdel]", el).forEach(b => b.onclick = () => confirmBox(t("Delete this configuration snapshot?"), async () => { try { await api("/config/snapshots/" + b.dataset.sdel, { method: "DELETE" }); toast(t("Deleted")); draw() } catch (er) { fail(er) } }));
+        };
+        renderFiltered();
+        $$("[data-smode]", el).forEach(b => b.onclick = () => { searchMode = b.dataset.smode; draw() });
+        $("#cfgUniForm", el).onsubmit = e => { e.preventDefault(); q = $("#dvq", el).value; if (searchMode === "content") runCfgSearch(q); else renderFiltered() };
+        $("#dvq", el).oninput = e => { q = e.target.value; if (searchMode === "table") renderFiltered() };
         $("#dv", el).onchange = e => { dev = e.target.value; draw() };
-        $("#bk", el)?.addEventListener("click", async e => { e.target.disabled = true; try { const r = await post("/config/backup", { device_ids: dev ? [+dev] : [] }); toast(`${r.filter(x => x.ok).length} OK, ${r.filter(x => !x.ok).length} ${t("skipped or failed")}`); draw() } catch (er) { fail(er); e.target.disabled = false } });
-        $$(".pk", el).forEach(c => c.onchange = () => { c.checked ? picked.add(c.value) : picked.delete(c.value); $("#cmp", el).disabled = picked.size !== 2 });
+        $("#bkGoldOnly", el).onclick = () => { goldenOnly = !goldenOnly; $("#bkGoldOnly", el).classList.toggle("pri", goldenOnly); renderFiltered() };
+        $("#bkCmpClr", el).onclick = () => { picked.clear(); $$(".pk", el).forEach(c => { c.checked = false }); syncCmpBar() };
+        $("#bk", el)?.addEventListener("click", async e => {
+          e.target.disabled = true;
+          try {
+            const r = await post("/config/backup", { device_ids: dev ? [+dev] : [] });
+            const okN = r.filter(x => x.ok).length, bad = r.filter(x => !x.ok);
+            if (bad.length) {
+              const sample = bad.slice(0, 2).map(x => `${x.device}: ${x.error || "failed"}`).join(" | ");
+              toast(`${okN} OK, ${bad.length} ${t("skipped or failed")} — ${sample}`, true);
+            } else {
+              toast(`${okN} OK, 0 ${t("skipped or failed")}`);
+            }
+            draw();
+          } catch (er) { fail(er); e.target.disabled = false }
+        });
         $("#cmp", el).onclick = async () => { const [a, b] = [...picked].sort((x, y) => x - y); const d = await api(`/config/diff?a=${a}&b=${b}`); modal(html`<h3>${d.a.device} → ${d.b.device}</h3><div class="mute sm">${dt(d.a.taken_at)} → ${dt(d.b.taken_at)}</div>${diffHtml(d.lines)}<div class="row" style="justify-content:flex-end;margin-top:10px"><button class="btn" data-act="closeModal">${t("Close")}</button></div>`) };
-        $$("[data-view]", el).forEach(b => b.onclick = async () => { const s = await api("/config/snapshots/" + b.dataset.view); modal(html`<h3>${s.device}</h3><div class="mute sm">${dt(s.taken_at)}</div><pre class="out">${s.content}</pre><div class="row" style="justify-content:flex-end;margin-top:10px"><button class="btn" data-act="closeModal">${t("Close")}</button></div>`) });
-        $$("[data-gold]", el).forEach(b => b.onclick = async () => { try { await post(`/config/snapshots/${b.dataset.gold}/golden`); toast(t("Golden baseline updated")); draw() } catch (er) { fail(er) } });
       }; await draw();
     },
     async push(el) {
       if (!op) { el.innerHTML = html`<div class="empty">${t("Requires the operator role")}</div>`.s; return }
       const tpl = await api("/config/templates");
-      el.innerHTML = html`<div class="grid g2"><div class="card"><label class="f"><span>${t("Template")}</span><select id="tp" style="width:100%"><option value="">${t("Free text")}</option>${tpl.map(x => html`<option value="${x.id}">${x.name}</option>`)}</select></label>
-        <label class="f"><span>${t("Commands")} (<code>{{variable}}</code>)</span><textarea id="bd" class="mono" style="min-height:150px" placeholder="ntp server {{ntp}}"></textarea></label><div id="vr"></div></div>
-        <div class="card"><div class="hd"><h3>${t("Devices")}</h3></div><div class="tw" style="max-height:260px;overflow:auto"><table><tbody>${devs.map(d => html`<tr><td style="width:30px"><input type="checkbox" class="ck" value="${d.id}" style="min-height:auto;width:auto"></td><td>${d.name}</td><td class="mute">${t("role_" + d.role)}</td></tr>`)}</tbody></table></div></div></div>
-        <div class="row" style="margin:14px 0"><button class="btn" id="pv">${t("Preview")}</button><span class="mute sm">${t("Nothing is sent until you confirm. Each device is backed up before and after.")}</span></div><div id="plan"></div>`.s;
-      const vars = () => { const names = [...new Set([...$("#bd", el).value.matchAll(/\{\{\s*(\w+)\s*\}\}/g)].map(m => m[1]))].filter(n => !BUILTIN.includes(n)); const cur = Object.fromEntries($$("[data-var]", el).map(i => [i.dataset.var, i.value])); $("#vr", el).innerHTML = names.map(n => html`<label class="f"><span>${n}</span><input data-var="${n}" value="${cur[n] || ""}"></label>`).join("") };
-      $("#bd", el).oninput = vars; $("#tp", el).onchange = e => { const x = tpl.find(y => y.id == e.target.value); if (x) { $("#bd", el).value = x.body; vars() } };
-      const body = () => ({ body: $("#bd", el).value, vars: Object.fromEntries($$("[data-var]", el).map(i => [i.dataset.var, i.value])), device_ids: $$(".ck:checked", el).map(c => +c.value) });
+      const sitesList = [...new Set(devs.map(d => d.site).filter(Boolean))].sort();
+      const osList = [...new Set(devs.map(d => d.os_profile || "generic"))].sort();
+      const selectedIds = new Set(retryDraft?.device_ids || []);
+      let fQ = "", fSite = "", fOs = "", activeTplOs = "", previewOpen = false;
+      const initBody = retryDraft?.body || "";
+      const initReason = retryDraft?.reason || "";
+      retryDraft = null;
+
+      el.innerHTML = html`
+        <div class="cfg-stepper" id="pSteps">
+          <div class="cfg-step on" data-st="1"><i>1</i><span>${t("Define Commands")}</span></div>
+          <div class="cfg-step-ln"></div>
+          <div class="cfg-step" data-st="2"><i>2</i><span>${t("Select Targets")}</span></div>
+          <div class="cfg-step-ln"></div>
+          <div class="cfg-step" data-st="3"><i>3</i><span>${t("Preview & Execute")}</span></div>
+        </div>
+        <div class="grid g2">
+          <div class="card">
+            <div class="hd"><h3>1. ${t("Commands & Change Context")}</h3></div>
+            <label class="f"><span>${t("Template")}</span><select id="tp" style="width:100%"><option value="">${t("Free text")}</option>${tpl.map(x => html`<option value="${x.id}">${x.name}${x.os_profile ? ` [${x.os_profile}]` : ""}</option>`)}</select></label>
+            <label class="f"><span>${t("Change Ticket / Reason")} <small class="mute">(${t("optional, recorded in Jobs & Audit")})</small></span><input id="pReason" value="${initReason}" placeholder="CHG-2026-014 · Update NTP server" maxlength="100"></label>
+            <label class="f"><span>${t("Commands")} (<code>{{variable}}</code>)</span><textarea id="bd" class="mono" style="min-height:150px" placeholder="ntp server {{ntp}}">${initBody}</textarea></label>
+            <div id="vr"></div>
+          </div>
+          <div class="card">
+            <div class="hd"><h3>2. ${t("Target Devices")} <small class="mute" id="pSelCnt"></small></h3><label class="row sm right"><input type="checkbox" id="pAll" style="width:auto;min-height:auto"> ${t("Select filtered")}</label></div>
+            <div class="row sm" style="gap:6px;margin-bottom:8px;flex-wrap:wrap">
+              <input type="search" id="pQ" placeholder="${t("Search name or IP…")}" style="flex:1;min-width:130px;min-height:30px;padding:3px 8px">
+              <select id="pSite" style="min-height:30px;padding:3px 8px"><option value="">${t("All sites")}</option>${sitesList.map(s => html`<option value="${s}">${s}</option>`)}</select>
+              <select id="pOs" style="min-height:30px;padding:3px 8px"><option value="">${t("All OS profiles")}</option>${osList.map(o => html`<option value="${o}">${prMap[o] || o}</option>`)}</select>
+            </div>
+            <div id="pWarn" class="cfg-warn-bar" hidden>
+              <span id="pWarnTxt"></span>
+              <button type="button" class="btn sm dng" id="pFixMismatch" hidden>${t("Remove mismatched")}</button>
+            </div>
+            <div class="tw" style="max-height:270px;overflow:auto"><table><tbody id="pDevTb"></tbody></table></div>
+          </div>
+        </div>
+        <div class="cfg-push-bar">
+          <div class="cfg-push-sum" id="pSumBar"></div>
+          <button class="btn pri" id="pv">${t("Preview Plan →")}</button>
+        </div>
+        <div id="plan"></div>`.s;
+
+      const syncSteps = () => {
+        const hasCmd = Boolean(($("#bd", el)?.value || "").trim());
+        const hasDev = selectedIds.size > 0;
+        $$("[data-st]", el).forEach(s => {
+          const n = +s.dataset.st;
+          s.classList.toggle("done", (n === 1 && hasCmd) || (n === 2 && hasDev));
+          s.classList.toggle("on", (n === 1 && !hasCmd) || (n === 2 && hasCmd && !previewOpen) || (n === 3 && previewOpen));
+        });
+      };
+
+      const checkGuardrail = () => {
+        const selDevs = devs.filter(d => selectedIds.has(d.id));
+        $("#pSelCnt", el).textContent = `(${selDevs.length} ${t("selected")})`;
+        const warn = $("#pWarn", el), wTxt = $("#pWarnTxt", el), fixBtn = $("#pFixMismatch", el);
+        const selOs = [...new Set(selDevs.map(d => d.os_profile || "generic"))];
+        if (activeTplOs && selDevs.some(d => (d.os_profile || "generic") !== activeTplOs)) {
+          const badN = selDevs.filter(d => (d.os_profile || "generic") !== activeTplOs).length;
+          wTxt.textContent = `⚠ Vendor mismatch: ${badN} selected device(s) do not match template OS profile (${activeTplOs}).`;
+          fixBtn.hidden = false;
+          warn.hidden = false;
+        } else if (selOs.length > 1) {
+          wTxt.textContent = `⚠ Mixed OS profiles selected (${selOs.join(", ")}). Make sure your CLI commands work on all selected vendors.`;
+          fixBtn.hidden = true;
+          warn.hidden = false;
+        } else {
+          warn.hidden = true;
+          fixBtn.hidden = true;
+        }
+        const sum = $("#pSumBar", el);
+        if (sum) {
+          sum.innerHTML = html`<b>${selDevs.length}</b> ${t("device(s) selected")}${selOs.length ? html` · <span class="mono">${selOs.join(", ")}</span>` : ""} · <span style="color:#2dd4bf">${t("Auto pre/post backup ON")}</span>`.s;
+        }
+        syncSteps();
+      };
+      $("#pFixMismatch", el).onclick = () => {
+        if (!activeTplOs) return;
+        devs.forEach(d => { if ((d.os_profile || "generic") !== activeTplOs) selectedIds.delete(d.id) });
+        renderDevs();
+      };
+      const renderDevs = () => {
+        const ql = fQ.trim().toLowerCase();
+        const flt = devs.filter(d => (!fSite || d.site === fSite) && (!fOs || (d.os_profile || "generic") === fOs) && (!ql || `${d.name} ${d.ip || ""} ${d.site || ""}`.toLowerCase().includes(ql)));
+        $("#pDevTb", el).innerHTML = html`${flt.length ? flt.map(d => html`<tr><td style="width:30px"><input type="checkbox" class="ck" value="${d.id}" ${selectedIds.has(d.id) ? "checked" : ""} style="min-height:auto;width:auto"></td><td><b>${d.name}</b><div class="mute sm mono">${d.ip || "-"} · ${d.site || "-"}</div></td><td class="mute sm mono" style="text-align:right">${d.os_profile || "generic"}</td></tr>`) : html`<tr><td colspan="3" class="empty">${t("No matching devices")}</td></tr>`}`.s;
+        $$(".ck", el).forEach(c => c.onchange = () => { c.checked ? selectedIds.add(+c.value) : selectedIds.delete(+c.value); checkGuardrail() });
+        $("#pAll", el).checked = flt.length > 0 && flt.every(d => selectedIds.has(d.id));
+        checkGuardrail();
+      };
+      $("#pQ", el).oninput = e => { fQ = e.target.value; renderDevs() };
+      $("#pSite", el).onchange = e => { fSite = e.target.value; renderDevs() };
+      $("#pOs", el).onchange = e => { fOs = e.target.value; renderDevs() };
+      $("#pAll", el).onchange = e => {
+        const ql = fQ.trim().toLowerCase();
+        const flt = devs.filter(d => (!fSite || d.site === fSite) && (!fOs || (d.os_profile || "generic") === fOs) && (!ql || `${d.name} ${d.ip || ""} ${d.site || ""}`.toLowerCase().includes(ql)));
+        flt.forEach(d => e.target.checked ? selectedIds.add(d.id) : selectedIds.delete(d.id));
+        renderDevs();
+      };
+      const vars = () => { const names = [...new Set([...$("#bd", el).value.matchAll(/\{\{\s*(\w+)\s*\}\}/g)].map(m => m[1]))].filter(n => !BUILTIN.includes(n)); const cur = Object.fromEntries($$("[data-var]", el).map(i => [i.dataset.var, i.value])); $("#vr", el).innerHTML = names.map(n => html`<label class="f"><span>${n}</span><input data-var="${n}" value="${cur[n] || ""}"></label>`).join(""); syncSteps() };
+      $("#bd", el).oninput = vars; vars();
+      $("#tp", el).onchange = e => {
+        const x = tpl.find(y => y.id == e.target.value);
+        activeTplOs = x?.os_profile || "";
+        if (x) {
+          $("#bd", el).value = x.body; vars();
+          if (activeTplOs && !fOs) { fOs = activeTplOs; $("#pOs", el).value = activeTplOs; renderDevs() }
+          else checkGuardrail();
+        } else { checkGuardrail() }
+      };
+      renderDevs();
+      const body = idsOverride => ({ body: $("#bd", el).value, vars: Object.fromEntries($$("[data-var]", el).map(i => [i.dataset.var, i.value])), device_ids: idsOverride || [...selectedIds] });
       $("#pv", el).onclick = async () => {
         const b = body(); if (!b.body.trim() || !b.device_ids.length) return toast(t("Add commands and pick devices"), true);
         try {
           const r = await post("/config/push", { ...b, dry_run: true });
-          $("#plan", el).innerHTML = html`<div class="card"><div class="hd"><h3>${t("Preview")}</h3></div>${r.plan.map(p => html`<h4 style="margin:10px 0 0">${p.device}</h4><pre class="out">${p.commands.join("\n")}</pre>${p.danger.length ? html`<div class="sm" style="color:var(--red)">${t("Destructive commands found")}: ${p.danger.join(", ")}</div>` : ""}`)}
-            <div class="row" style="margin-top:12px"><input id="cf" placeholder="${t("Type the number of devices to confirm")}: ${r.plan.length}" style="max-width:320px"><button class="btn pri" id="ex">${t("Push now")}</button></div></div>`.s;
-          $("#ex", el).onclick = async () => { try { const x = await post("/config/push", { ...b, dry_run: false, confirm: $("#cf", el).value, name: "Push " + new Date().toLocaleString() }); toast(t("Job started")); open("jobs") } catch (er) { fail(er) } };
+          previewOpen = true; syncSteps();
+          const rsn = ($("#pReason", el).value || "").trim();
+          const jobTitle = rsn ? `Push (${rsn})` : "Push " + new Date().toLocaleString();
+          $("#plan", el).innerHTML = html`<div class="card" style="margin-top:14px"><div class="hd"><h3>3. ${t("Preview & Execute")} (${r.plan.length} ${t("devices")})</h3></div>${r.plan.map(p => html`<h4 style="margin:10px 0 0">${p.device}</h4><pre class="out">${p.commands.join("\n")}</pre>${p.danger.length ? html`<div class="sm" style="color:var(--red)">${t("Destructive commands found")}: ${p.danger.join(", ")}</div>` : ""}`)}
+            <div class="row" style="margin-top:12px;flex-wrap:wrap;gap:8px">
+              <input id="cf" placeholder="${t("Type the number of devices to confirm")}: ${r.plan.length}" style="max-width:300px">
+              <button class="btn pri" id="ex">${t("Push now")}</button>
+              ${r.plan.length > 1 ? html`<button class="btn" id="exCanary" title="${t("Test push on the first device only before rolling out to all")}">${t("Canary (1st device only)")}</button>` : ""}
+            </div></div>`.s;
+          $("#plan", el).scrollIntoView({ behavior: "smooth", block: "start" });
+          $("#ex", el).onclick = async () => { try { await post("/config/push", { ...b, dry_run: false, confirm: $("#cf", el).value, name: jobTitle }); toast(t("Job started")); open("jobs") } catch (er) { fail(er) } };
+          $("#exCanary", el)?.addEventListener("click", async () => { try { await post("/config/push", { ...body([b.device_ids[0]]), dry_run: false, confirm: "1", name: `[Canary] ${jobTitle}` }); toast(t("Canary job started on 1st device")); open("jobs") } catch (er) { fail(er) } });
         } catch (er) { fail(er) }
       };
     },
@@ -54,35 +396,98 @@ NODE.pages.configure = async (v, r) => {
       const [rows, rules, drift] = await Promise.all([api("/config/compliance"), api("/config/rules"), api("/config/drift").catch(() => [])]);
       const devsN = [...new Set(rows.map(r => r.device))], ruleN = [...new Set(rows.map(r => r.rule))], g = (d, r) => rows.find(x => x.device === d && x.rule === r);
       const bad = rows.filter(r => !r.pass).length, drifted = drift.filter(x => x.drifted).length;
-      el.innerHTML = html`<div class="grid g4" style="margin-bottom:14px">
-          <div class="card tile ${bad ? "warn" : "ok"}"><span class="k">${t("Failing checks")}</span><span class="v">${bad}</span><span class="s">${t("of")} ${rows.length}</span></div>
-          <div class="card tile ${drifted ? "warn" : "ok"}"><span class="k">${t("Config Drift")}</span><span class="v">${drifted}</span><span class="s">${t("of")} ${drift.length} ${t("Golden baselines")}</span></div>
+      let failOnly = false;
+      el.innerHTML = html`
+        <div class="cfg-kpis" style="grid-template-columns:repeat(3,minmax(0,1fr))">
+          <div class="card cfg-kpi ${bad ? "is-warn" : "is-ok"}">
+            <div class="cfg-kpi-top"><span>${t("Failing Checks")}</span><div class="cfg-kpi-ic" style="background:${bad ? "rgba(239,68,68,.14);color:#f87171" : "rgba(45,212,191,.12);color:#2dd4bf"}">${raw('<svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg>')}</div></div>
+            <div class="cfg-kpi-bot"><b class="mono">${bad}<small> / ${rows.length}</small></b><span>${bad ? t("Policy violations found") : t("All checks passed")}</span></div>
+          </div>
+          <div class="card cfg-kpi ${drifted ? "is-warn" : "is-ok"}">
+            <div class="cfg-kpi-top"><span>${t("Config Drift")}</span><div class="cfg-kpi-ic" style="background:${drifted ? "rgba(249,115,67,.14);color:#f97343" : "rgba(45,212,191,.12);color:#2dd4bf"}">${raw('<svg viewBox="0 0 24 24"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>')}</div></div>
+            <div class="cfg-kpi-bot"><b class="mono">${drifted}<small> / ${drift.length}</small></b><span>${t("Golden baselines")}</span></div>
+          </div>
+          <div class="card cfg-kpi">
+            <div class="cfg-kpi-top"><span>${t("Active Audit Rules")}</span><div class="cfg-kpi-ic" style="background:rgba(96,165,250,.14);color:#60a5fa">${raw('<svg viewBox="0 0 24 24"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>')}</div></div>
+            <div class="cfg-kpi-bot"><b class="mono">${rules.length}</b><button type="button" class="btn sm" id="cExpCsv">${ic("dl")}${t("Export CSV")}</button></div>
+          </div>
         </div>
         <div class="card" style="margin-bottom:14px"><div class="hd"><h3>${t("Golden Baseline Drift")}</h3><span class="mute sm right">${t("Mark any snapshot as ★ Golden under Backups to enable drift alerting.")}</span></div>
           ${drift.length ? html`<div class="tw"><table><thead><tr><th>${t("Device")}</th><th>${t("Golden Baseline")}</th><th>${t("Latest Snapshot")}</th><th>${t("Status")}</th><th></th></tr></thead><tbody>
             ${drift.map(x => html`<tr><td><b>${x.device}</b></td><td class="sm mute">${dt(x.golden_at)}</td><td class="sm mute">${dt(x.latest_at)}</td><td>${x.drifted ? chip("warning", `${t("Drifted")} (${x.drift_lines} lines)`) : chip("up", t("Clean"))}</td><td>${x.drifted ? html`<button class="btn sm" data-ddiff="${x.golden_id}:${x.latest_id}">${t("Compare vs Golden")}</button>` : ""}</td></tr>`)}
           </tbody></table></div>` : html`<div class="empty">${t("No Golden baselines set yet. Open Backups and click ★ Golden on a known-good config.")}</div>`}
         </div>
-        ${rows.length ? html`<div class="tw"><table><thead><tr><th>${t("Device")}</th>${ruleN.map(r => html`<th>${r}</th>`)}</tr></thead><tbody>${devsN.map(d => html`<tr><td>${d}</td>${ruleN.map(r => { const x = g(d, r); return html`<td>${x ? chip(x.pass ? "up" : x.severity === "critical" ? "critical" : "warning", x.pass ? t("pass") : t("fail")) : "-"}</td>` })}</tr>`)}</tbody></table></div>` : html`<div class="empty">${t("Back up devices first. Rules run on the latest backup.")}</div>`}
-        ${S.user.role === "admin" ? html`<div class="card" style="margin-top:14px"><div class="hd"><h3>${t("Rules")}</h3></div>${rules.map(r => html`<div class="row sm" style="margin:6px 0"><b>${r.name}</b><code class="mono">${r.must_match ? "" : "NOT "}${r.pattern}</code><span class="mute">${r.os_profile || t("all profiles")}</span><button class="btn sm dng right" data-rd="${r.id}">${t("Delete")}</button></div>`)}
-        <form id="rf" class="row" style="margin-top:10px"><input name="name" placeholder="${t("Name")}" required style="max-width:200px"><input name="pattern" placeholder="regex" required style="max-width:240px"><label class="row sm"><input type="checkbox" name="must" checked style="width:auto;min-height:auto"> ${t("must match")}</label><button class="btn">${t("Add rule")}</button></form></div>` : ""}`.s;
+        ${rows.length ? html`<div class="card">
+          <div class="hd"><h3>${t("Compliance Matrix")}</h3><button type="button" class="btn sm right" id="cFailOnly">${t("Show failing only")}</button></div>
+          <div class="tw cfg-comp-tw"><table class="cfg-comp-tbl"><thead><tr><th>${t("Device")}</th>${ruleN.map(r => html`<th>${r}</th>`)}</tr></thead><tbody id="cMatTb"></tbody></table></div>
+        </div>` : html`<div class="empty">${t("Back up devices first. Rules run on the latest backup.")}</div>`}
+        ${S.user.role === "admin" ? html`<div class="card" style="margin-top:14px"><div class="hd"><h3>${t("Rules")}</h3></div>${rules.map(r => html`<div class="row sm" style="margin:6px 0;flex-wrap:wrap;gap:8px"><b>${r.name}</b><code class="mono">${r.must_match ? "" : "NOT "}${r.pattern}</code>${chip(r.severity === "critical" ? "critical" : "warning", r.severity || "warning")}<span class="mute">${r.os_profile || t("all profiles")}</span><button class="btn sm dng right" data-rd="${r.id}">${t("Delete")}</button></div>`)}
+        <form id="rf" class="row" style="margin-top:10px;flex-wrap:wrap;gap:8px">
+          <input name="name" placeholder="${t("Name")}" required style="max-width:190px">
+          <input name="pattern" placeholder="regex" required style="max-width:220px" class="mono">
+          <select name="os_profile" style="max-width:165px"><option value="">${t("all profiles")}</option>${pr.map(p => html`<option value="${p.key}">${p.name}</option>`)}</select>
+          <select name="severity" style="max-width:120px"><option value="warning">warning</option><option value="critical">critical</option></select>
+          <label class="row sm"><input type="checkbox" name="must" checked style="width:auto;min-height:auto"> ${t("must match")}</label>
+          <button class="btn pri">${t("Add rule")}</button>
+        </form></div>` : ""}`.s;
+      const renderMatrix = () => {
+        const tb = $("#cMatTb", el);
+        if (!tb) return;
+        const list = failOnly ? devsN.filter(d => ruleN.some(rn => { const x = g(d, rn); return x && !x.pass })) : devsN;
+        tb.innerHTML = list.length ? html`${list.map(d => html`<tr><td><b>${d}</b></td>${ruleN.map(rn => { const x = g(d, rn); return html`<td>${x ? chip(x.pass ? "up" : x.severity === "critical" ? "critical" : "warning", x.pass ? t("pass") : t("fail")) : "-"}</td>` })}</tr>`)}`.s
+          : `<tr><td colspan="${ruleN.length + 1}" class="empty">${esc(t("No failing devices"))}</td></tr>`;
+      };
+      renderMatrix();
+      $("#cFailOnly", el)?.addEventListener("click", e => { failOnly = !failOnly; e.currentTarget.classList.toggle("pri", failOnly); renderMatrix() });
+      $("#cExpCsv", el).onclick = () => {
+        const qCsv = s => `"${String(s ?? "").replaceAll('"', '""')}"`;
+        const lines = [["Device", "Rule", "Severity", "Result"].map(qCsv).join(",")];
+        rows.forEach(x => lines.push([x.device, x.rule, x.severity || "warning", x.pass ? "PASS" : "FAIL"].map(qCsv).join(",")));
+        const blob = new Blob([lines.join("\n") + "\n"], { type: "text/csv;charset=utf-8" });
+        const a = document.createElement("a"); a.href = URL.createObjectURL(blob);
+        a.download = `node-compliance-${new Date().toISOString().slice(0, 10)}.csv`;
+        a.click(); URL.revokeObjectURL(a.href);
+      };
       $$("[data-ddiff]", el).forEach(b => b.onclick = async () => { const [a, c] = b.dataset.ddiff.split(":"); const d = await api(`/config/diff?a=${a}&b=${c}`); modal(html`<h3>${d.a.device} (Golden → Latest)</h3><div class="mute sm">${dt(d.a.taken_at)} → ${dt(d.b.taken_at)}</div>${diffHtml(d.lines)}<div class="row" style="justify-content:flex-end;margin-top:10px"><button class="btn" data-act="closeModal">${t("Close")}</button></div>`) });
       $$("[data-rd]", el).forEach(b => b.onclick = async () => { await api("/config/rules/" + b.dataset.rd, { method: "DELETE" }).catch(fail); open("compliance") });
-      $("#rf", el)?.addEventListener("submit", async e => { e.preventDefault(); const f = new FormData(e.target); try { await post("/config/rules", { name: f.get("name"), pattern: f.get("pattern"), must_match: !!f.get("must") }); open("compliance") } catch (er) { fail(er) } });
+      $("#rf", el)?.addEventListener("submit", async e => { e.preventDefault(); const f = new FormData(e.target); try { await post("/config/rules", { name: f.get("name"), pattern: f.get("pattern"), os_profile: f.get("os_profile") || "", severity: f.get("severity") || "warning", must_match: !!f.get("must") }); open("compliance") } catch (er) { fail(er) } });
     },
     async jobs(el) {
       const rows = await api("/config/jobs");
-      el.innerHTML = html`<div class="tw"><table><thead><tr><th>#</th><th>${t("Name")}</th><th>${t("Status")}</th><th>${t("Devices")}</th><th>${t("Started")}</th><th>${t("By")}</th><th></th></tr></thead><tbody>${rows.map(j => html`<tr><td>${j.id}</td><td>${j.name}</td><td>${chip(j.status === "done" ? "up" : j.status === "failed" ? "down" : "degraded", t(j.status))}</td><td>${j.device_ids.length}</td><td>${dt(j.started_at)}</td><td>${j.started_by}</td><td><button class="btn sm" data-j="${j.id}">${t("Results")}</button></td></tr>`)}</tbody></table></div>${rows.length ? "" : html`<div class="empty">${t("No jobs yet")}</div>`}`.s;
+      const devIdByName = Object.fromEntries(devs.map(d => [d.name, d.id]));
+      el.innerHTML = html`<div class="tw"><table><thead><tr><th>#</th><th>${t("Name")}</th><th>${t("Status")}</th><th>${t("Result")}</th><th>${t("Started")}</th><th>${t("By")}</th><th></th></tr></thead><tbody>${rows.map(j => html`<tr><td>${j.id}</td><td>${j.name}</td><td>${chip(j.status === "done" ? "up" : j.status === "failed" ? "down" : "degraded", t(j.status))}</td><td class="mono sm nowrap"><span style="color:var(--green,#34d399)">${j.ok_count || 0} OK</span>${j.fail_count ? html` · <span style="color:var(--red,#f87171)">${j.fail_count} ${t("Failed")}</span>` : html` / ${j.device_ids.length}`}</td><td>${dt(j.started_at)}</td><td>${j.started_by}</td><td class="nowrap"><button class="btn sm" data-j="${j.id}">${t("Results")}</button>${op && j.fail_count && j.commands ? html` <button class="btn sm pri" data-jretry="${j.id}">${t("Retry Failed")} (${j.fail_count})</button>` : ""}</td></tr>`)}</tbody></table></div>${rows.length ? "" : html`<div class="empty">${t("No jobs yet")}</div>`}`.s;
       $$("[data-j]", el).forEach(b => b.onclick = async () => { const j = await api("/config/jobs/" + b.dataset.j); modal(html`<h3>${j.name}</h3><pre class="out">${j.commands}</pre>${(j.results || []).map(r => html`<h4 style="margin:12px 0 0">${r.device} ${chip(r.ok ? "up" : "down", r.ok ? "OK" : t("Error"))}</h4><pre class="out">${r.output}</pre>${(r.diff || []).length ? diffHtml(r.diff) : ""}`)}<div class="row" style="justify-content:flex-end;margin-top:10px"><button class="btn" data-act="closeModal">${t("Close")}</button></div>`) });
+      $$("[data-jretry]", el).forEach(b => b.onclick = () => {
+        const j = rows.find(x => String(x.id) === String(b.dataset.jretry));
+        if (!j) return;
+        const fIds = (j.failed_devices || []).map(nm => devIdByName[nm]).filter(Boolean);
+        retryDraft = { body: j.commands || "", device_ids: fIds.length ? fIds : j.device_ids, reason: `Retry #${j.id}` };
+        open("push");
+      });
       if (rows.some(j => j.status === "running")) NODE.timer = setTimeout(() => tab === "jobs" && open("jobs"), 3000);
     },
     async templates(el) {
-      const rows = await api("/config/templates"), pr = await api("/profiles");
-      el.innerHTML = html`${rows.map(x => html`<div class="card" style="margin-bottom:10px"><div class="row"><b>${x.name}</b><span class="mute sm">${x.os_profile || t("all profiles")}</span><button class="btn sm dng right" data-td="${x.id}">${t("Delete")}</button></div><pre class="out">${x.body}</pre></div>`)}
-        <form id="tf" class="card"><div class="hd"><h3>${t("New or update template")}</h3></div><div class="grid g2"><label class="f"><span>${t("Name")}</span><input name="name" required></label><label class="f"><span>${t("OS profile")}</span><select name="os_profile" style="width:100%"><option value="">${t("all profiles")}</option>${pr.map(p => html`<option value="${p.key}">${p.name}</option>`)}</select></label></div>
-        <label class="f"><span>${t("Commands")}</span><textarea name="body" class="mono" required></textarea></label><button class="btn pri">${t("Save")}</button></form>`.s;
+      const rows = await api("/config/templates");
+      el.innerHTML = html`${rows.map(x => html`<div class="card" style="margin-bottom:10px"><div class="row" style="gap:8px"><b>${x.name}</b><span class="mute sm">${x.os_profile || t("all profiles")}</span><span class="right row" style="gap:6px"><button type="button" class="btn sm" data-ted="${x.id}">${ic("edit")}${t("Edit")}</button><button type="button" class="btn sm dng" data-td="${x.id}">${t("Delete")}</button></span></div><pre class="out">${x.body}</pre></div>`)}
+        <form id="tf" class="card"><div class="hd"><h3 id="tfTitle">${t("New or update template")}</h3></div><div class="grid g2"><label class="f"><span>${t("Name")}</span><input name="name" id="tfName" required></label><label class="f"><span>${t("OS profile")}</span><select name="os_profile" id="tfOs" style="width:100%"><option value="">${t("all profiles")}</option>${pr.map(p => html`<option value="${p.key}">${p.name}</option>`)}</select></label></div>
+        <label class="f"><span>${t("Commands")}</span><textarea name="body" id="tfBody" class="mono" style="min-height:130px" required></textarea></label><div class="row" style="gap:8px"><button class="btn pri">${t("Save")}</button><button type="button" class="btn" id="tfReset" hidden>${t("Cancel edit")}</button></div></form>`.s;
+      $$("[data-ted]", el).forEach(b => b.onclick = () => {
+        const x = rows.find(y => String(y.id) === String(b.dataset.ted));
+        if (!x) return;
+        $("#tfName", el).value = x.name || "";
+        $("#tfOs", el).value = x.os_profile || "";
+        $("#tfBody", el).value = x.body || "";
+        $("#tfTitle", el).textContent = `${t("Edit template")}: ${x.name}`;
+        $("#tfReset", el).hidden = false;
+        $("#tf", el).scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+      $("#tfReset", el).onclick = () => {
+        $("#tf", el).reset();
+        $("#tfTitle", el).textContent = t("New or update template");
+        $("#tfReset", el).hidden = true;
+      };
       $$("[data-td]", el).forEach(b => b.onclick = async () => { await api("/config/templates/" + b.dataset.td, { method: "DELETE" }).catch(fail); open("templates") });
-      $("#tf", el).onsubmit = async e => { e.preventDefault(); try { await post("/config/templates", Object.fromEntries(new FormData(e.target))); open("templates") } catch (er) { fail(er) } };
+      $("#tf", el).onsubmit = async e => { e.preventDefault(); try { await post("/config/templates", Object.fromEntries(new FormData(e.target))); toast(t("Saved")); open("templates") } catch (er) { fail(er) } };
     },
   };
   await open(initTab, false);

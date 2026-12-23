@@ -41,6 +41,8 @@ def take(dev, user="system", source="manual"):
     """Store a snapshot when the content changed. Returns {changed, id, lines}."""
     text = fetch(dev)
     body = norm(text)
+    if not body.strip():
+        raise ssh.RemoteError("Empty configuration output returned by device (check OS profile, paging command, or SSH login banner)")
     sha = hashlib.sha256(body.encode()).hexdigest()[:16]
     last = db.q1("SELECT id,sha,content FROM config_snapshots WHERE device_id=%s ORDER BY taken_at DESC LIMIT 1", (dev["id"],))
     if last and last["sha"] == sha:

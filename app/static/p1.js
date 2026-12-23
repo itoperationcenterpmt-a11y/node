@@ -190,13 +190,44 @@ async function deviceForm(d) {
     ${siteField(d.id ? d.site : (S.site || ""), { list: sites })}
     <label class="f"><span>${t("OS profile")}</span><select name="os_profile" style="width:100%">${opt(pr, d.os_profile || "generic", x => [x.key, x.name])}</select></label>
     <label class="f"><span>${t("Vendor")} / ${t("Model")}</span><input name="vendor" value="${d.vendor || ""}"></label>
-    <label class="f"><span>SSH</span><select name="ssh_cred" style="width:100%"><option value="">-</option>${opt(cr.filter(c => c.kind === "ssh"), d.ssh_cred, x => [x.id, x.name])}</select></label>
+    <div class="f" style="grid-column:1/-1">
+      <span>SSH</span>
+      <div class="row" style="gap:8px;flex-wrap:nowrap">
+        <select name="ssh_cred" id="dssh" style="flex:1;min-width:0"><option value="">-</option>${opt(cr.filter(c => c.kind === "ssh"), d.ssh_cred, x => [x.id, x.name])}</select>
+        <button type="button" class="btn sm" id="dsshTest" style="flex:none" ${d.ssh_cred ? "" : "disabled"}>${t("Test SSH")}</button>
+      </div>
+      <div class="snmp-res hide" id="dsshRes"></div>
+    </div>
     ${snmpField(d.snmp_cred, cr)}
     <label class="f"><span>SSH port</span><input name="ssh_port" type="number" value="${d.ssh_port || 22}"></label><label class="f"><span>Telnet port</span><input name="telnet_port" type="number" value="${d.telnet_port || 23}"></label>
     <label class="f"><span>Web URL</span><input name="web_url" value="${d.web_url || ""}"></label><label class="f"><span>${t("Notes")}</span><input name="notes" value="${d.notes || ""}"></label>
     <div class="row" style="grid-column:1/-1;justify-content:flex-end"><button type="button" class="btn" data-act="closeModal">${t("Cancel")}</button><button class="btn pri">${t("Save")}</button></div></form>`);
   bindSiteField(m);
   const snmpCtrl = bindSnmpField(m);
+  const sshSel = $("#dssh", m), sshTestBtn = $("#dsshTest", m), sshResEl = $("#dsshRes", m);
+  if (sshSel && sshTestBtn && sshResEl) {
+    sshSel.addEventListener("change", () => { sshResEl.classList.add("hide"); sshTestBtn.disabled = !sshSel.value });
+    sshTestBtn.onclick = async () => {
+      const host = ($("[name=ip]", m)?.value || "").trim();
+      const port = +($("[name=ssh_port]", m)?.value || 22);
+      if (!host) return toast(t("Enter IP / host first"), true);
+      if (!sshSel.value) return;
+      sshTestBtn.disabled = true;
+      sshResEl.className = "snmp-res";
+      sshResEl.textContent = t("Testing SSH") + "…";
+      try {
+        const r = await post("/ssh/test", { host, port, cred_id: +sshSel.value, device_id: d.id || null });
+        sshResEl.className = "snmp-res ok";
+        const info = [r.username ? `user: ${r.username}` : "", r.latency_ms != null ? `${r.latency_ms} ms` : "", r.banner || ""].filter(Boolean).join(" · ");
+        sshResEl.textContent = `✓ ${t("SSH connected")}${info ? " — " + info : ""}`;
+      } catch (er) {
+        sshResEl.className = "snmp-res err";
+        sshResEl.textContent = `✕ ${er.message}`;
+      } finally {
+        sshTestBtn.disabled = !sshSel.value;
+      }
+    };
+  }
   const roles = () => { const c = $("#dcat", m).value; $("#drole", m).innerHTML = NODE.CATS[c].map(x => `<option value="${x}" ${x === d.role ? "selected" : ""}>${esc(t("role_" + x))}</option>`).join("") };
   $("#dcat", m).onchange = roles; roles();
   $("#df", m).onsubmit = async e => {
