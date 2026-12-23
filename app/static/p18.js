@@ -1996,6 +1996,16 @@
       };
     };
 
+    const isPrivateIp = ip => /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|127\.)/.test(ip || "");
+    const prettyRaw = txt => {
+      if (!txt) return "";
+      const s = String(txt).trim();
+      if (s.startsWith("{") || s.startsWith("[")) {
+        try { return JSON.stringify(JSON.parse(s), null, 2) } catch { }
+      }
+      return s;
+    };
+
     const syncHeroCard = () => {
       const curIt = (queueData.items || []).find(x => x.id === selId) || (queueData.items || [])[0] || null;
       const ev = analysis?.event || curIt;
@@ -2006,10 +2016,11 @@
       const hSig = $("#socaHeroSig", v);
       if (hSig) hSig.textContent = ev?.threat_name || ev?.rule || "Select an incident to inspect";
       const hSc = $("#socaHeroScore", v);
-      if (hSc) hSc.textContent = ev ? String(calcEventScore(ev)) : "—";
+      const scoreVal = analysis?.risk_score != null ? analysis.risk_score : (ev ? calcEventScore(ev) : null);
+      if (hSc) hSc.textContent = scoreVal != null ? String(scoreVal) : "—";
       const hVerd = $("#socaHeroVerdict", v);
       if (hVerd) {
-        const vt = analysis?.verdict || (ev ? (sevNorm(ev.severity) === "critical" ? "True Positive" : "Pending Triage") : "Idle");
+        const vt = analysis?.verdict || (loadingResult ? "Analyzing…" : ev ? "Pending Triage" : "Idle");
         hVerd.textContent = vt;
         hVerd.style.color = /true positive/i.test(vt) ? "#ff5c5c" : /suspicious/i.test(vt) ? "#e5c15a" : "var(--soc-teal)";
       }
@@ -2034,11 +2045,23 @@
       const trMeta = TRIAGE_META[tr.status] || TRIAGE_META.open;
       const showSigs = (cor.src_sigs_24h || 0) > 0 || ev.log_type === "threat";
       const timeLabel = r.time_ctx || (r.off_hours ? t("Outside Business Hours") : t("Business Hours"));
-      const mitreParts = (r.mitre || "").split(/\s*[·|]\s*/).filter(Boolean);
-      const nextSteps = (r.next_step || "").split(/(?:\n+|(?<=\.)\s+(?=[A-Z0-9]))/).map(x => x.replace(/^\d+[\.)]\s*/, "").trim()).filter(Boolean);
+      const mitreParts = (r.mitre_tags && r.mitre_tags.length) ? r.mitre_tags : (r.mitre || "").split(/\s*[·|]\s*/).filter(Boolean);
+      const nextSteps = (r.next_steps && r.next_steps.length)
+        ? r.next_steps
+        : (r.next_step || "").split(/\s*\d+\)\s*/).map(x => x.trim()).filter(Boolean);
       const vCol = vCls === "tp" ? "#ff5c5c" : vCls === "susp" ? "#e5c15a" : "var(--soc-teal)";
       const vBg = vCls === "tp" ? "rgba(255,92,92,.16)" : vCls === "susp" ? "rgba(229,193,90,.16)" : "rgba(59,227,180,.16)";
-      const isBlockedAct = /deny|drop|reset|block|dicegah|blocked/i.test(r.action || "");
+      const pCol = pCls === "critical" ? "#ff5c5c" : pCls === "high" ? "#ff8a5c" : pCls === "medium" ? "#e5c15a" : "#8fb4ff";
+      const actSt = r.action_status || (/deny|drop|reset|block|dicegah|rejected/i.test(r.action || "") ? "blocked" : /allow/i.test(r.action || "") ? "allowed_risk" : "neutral");
+      const actBadge = r.action_badge || (actSt === "blocked" ? "BLOCKED" : actSt === "allowed_risk" ? "ALLOWED — RISK" : actSt === "alert_only" ? "ALERT ONLY" : "LOGGED");
+      const actDotCls = actSt === "allowed_risk" ? "bad" : actSt === "alert_only" ? "warn" : actSt === "neutral" ? "mut" : "";
+      const riskScore = r.risk_score != null ? r.risk_score : calcEventScore(ev);
+      const pubSrcIp = ev.src_ip && !isPrivateIp(ev.src_ip);
+      const alwThr = cor.src_allowed_threat_24h ?? 0;
+      const gpTun = cor.gp_tunnel_ok_24h ?? 0;
+      const wi = r.when_info || {};
+      const obsSite = cor.obs_asset?.site ? ` (${cor.obs_asset.site})` : "";
+      const anomalies = r.anomalies || [];
 
       if (actBar) {
         actBar.innerHTML = html`
@@ -2059,13 +2082,28 @@
       }
 
       box.innerHTML = html`
+        <!-- ZONE 1: EXECUTIVE VERDICT & RATIONALE -->
         <div class="soca-verdict-card v-${vCls}">
-          <div class="soca-vc-top">
-            <span class="soc-chip" style="color:${vCol};background:${vBg};font-weight:600;padding:3px 12px">${r.verdict.toUpperCase()}</span>
-            <span class="soc-chip" style="color:${vCol};border-color:${vCol};padding:3px 12px">${t("Priority")} · ${r.priority}</span>
-            ${tr.status && tr.status !== "open" ? html`<span class="soca-tr-pill ${trMeta.cls}">${trMeta.lbl}</span>` : ""}
-            <span class="soc-chip soc-chip-out mono" style="margin-left:auto">${r.engine}</span>
+          <div class="soca-vc-head">
+            <div class="soca-vc-badges">
+              <span class="soc-chip soca-vc-main" style="color:${vCol};background:${vBg}">${r.verdict.toUpperCase()}</span>
+              <span class="soc-chip" style="color:${pCol};border-color:${pCol};padding:3px 11px;font-weight:600">${t("Priority")} · ${r.priority}</span>
+              <span class="soca-enf-pill is-${actSt}"><i></i>${actBadge}</span>
+              ${tr.status && tr.status !== "open" ? html`<span class="soca-tr-pill ${trMeta.cls}">${trMeta.lbl}</span>` : ""}
+            </div>
+            <div class="soca-vc-score">
+              <div class="soca-score-ring" style="--sc-col:${vCol}">
+                <b class="mono">${riskScore}</b><span>/100</span>
+              </div>
+              <div class="soca-score-meta">
+                <span>${r.confidence || "High"} conf.</span>
+                <b class="mono">${r.engine}</b>
+              </div>
+            </div>
           </div>
+
+          ${r.rationale ? html`<p class="soca-vc-why">${r.rationale}</p>` : ""}
+
           ${mitreParts.length ? html`
             <div class="soca-vc-mitre">
               <span class="mono sm mute">MITRE</span>
@@ -2073,75 +2111,135 @@
             </div>` : ""}
         </div>
 
-        ${ev.src_ip ? html`
-          <div class="soca-intel-bar">
-            <span class="soca-disp-lbl">Threat Intel &amp; Containment</span>
-            <a class="soc-pill soc-btn-sm" href="https://www.virustotal.com/gui/ip-address/${encodeURIComponent(ev.src_ip)}" target="_blank" rel="noopener">VirusTotal ↗</a>
-            <a class="soc-pill soc-btn-sm" href="https://www.abuseipdb.com/check/${encodeURIComponent(ev.src_ip)}" target="_blank" rel="noopener">AbuseIPDB ↗</a>
-            <a class="soc-pill soc-btn-sm" href="https://www.shodan.io/host/${encodeURIComponent(ev.src_ip)}" target="_blank" rel="noopener">Shodan ↗</a>
-            <a class="soc-pill soc-btn-sm" href="https://viz.greynoise.io/ip/${encodeURIComponent(ev.src_ip)}" target="_blank" rel="noopener">GreyNoise ↗</a>
-            ${canOpNow ? html`<button type="button" class="soc-pill soc-btn-exit" id="socaBlockEdl" style="margin-left:auto">⊘ Block ${ev.src_ip} in Panorama EDL</button>` : ""}
+        <!-- ZONE 2: UNIFIED TRIAGE & CONTAINMENT WORKBENCH -->
+        ${(r.fp && canOpNow) || ev.src_ip ? html`
+          <div class="soca-workbench-card">
+            ${r.fp && canOpNow ? html`
+              <div class="soca-wb-row">
+                <span class="soca-disp-lbl">L2 Disposition</span>
+                <div class="soca-disp-btns">
+                  <button type="button" class="soc-pill soc-btn-sm soca-disp-btn ${tr.status === "reviewed" ? "on" : ""}" data-tr-act="reviewed">✓ Reviewed</button>
+                  <button type="button" class="soc-pill soc-btn-sm soca-disp-btn ${tr.status === "escalated" ? "on bad" : ""}" data-tr-act="escalated">▲ Escalate</button>
+                  <button type="button" class="soc-pill soc-btn-sm soca-disp-btn ${tr.status === "false_positive" ? "on" : ""}" data-tr-act="false_positive">✕ False Positive</button>
+                  ${tr.status !== "open" ? html`<button type="button" class="soc-pill soc-btn-sm" data-tr-act="open">Reopen</button>` : ""}
+                </div>
+                ${tr.updated_by ? html`<span class="soca-disp-meta mono">${trMeta.lbl} · <b>${tr.updated_by}</b>${tr.updated_at ? ` (${new Date(tr.updated_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false })})` : ""}</span>` : ""}
+              </div>
+              <form class="soca-note-form" id="socaNoteForm">
+                <input id="socaTrNote" class="soca-note-in" type="text" value="${tr.note || ""}" maxlength="300" placeholder="Add L2 shift handover note (Enter to save)…">
+                <button type="submit" class="soc-pill soc-btn-sm" id="socaSaveNoteBtn">Save Note</button>
+              </form>` : ""}
+
+            ${ev.src_ip ? html`
+              <div class="soca-wb-row soca-wb-intel">
+                <span class="soca-disp-lbl">Intel &amp; Containment</span>
+                <div class="soca-intel-links">
+                  ${pubSrcIp ? html`
+                    <a class="soc-pill soc-btn-sm" href="https://www.virustotal.com/gui/ip-address/${encodeURIComponent(ev.src_ip)}" target="_blank" rel="noopener">VirusTotal ↗</a>
+                    <a class="soc-pill soc-btn-sm" href="https://www.abuseipdb.com/check/${encodeURIComponent(ev.src_ip)}" target="_blank" rel="noopener">AbuseIPDB ↗</a>
+                    <a class="soc-pill soc-btn-sm" href="https://www.shodan.io/host/${encodeURIComponent(ev.src_ip)}" target="_blank" rel="noopener">Shodan ↗</a>
+                    <a class="soc-pill soc-btn-sm" href="https://viz.greynoise.io/ip/${encodeURIComponent(ev.src_ip)}" target="_blank" rel="noopener">GreyNoise ↗</a>
+                  ` : html`<span class="soc-chip soc-chip-out mono">Internal RFC1918 IP (${ev.src_ip})</span>`}
+                </div>
+                ${cor.edl_blocked
+                  ? html`<span class="soca-edl-done mono">✓ Blocked in Panorama EDL</span>`
+                  : (canOpNow && pubSrcIp ? html`<button type="button" class="soc-pill soc-btn-exit" id="socaBlockEdl" style="margin-left:auto">⊘ Block ${ev.src_ip} in EDL</button>` : "")}
+              </div>` : ""}
           </div>` : ""}
 
-        ${r.fp && canOpNow ? html`
-          <div class="soca-disp-neo">
-            <div class="soca-disp-row">
-              <span class="soca-disp-lbl">L2 Disposition</span>
-              <button type="button" class="soc-pill soc-btn-sm soca-disp-btn ${tr.status === "reviewed" ? "on" : ""}" data-tr-act="reviewed">✓ Mark Reviewed</button>
-              <button type="button" class="soc-pill soc-btn-sm soca-disp-btn ${tr.status === "escalated" ? "on bad" : ""}" data-tr-act="escalated">▲ Escalate</button>
-              <button type="button" class="soc-pill soc-btn-sm soca-disp-btn ${tr.status === "false_positive" ? "on" : ""}" data-tr-act="false_positive">✕ False Positive</button>
-              ${tr.status !== "open" ? html`<button type="button" class="soc-pill soc-btn-sm" data-tr-act="open">Reopen</button>` : ""}
-              ${tr.updated_by ? html`<span class="soca-disp-meta mono">${trMeta.lbl} by <b>${tr.updated_by}</b>${tr.updated_at ? ` · ${new Date(tr.updated_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false })}` : ""}</span>` : ""}
-            </div>
-            <input id="socaTrNote" class="soca-note-in" type="text" value="${tr.note || ""}" maxlength="300" placeholder="Add L2 shift handover note (optional)…">
+        <!-- ZONE 3: 4 QUANTITATIVE CORRELATION METRICS -->
+        <div class="soca-cor-neo">
+          <div class="soca-cor-tile">
+            <span>${ev.src_ip ? t("Source IP Hits (24h)") : t("Similar Events (24h)")}</span>
+            <div class="thin soca-cor-num">${num(cor.src_hits_24h || 0)}</div>
+            <div class="soca-cor-sub mono">${(cor.src_targets_24h || 0) > 1 ? `${num(cor.src_targets_24h)} target hosts` : "24h window"}</div>
+          </div>
+          <div class="soca-cor-tile ${alwThr > 0 || (ev.log_type === "globalprotect" && gpTun > 0) ? "is-alert" : ""}">
+            <span>${ev.log_type === "globalprotect" ? "GP Tunnels / Allowed" : "Threat Allowed (24h)"}</span>
+            <div class="thin soca-cor-num ${alwThr > 0 || (ev.log_type === "globalprotect" && gpTun > 0) ? "bad" : "ok"}">${num(ev.log_type === "globalprotect" ? gpTun : alwThr)}</div>
+            <div class="soca-cor-sub">${(ev.log_type === "globalprotect" ? gpTun : alwThr) > 0 ? "Needs verification" : "0 unblocked sessions"}</div>
+          </div>
+          <div class="soca-cor-tile">
+            <span>${showSigs ? t("Unique Signatures") : t("Failed Auth (24h)")}</span>
+            <div class="thin soca-cor-num">${num(showSigs ? (cor.src_sigs_24h || 0) : (cor.src_fail_24h || 0))}</div>
+            <div class="soca-cor-sub">${showSigs ? `${num(cor.src_fail_24h || 0)} failed auth` : `${num(cor.src_users_24h || 0)} user(s)`}</div>
+          </div>
+          <div class="soca-cor-tile" title="${timeLabel} · ${cor.ongoing ? t("Ongoing (<15m)") : "Idle >15m"}">
+            <span>${t("Activity & Window")}</span>
+            <div class="soca-cor-txt ${cor.ongoing ? "bad" : "ok"}">${r.off_hours ? "Off-hours" : "Work hours"} · ${cor.ongoing ? "Active <15m" : "Idle >15m"}</div>
+            <div class="soca-cor-sub">${r.off_hours ? "Outside business hrs" : "Business hours"}</div>
+          </div>
+        </div>
+
+        ${r.ai_markdown ? html`
+          <div class="soca-ai-callout">
+            <div class="soca-ai-hd"><span class="mono">✦ AI LLM Assessment</span><span class="sm mute">${r.engine}</span></div>
+            <pre class="soca-ai-body">${r.ai_markdown}</pre>
           </div>` : ""}
 
+        <!-- ZONE 4: STRUCTURED 5W+1H DECISION BRIEF -->
         <div class="soca-5w-neo">
           <div class="soca-5w-item">
-            <span class="soca-5w-k">Verdict</span>
-            <div class="soca-5w-v hi">${r.verdict} · ${t("Priority")}: <span style="color:${vCol}">${r.priority}</span></div>
-          </div>
-          <div class="soca-5w-item">
             <span class="soca-5w-k">What</span>
-            <div class="soca-5w-v">${r.what}</div>
+            <div class="soca-5w-v">
+              <div class="soca-what-ttl">${ev.threat_name || ev.rule || ev.subtype || "Security Event"}</div>
+              <div class="soca-meta-chips">
+                <span class="soc-chip soc-chip-out mono">${(ev.log_type || "event").toUpperCase()}${ev.subtype ? ` · ${ev.subtype}` : ""}</span>
+                ${ev.rule ? html`<span class="soc-chip soc-chip-out mono">Rule: ${ev.rule}</span>` : ""}
+                ${ev.app ? html`<span class="soc-chip soc-chip-out mono">App: ${ev.app}</span>` : ""}
+                ${ev.url_category ? html`<span class="soc-chip soc-chip-out mono">URL: ${ev.url_category}</span>` : ""}
+              </div>
+              ${anomalies.length ? html`
+                <div class="soca-anom-list">
+                  ${anomalies.map(a => html`<span class="soca-anom-tag">• ${a}</span>`)}
+                </div>` : ""}
+            </div>
           </div>
+
           <div class="soca-5w-item">
             <span class="soca-5w-k">Who &amp; Where</span>
-            <div class="soca-5w-v mono">${r.who_where}</div>
+            <div class="soca-5w-v">
+              <div class="soca-flow-box">
+                ${ev.src_ip ? html`
+                  <button type="button" class="soca-ip-chip mono click" data-copy-ip="${ev.src_ip}" title="Copy Source IP">${ev.src_ip}${ev.src_country ? ` · ${ev.src_country}` : ""}${ev.username ? ` · ${ev.username}` : ""}</button>
+                  <span class="soca-flow-arr">→</span>
+                ` : ""}
+                <span class="soca-ip-chip dst mono">${ev.dst_ip ? `${ev.dst_ip}${ev.dst_port ? `:${ev.dst_port}` : ""}` : (ev.observer || "Panorama")}</span>
+                ${ev.observer ? html`<span class="soca-flow-meta mono">via <b>${ev.observer}</b>${obsSite}</span>` : ""}
+                ${ev.src_zone || ev.dst_zone ? html`<span class="soca-flow-meta mono">${ev.src_zone || "—"} → ${ev.dst_zone || "—"}</span>` : ""}
+              </div>
+              ${cor.src_asset || cor.dst_asset ? html`
+                <div class="soca-asset-row sm mute">
+                  ${cor.src_asset ? html`<span>Source Asset: <b>${cor.src_asset.name}</b> (${cor.src_asset.site || "-"})</span>` : ""}
+                  ${cor.dst_asset ? html`<span>Target Asset: <b>${cor.dst_asset.name}</b> (${cor.dst_asset.site || "-"})</span>` : ""}
+                </div>` : ""}
+            </div>
           </div>
+
           <div class="soca-5w-item">
             <span class="soca-5w-k">When</span>
-            <div class="soca-5w-v">${r.when}</div>
+            <div class="soca-5w-v">
+              <div class="soca-when-chips">
+                <span class="mono hi">${wi.detected || r.when}</span>
+                ${wi.first_seen ? html`<span class="sm mute mono">First seen: ${wi.first_seen}</span>` : ""}
+              </div>
+            </div>
           </div>
+
           <div class="soca-5w-item">
-            <span class="soca-5w-k">Action</span>
-            <div class="soca-5w-v hi soca-act-line"><i class="soc-dot-p ${isBlockedAct ? "" : "bad"}"></i><span>${r.action}</span></div>
+            <span class="soca-5w-k">Enforcement</span>
+            <div class="soca-5w-v hi soca-act-line">
+              <i class="soc-dot-p ${actDotCls}"></i>
+              <span>${r.action}</span>
+            </div>
           </div>
-          <div class="soca-5w-item">
+
+          <div class="soca-5w-item is-next">
             <span class="soca-5w-k lime">Next Step</span>
             <ol class="soca-steps">
               ${(nextSteps.length ? nextSteps : [r.next_step]).map((stepTxt, idx) => html`
                 <li><span class="soca-step-n">${idx + 1}</span><span>${stepTxt}</span></li>`)}
             </ol>
-          </div>
-        </div>
-
-        <div class="soca-cor-neo">
-          <div class="soca-cor-tile">
-            <span>${ev.src_ip ? t("Source IP Hits (24h)") : t("Similar Events (24h)")}</span>
-            <div class="thin soca-cor-num">${num(cor.src_hits_24h || 0)}</div>
-          </div>
-          <div class="soca-cor-tile">
-            <span>${showSigs ? t("Unique Signatures") : t("Failed Auth (24h)")}</span>
-            <div class="thin soca-cor-num">${num(showSigs ? (cor.src_sigs_24h || 0) : (cor.src_fail_24h || 0))}</div>
-          </div>
-          <div class="soca-cor-tile">
-            <span>${t("Time Context")}</span>
-            <div class="soca-cor-txt">${timeLabel}</div>
-          </div>
-          <div class="soca-cor-tile">
-            <span>${t("Activity Status")}</span>
-            <div class="soca-cor-txt ${cor.ongoing ? "bad" : ""}">${cor.ongoing ? t("Ongoing (<15m)") : t("Inactive")}</div>
           </div>
         </div>
 
@@ -2153,47 +2251,67 @@
           ${ev.raw ? html`
             <details class="soca-det-neo">
               <summary><span class="soca-chev">▸</span>${t("Raw Log / JSON Payload")}</summary>
-              <pre class="mono soca-pre-neo teal">${ev.raw}</pre>
+              <pre class="mono soca-pre-neo teal">${prettyRaw(ev.raw)}</pre>
             </details>` : ""}
         </div>
       `.s;
+
+      $$("[data-copy-ip]", box).forEach(b => b.onclick = () => {
+        navigator.clipboard?.writeText(b.dataset.copyIp).then(() => toast(`Copied ${b.dataset.copyIp}`));
+      });
 
       $("#socaBlockEdl", box)?.addEventListener("click", async e => {
         const btn = e.currentTarget;
         btn.disabled = true;
         try {
           await post("/soc/edl", { ip: ev.src_ip, reason: (ev.threat_name || r.verdict || "Blocked via L2 Threat Analyst").slice(0, 200) });
+          if (analysis?.correlation) analysis.correlation.edl_blocked = true;
           toast(`Blocked ${ev.src_ip} in Panorama EDL`);
-          btn.textContent = `✓ Blocked ${ev.src_ip} in EDL`;
+          renderResult();
         } catch (er) { fail(er); btn.disabled = false }
       });
 
-      $$("[data-tr-act]", box).forEach(btn => btn.onclick = async () => {
-        const status = btn.dataset.trAct;
+      const saveTriage = async (status, triggerBtn) => {
         const note = ($("#socaTrNote", box)?.value || "").trim();
-        btn.disabled = true;
+        if (triggerBtn) triggerBtn.disabled = true;
         try {
           const res = await post("/soc/analyst/triage", { fp: r.fp, status, note });
           analysis.triage = { status: res.status, note: res.note, updated_by: res.updated_by, updated_at: res.updated_at };
           const qIt = (queueData.items || []).find(x => x.fp === r.fp);
           if (qIt) { qIt.triage_status = res.status; qIt.triage_note = res.note; qIt.triage_by = res.updated_by; qIt.triage_at = res.updated_at }
-          toast(`Incident marked as ${(TRIAGE_META[status]?.lbl || status)}`);
+          toast(`Saved: ${(TRIAGE_META[status]?.lbl || status)}`);
           renderPage();
-        } catch (er) { fail(er); btn.disabled = false }
+        } catch (er) {
+          fail(er);
+          if (triggerBtn) triggerBtn.disabled = false;
+        }
+      };
+
+      $$("[data-tr-act]", box).forEach(btn => btn.onclick = () => saveTriage(btn.dataset.trAct, btn));
+      $("#socaNoteForm", box)?.addEventListener("submit", e => {
+        e.preventDefault();
+        saveTriage(tr.status && tr.status !== "open" ? tr.status : "reviewed", $("#socaSaveNoteBtn", box));
       });
     };
 
+    let anSeq = 0;
     const runAnalyze = async payload => {
+      const mySeq = ++anSeq;
       loadingResult = true;
       renderResult();
       try {
-        analysis = await post("/soc/analyst/analyze", payload);
+        const res = await post("/soc/analyst/analyze", payload);
+        if (!v.isConnected || mySeq !== anSeq) return;
+        analysis = res;
       } catch (err) {
+        if (!v.isConnected || mySeq !== anSeq) return;
         analysis = null;
         fail(err);
       } finally {
-        loadingResult = false;
-        renderResult();
+        if (mySeq === anSeq) {
+          loadingResult = false;
+          renderResult();
+        }
       }
     };
 

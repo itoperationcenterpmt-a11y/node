@@ -2584,3 +2584,105 @@ a.dwt:hover::after{opacity:1;transform:translate(1px,-1px)}
 @media (max-width:640px){
   .cfg-kpis{grid-template-columns:1fr!important}
 }
+
+/* ================= L2 Analyst Decision Brief — Upgraded Layout & Clarity ================= */
+.soc-dot-p.mut{background:#737373}
+.soca-vc-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.soca-vc-badges{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.soca-vc-main{font-weight:700;padding:3px 12px;letter-spacing:.03em}
+.soca-enf-pill{
+  display:inline-flex;align-items:center;gap:6px;
+  font:700 10.5px/1 var(--f-mono);letter-spacing:.03em;
+  padding:4px 10px;border-radius:999px;border:1px solid transparent;white-space:nowrap;
+}
+.soca-enf-pill i{width:6px;height:6px;border-radius:99px;display:inline-block}
+.soca-enf-pill.is-blocked{background:rgba(59,227,180,.13);border-color:rgba(59,227,180,.35);color:var(--soc-teal)}
+.soca-enf-pill.is-blocked i{background:var(--soc-teal)}
+.soca-enf-pill.is-allowed_risk{background:rgba(255,92,92,.18);border-color:rgba(255,92,92,.5);color:#ff7878}
+.soca-enf-pill.is-allowed_risk i{background:#ff5c5c;animation:socNeoPulse 1.4s infinite}
+.soca-enf-pill.is-alert_only{background:rgba(229,193,90,.15);border-color:rgba(229,193,90,.42);color:#e5c15a}
+.soca-enf-pill.is-alert_only i{background:#e5c15a}
+.soca-enf-pill.is-neutral{background:rgba(148,163,184,.14);border-color:rgba(148,163,184,.3);color:var(--soc-txt-sub)}
+.soca-enf-pill.is-neutral i{background:#94a3b8}
+:root[data-theme=light] .soca-enf-pill.is-allowed_risk{color:#b91c1c}
+:root[data-theme=light] .soca-enf-pill.is-alert_only{color:#a16207}
+.soca-vc-score{display:flex;align-items:center;gap:10px;margin-left:auto}
+.soca-score-ring{
+  display:inline-flex;align-items:baseline;gap:2px;
+  padding:5px 11px;border-radius:10px;
+  background:rgba(0,0,0,.28);border:1px solid color-mix(in srgb,var(--sc-col,#ff5c5c) 50%,transparent);
+}
+:root[data-theme=light] .soca-score-ring{background:rgba(15,23,42,.05)}
+.soca-score-ring b{font-size:18px;line-height:1;color:var(--sc-col,#ff5c5c)}
+.soca-score-ring span{font-size:10.5px;color:var(--soc-txt-mut)}
+.soca-score-meta{display:flex;flex-direction:column;gap:2px;font-size:10.5px;color:var(--soc-txt-mut);text-align:right;line-height:1.2}
+.soca-score-meta b{color:var(--soc-txt);font-size:11px}
+.soca-vc-why{
+  margin:11px 0 0;padding-top:10px;border-top:1px solid rgba(255,255,255,.08);
+  font-size:12.8px;line-height:1.5;color:var(--soc-txt);
+}
+:root[data-theme=light] .soca-vc-why{border-top-color:#e2e8f0}
+
+/* Unified Action & Disposition Workbench Card */
+.soca-workbench-card{
+  margin-top:12px;border-radius:14px;padding:12px 14px;
+  background:#141414;border:1px solid var(--soc-tile-bd);
+  display:flex;flex-direction:column;gap:10px;
+}
+:root[data-theme=light] .soca-workbench-card{background:#f8fafc;border-color:#e2e8f0}
+.soca-wb-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.soca-wb-intel{padding-top:10px;border-top:1px solid var(--soc-div)}
+.soca-disp-btns,.soca-intel-links{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.soca-intel-links a{text-decoration:none}
+.soca-note-form{display:flex;align-items:center;gap:8px}
+.soca-note-form .soca-note-in{flex:1;padding:8px 12px}
+.soca-edl-done{
+  margin-left:auto;font-size:11px;font-weight:600;padding:4px 10px;border-radius:999px;
+  background:rgba(59,227,180,.14);border:1px solid rgba(59,227,180,.4);color:var(--soc-teal);
+}
+
+/* Enhanced 4-Card Correlation Strip */
+.soca-cor-tile.is-alert{border-color:rgba(255,92,92,.45);background:rgba(255,92,92,.07)}
+.soca-cor-num.bad{color:#ff5c5c}
+.soca-cor-num.ok{color:var(--soc-teal)}
+.soca-cor-txt.ok{color:var(--soc-teal)}
+.soca-cor-sub{font-size:11px;color:var(--soc-txt-mut);margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* Optional AI LLM Brief Callout */
+.soca-ai-callout{
+  margin-top:12px;border-radius:14px;padding:13px 15px;
+  background:rgba(217,245,100,.06);border:1px solid rgba(217,245,100,.28);
+}
+.soca-ai-hd{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;font-size:11.5px;color:var(--soc-lime)}
+.soca-ai-body{margin:0;font:400 12.5px/1.55 var(--f-body);color:var(--soc-txt);white-space:pre-wrap;word-break:break-word}
+
+/* Structured What / Who&Where / When / Next Step */
+.soca-what-ttl{font-size:14px;font-weight:600;color:var(--soc-txt-hi);line-height:1.4}
+.soca-meta-chips{display:flex;gap:6px;flex-wrap:wrap;margin-top:7px}
+.soca-anom-list{display:flex;flex-direction:column;gap:3px;margin-top:8px}
+.soca-anom-tag{font-size:12px;color:#fbbf24;line-height:1.4}
+:root[data-theme=light] .soca-anom-tag{color:#b45309}
+.soca-flow-box{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.soca-ip-chip{
+  display:inline-flex;align-items:center;padding:4px 10px;border-radius:8px;font-size:12px;
+  background:rgba(255,92,92,.12);border:1px solid rgba(255,92,92,.32);color:var(--soc-txt-hi);
+}
+.soca-ip-chip.click{cursor:pointer;transition:border-color .15s,background .15s}
+.soca-ip-chip.click:hover{border-color:var(--soc-lime);background:rgba(217,245,100,.12)}
+.soca-ip-chip.dst{background:rgba(96,165,250,.12);border-color:rgba(96,165,250,.32);color:#93c5fd}
+:root[data-theme=light] .soca-ip-chip.dst{color:#1d4ed8}
+.soca-flow-arr{color:var(--soc-txt-mut);font-weight:700}
+.soca-flow-meta{font-size:11.5px;color:var(--soc-txt-sub);padding:3px 8px;border-radius:7px;background:rgba(255,255,255,.04);border:1px solid var(--soc-div)}
+.soca-flow-meta b{color:var(--soc-txt-hi);font-weight:600}
+.soca-asset-row{display:flex;gap:14px;flex-wrap:wrap;margin-top:6px}
+.soca-when-chips{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.soca-5w-item.is-next{
+  margin-top:4px;padding:14px 16px;border-radius:14px;border-top:0;
+  background:rgba(217,245,100,.06);border:1px solid rgba(217,245,100,.24);
+}
+:root[data-theme=light] .soca-5w-item.is-next{background:rgba(132,204,22,.08);border-color:rgba(132,204,22,.35)}
+
+@media (max-width:640px){
+  .soca-vc-score{margin-left:0}
+  .soca-note-form{flex-direction:column;align-items:stretch}
+}

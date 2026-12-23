@@ -138,6 +138,17 @@ COUNTRY_DISPLAY: dict[str, str] = {
 }
 
 DENY_ACTIONS = ("deny", "drop", "drop-packet", "drop-all-packets", "reset-both", "reset-client", "reset-server", "block-url", "block-ip", "block-continue", "sinkhole")
+GP_GATEWAY_TUNNEL_SUBTYPES = (
+    "gateway-auth", "gateway-connected", "gateway-register",
+    "gateway-config-assigned", "gateway-tunnel-connected", "gateway-connect",
+)
+GP_PORTAL_AUTH_SUBTYPES = ("portal-auth",)
+GP_TUNNEL_SUCCESS_SUBTYPES = GP_GATEWAY_TUNNEL_SUBTYPES + GP_PORTAL_AUTH_SUBTYPES
+GP_PRELOGIN_SUBTYPES = (
+    "portal-prelogin", "gateway-prelogin", "portal-getconfig",
+    "portal-config-release", "gateway-hip-check", "gateway-hip-match",
+    "gateway-hip-report", "gateway-agent-msg",
+)
 PAN_SEV_NORM = {
     "critical": "critical", "crit": "critical", "emergency": "critical", "alert": "critical",
     "high": "high", "error": "high", "err": "high",
@@ -233,6 +244,10 @@ def parse_pan_xml(kind: str, e: dict, ts: dt.datetime | None = None) -> dict:
         if "fail" in action or "fail" in (e.get("error") or "").lower() or "fail" in subtype:
             action = "auth-failed"
             sev = "high"
+        elif subtype in GP_PRELOGIN_SUBTYPES or "prelogin" in subtype or "hip" in subtype or "getconfig" in subtype:
+            action = "prelogin"
+        elif subtype in ("gateway-logout", "gateway-config-release"):
+            action = "logout"
         elif not action:
             action = "success"
         if not app:
@@ -370,6 +385,7 @@ def parse_pan_syslog(msg: str, host: str = "", src_ip: str = "", ts: dt.datetime
 
     if ltype == "GLOBALPROTECT":
         ev_id = g(8) or subtype or "gateway"
+        gp_sub = (ev_id or "gateway").lower()
         stage = g(9)
         usr = g(12)
         srcregion = g(13)
@@ -381,11 +397,18 @@ def parse_pan_syslog(msg: str, host: str = "", src_ip: str = "", ts: dt.datetime
         dst_ip = priv_ip or _extract_ip(portal)
         dev_nm = g(47) or g(29) or observer
         is_fail = "fail" in status_s or "fail" in err_msg.lower() or "fail" in stage.lower()
+        is_prelogin = (not is_fail) and (
+            gp_sub in GP_PRELOGIN_SUBTYPES
+            or "prelogin" in gp_sub or "prelogin" in stage.lower()
+            or "hip" in gp_sub or "getconfig" in gp_sub
+        )
+        is_logout = (not is_fail) and (gp_sub in ("gateway-logout", "gateway-config-release") or "logout" in stage.lower())
+        gp_action = "auth-failed" if is_fail else "prelogin" if is_prelogin else "logout" if is_logout else "allow"
         return {
             "ts": ts or dt.datetime.now(dt.timezone.utc),
             "source": "syslog",
             "log_type": "globalprotect",
-            "subtype": (ev_id or "gateway").lower()[:60],
+            "subtype": gp_sub[:60],
             "observer": dev_nm[:120],
             "device_id": device_id,
             "src_ip": (pub_ip or _clean_ip(src_ip))[:64],
@@ -402,7 +425,7 @@ def parse_pan_syslog(msg: str, host: str = "", src_ip: str = "", ts: dt.datetime
             "threat_name": (err_msg or f"GlobalProtect {ev_id} {stage}: {status_s or 'ok'}").strip()[:280],
             "username": usr[:120],
             "severity": "high" if is_fail else "low",
-            "action": "auth-failed" if is_fail else "allow",
+            "action": gp_action,
             "bytes": 0,
             "raw": msg[:2000],
         }
@@ -736,11 +759,11 @@ def _soc_dashboard_compute(hours: int, site: str, host: str, zone: str, action: 
         count(*) FILTER (WHERE severity='medium') medium,
         count(*) FILTER (WHERE severity NOT IN ('critical','high','medium')) low,
         count(*) FILTER (WHERE action = ANY(%s)) denied,
-        count(*) FILTER (WHERE log_type='globalprotect' AND action <> 'auth-failed' AND action NOT LIKE '%%fail%%') vpn_ok,
+        count(*) FILTER (WHERE log_type='globalprotect' AND action IN ('allow','success','succeeded') AND lower(subtype) = ANY(%s)) vpn_ok,
         count(*) FILTER (WHERE action = 'auth-failed' OR (log_type='globalprotect' AND action LIKE '%%fail%%')) auth_fail,
         count(*) FILTER (WHERE action = 'auth-failed' OR (log_type='globalprotect' AND (action LIKE '%%fail%%' OR severity IN ('critical','high')))) failed_auth,
         count(*) FILTER (WHERE severity IN ('critical','high') AND log_type NOT IN ('system','config') AND action IN ('allow','allowed','alert')) allowed_crit_high
-        FROM soc_events WHERE {wh} GROUP BY 1 ORDER BY 1""", [bucket_sec, bucket_sec, list(DENY_ACTIONS)] + args)
+        FROM soc_events WHERE {wh} GROUP BY 1 ORDER BY 1""", [bucket_sec, bucket_sec, list(DENY_ACTIONS), list(GP_GATEWAY_TUNNEL_SUBTYPES)] + args)
 
     kpi = {
         "total_events": sum(r["total"] for r in trends),
@@ -778,21 +801,23 @@ def _soc_dashboard_compute(hours: int, site: str, host: str, zone: str, action: 
     url_cats = db.q(f"""SELECT url_category AS category, count(*) n
         FROM soc_events WHERE {wh} AND url_category <> '' GROUP BY 1 ORDER BY 2 DESC LIMIT 7""", args)
 
-    # GlobalProtect & IPSec VPN status (list & count only users whose latest event is active, excluding logged-out sessions)
+    # GlobalProtect & IPSec VPN status (list & count only users whose latest real gateway/tunnel event is active, excluding portal-only, prelogin & logout)
+    gp_session_subs = list(GP_GATEWAY_TUNNEL_SUBTYPES) + ["gateway-logout", "gateway-config-release"]
     vpn_user_rows = db.q(f"""SELECT username, src_ip, src_country, observer, dst_ip, subtype, ts FROM (
             SELECT DISTINCT ON (username) username, src_ip, src_country, observer, dst_ip, subtype, action, ts
             FROM soc_events
             WHERE {wh} AND log_type='globalprotect' AND username <> ''
+              AND lower(subtype) = ANY(%s)
             ORDER BY username, ts DESC
         ) latest
-        WHERE lower(action) NOT LIKE '%%fail%%'
+        WHERE lower(action) IN ('allow','success','succeeded')
           AND lower(subtype) NOT IN ('gateway-logout', 'gateway-config-release')
-        ORDER BY ts DESC LIMIT 200""", args)
+        ORDER BY ts DESC LIMIT 200""", args + [gp_session_subs])
     vpn_users = len(vpn_user_rows)
     vpn_tunnels = db.q1(f"""SELECT
-        count(DISTINCT observer) FILTER (WHERE lower(action) NOT LIKE '%%fail%%') up_n,
+        count(DISTINCT observer) FILTER (WHERE lower(action) IN ('allow','success','succeeded') AND lower(subtype) = ANY(%s)) up_n,
         count(DISTINCT src_ip) FILTER (WHERE lower(action) LIKE '%%fail%%') fail_n
-        FROM soc_events WHERE {wh} AND log_type='globalprotect'""", args)
+        FROM soc_events WHERE {wh} AND log_type='globalprotect'""", [list(GP_GATEWAY_TUNNEL_SUBTYPES)] + args)
 
     # GeoIP Threat Map (top source countries with coords & ISO code)
     geo_rows = db.q(f"""SELECT src_country AS country, count(*) n,
@@ -1263,10 +1288,11 @@ def _parse_arbitrary_log(raw_text: str) -> dict:
 
 
 def _correlate_event(ev: dict) -> dict:
-    """Enrich an event with 24h database correlation (by src_ip or observer+threat for system events) & internal asset lookup."""
+    """Enrich an event with 24h database correlation (by src_ip or observer+threat for system events), EDL status & internal asset lookup."""
     ctx = {
         "src_hits_24h": 0, "src_fail_24h": 0, "src_targets_24h": 0, "src_users_24h": 0,
-        "src_sigs_24h": 0, "src_allowed_24h": 0,
+        "src_sigs_24h": 0, "src_allowed_24h": 0, "src_allowed_threat_24h": 0,
+        "gp_tunnel_ok_24h": 0, "edl_blocked": False,
         "first_seen": None, "last_seen": None, "ongoing": False,
         "src_asset": None, "dst_asset": None, "obs_asset": None,
     }
@@ -1274,16 +1300,21 @@ def _correlate_event(ev: dict) -> dict:
     if src_ip:
         st = db.q1("""SELECT count(*) n,
             count(*) FILTER (WHERE lower(action) LIKE '%%fail%%' OR lower(threat_name) ~* 'auth.*fail|brute|invalid') fn,
-            count(*) FILTER (WHERE lower(action) IN ('allow','allowed','alert')) alw_n,
+            count(*) FILTER (WHERE lower(action) IN ('allow','allowed','alert') AND NOT (log_type='globalprotect' AND lower(subtype) = ANY(%s))) alw_n,
+            count(*) FILTER (WHERE lower(action) IN ('allow','allowed','alert') AND (log_type IN ('threat','url') OR severity IN ('critical','high')) AND NOT (log_type='globalprotect' AND lower(subtype) = ANY(%s))) alw_thr,
+            count(*) FILTER (WHERE log_type='globalprotect' AND username <> '' AND lower(action) IN ('allow','success','succeeded') AND lower(subtype) = ANY(%s)) gp_tun,
             count(DISTINCT NULLIF(dst_ip,'')) dst_n,
             count(DISTINCT NULLIF(username,'')) usr_n,
             count(DISTINCT NULLIF(threat_name,'')) sig_n,
             min(ts) first_t, max(ts) last_t
-            FROM soc_events WHERE src_ip=%s AND ts >= now() - interval '24 hours'""", (src_ip,))
+            FROM soc_events WHERE src_ip=%s AND ts >= now() - interval '24 hours'""",
+            (list(GP_PRELOGIN_SUBTYPES), list(GP_PRELOGIN_SUBTYPES), list(GP_GATEWAY_TUNNEL_SUBTYPES), src_ip))
         if st and st["n"]:
             ctx["src_hits_24h"] = st["n"]
             ctx["src_fail_24h"] = st["fn"]
             ctx["src_allowed_24h"] = st["alw_n"]
+            ctx["src_allowed_threat_24h"] = st["alw_thr"]
+            ctx["gp_tunnel_ok_24h"] = st["gp_tun"]
             ctx["src_targets_24h"] = st["dst_n"]
             ctx["src_users_24h"] = st["usr_n"]
             ctx["src_sigs_24h"] = st["sig_n"]
@@ -1291,6 +1322,10 @@ def _correlate_event(ev: dict) -> dict:
             ctx["last_seen"] = st["last_t"]
             if st["last_t"]:
                 ctx["ongoing"] = (dt.datetime.now(dt.timezone.utc) - st["last_t"]).total_seconds() <= 900
+        try:
+            ctx["edl_blocked"] = bool(db.q1("SELECT 1 FROM soc_edl WHERE ip=%s AND (expires_at IS NULL OR expires_at > now()) LIMIT 1", (src_ip,)))
+        except Exception:
+            ctx["edl_blocked"] = False
         d = db.q1("SELECT id, name, site, role FROM devices WHERE ip=%s LIMIT 1", (src_ip,))
         if d:
             ctx["src_asset"] = dict(d)
@@ -1319,22 +1354,31 @@ def _is_private_ip(ip: str) -> bool:
 
 
 def _analyze_l2_rules(ev: dict, ctx: dict) -> dict:
-    """Deterministic SOC Analyst L2 5W+1H decision engine with MITRE ATT&CK mapping (works 100% offline)."""
+    """Deterministic SOC Analyst L2 5W+1H decision engine with PAN-OS enforcement-aware scoring & MITRE ATT&CK mapping."""
     sev = norm_sev(ev.get("severity"))
     act = (ev.get("action") or "").lower()
+    sub = (ev.get("subtype") or "").lower()
     app = (ev.get("app") or "").lower()
     ltype = (ev.get("log_type") or "").lower()
     url_cat = (ev.get("url_category") or "").lower()
     threat = (ev.get("threat_name") or ev.get("rule") or ev.get("subtype") or "Security Event").strip()
     rule = (ev.get("rule") or "").strip()
-    blob = f"{ltype} {ev.get('subtype','')} {app} {url_cat} {threat} {rule} {act}".lower()
+    blob = f"{ltype} {sub} {app} {url_cat} {threat} {rule} {act}".lower()
 
     is_sys_op = ltype in ("system", "config")
-    is_blocked = act in DENY_ACTIONS or "block" in act or "drop" in act or "deny" in act or "reset" in act
-    is_allowed = (not is_sys_op) and (act in ("allow", "allowed", "success", "succeeded", "alert"))
-    is_auth_fail = "fail" in act or bool(re.search(r"auth.*fail|invalid username|brute|login fail|bad password", blob))
-    is_c2_dns = bool(re.search(r"c2|command.?and.?control|beacon|cobalt|dns.?tunnel|spyware|malware|botnet|ransomware|backdoor|newly-registered-domain", blob))
-    is_exploit = bool(re.search(r"sql.?inj|xss|rce|remote code|remote command|command injection|exploit|overflow|shellcode|vulnerability|cve-|scanner|port.?scan", blob))
+    is_gp_prelogin = ltype == "globalprotect" and (act == "prelogin" or sub in GP_PRELOGIN_SUBTYPES or "prelogin" in sub or "hip" in sub or "getconfig" in sub)
+    is_gp_logout = ltype == "globalprotect" and (act == "logout" or sub in ("gateway-logout", "gateway-config-release"))
+    is_gp_tunnel = ltype == "globalprotect" and act in ("allow", "success", "succeeded") and sub in GP_GATEWAY_TUNNEL_SUBTYPES
+    is_blocked = act in DENY_ACTIONS or any(w in act for w in ("block", "drop", "deny", "reset"))
+    is_auth_fail = (act == "auth-failed") or ("fail" in act) or (
+        (not is_gp_prelogin) and (not is_gp_logout) and bool(re.search(r"auth.*fail|invalid username|brute|login fail|bad password", blob))
+    )
+    is_allowed = (not is_sys_op) and (not is_gp_prelogin) and (not is_gp_logout) and (not is_blocked) and (not is_auth_fail) and (act in ("allow", "allowed", "success", "succeeded", "alert"))
+    is_alert_only = is_allowed and act == "alert"
+    is_allowed_pass = is_allowed and act != "alert"
+
+    is_c2_dns = (not is_gp_prelogin) and bool(re.search(r"c2|command.?and.?control|beacon|cobalt|dns.?tunnel|spyware|malware|botnet|ransomware|backdoor|newly-registered-domain", blob))
+    is_exploit = (not is_gp_prelogin) and bool(re.search(r"sql.?inj|xss|rce|remote code|remote command|command injection|exploit|overflow|shellcode|vulnerability|cve-|scanner|port.?scan", blob))
     is_panos_cve = is_exploit and bool(re.search(r"palo alto|globalprotect.*command injection|pan-?os", blob))
     is_unauth_tool = bool(re.search(r"bittorrent|p2p|proxy-avoidance|unauthorized-proxy|anydesk|teamviewer|tor\b|ultrasurf", blob))
     is_phishing = bool(re.search(r"phishing|credential|malicious|high-risk", blob))
@@ -1346,64 +1390,174 @@ def _analyze_l2_rules(ev: dict, ctx: dict) -> dict:
     hits = ctx["src_hits_24h"]
     fails = ctx["src_fail_24h"]
     sigs = ctx["src_sigs_24h"]
+    alw_thr = ctx["src_allowed_threat_24h"]
+    gp_tun_ok = ctx["gp_tunnel_ok_24h"]
+    edl_blocked = bool(ctx.get("edl_blocked"))
 
     # MITRE ATT&CK tactic & technique mapping
-    if is_exploit:
-        mitre = "TA0001 Initial Access · T1190 Exploit Public-Facing Application"
+    if is_gp_prelogin or is_gp_logout:
+        mitre_tags = ["GlobalProtect Operational", "Non-Tunnel Session Event"]
+    elif is_exploit:
+        mitre_tags = ["TA0001 Initial Access", "T1190 Exploit Public-Facing Application"]
     elif is_c2_dns:
-        mitre = "TA0011 Command & Control · T1071 Application Layer Protocol"
+        mitre_tags = ["TA0011 Command & Control", "T1071 Application Layer Protocol"]
     elif is_auth_fail:
-        mitre = "TA0006 Credential Access · T1110 Brute Force"
+        mitre_tags = ["TA0006 Credential Access", "T1110 Brute Force"]
     elif is_unauth_tool:
-        mitre = "TA0011 Command & Control · T1090 Proxy / Unauthorized Remote Tool"
+        mitre_tags = ["TA0011 Command & Control", "T1090 Proxy / Unauthorized Remote Tool"]
     elif is_phishing:
-        mitre = "TA0001 Initial Access · T1566 Phishing / Malicious URL"
+        mitre_tags = ["TA0001 Initial Access", "T1566 Phishing / Malicious URL"]
     elif is_infra_down:
-        mitre = "Impact / Availability · Network Tunnel Degradation"
+        mitre_tags = ["TA0040 Impact", "Network / SD-WAN Availability"]
     elif is_config:
-        mitre = "Audit / Change Management · Configuration Event"
+        mitre_tags = ["Audit / Change Management", "PAN-OS Configuration"]
     else:
-        mitre = "TA0007 Discovery / Policy Enforcement"
+        mitre_tags = ["TA0007 Discovery", "Policy Enforcement"]
+    mitre = " · ".join(mitre_tags)
 
     # Evaluate anomalies accurately
     anomalies = []
     if is_exploit and sigs >= 3:
-        anomalies.append(f"multi-exploit scanning ({sigs} signature serangan berbeda dari IP yang sama dalam 24 jam)")
+        anomalies.append(f"Multi-exploit scanning ({sigs} signature berbeda dalam 24 jam)")
     elif is_exploit:
-        anomalies.append("percobaan eksploitasi kerentanan (RCE / Command Injection)")
+        anomalies.append("Percobaan eksploitasi kerentanan (RCE / Command Injection)")
     if is_auth_fail and (fails >= 5 or hits >= 10):
-        anomalies.append(f"serangan brute force / failed auth beruntun ({fails or hits}× dalam 24 jam)")
+        anomalies.append(f"Brute-force / failed auth beruntun ({fails or hits}× dalam 24 jam)")
     elif is_auth_fail:
-        anomalies.append("percobaan autentikasi gagal")
+        anomalies.append("Percobaan autentikasi gagal")
+    if is_auth_fail and gp_tun_ok > 0:
+        anomalies.append(f"TERDETEKSI {gp_tun_ok} sesi tunnel GlobalProtect aktif dari IP sumber ini")
     if is_c2_dns:
-        anomalies.append("indikasi DNS tunneling / outbound C2 / malware")
+        anomalies.append("Indikasi DNS tunneling / outbound C2 / malware")
     if is_unauth_tool:
-        anomalies.append("penggunaan VPN/proxy/remote tool tidak sah")
+        anomalies.append("Penggunaan VPN/proxy/remote tool tidak sah")
     if is_phishing:
-        anomalies.append("akses URL berisiko tinggi / phishing")
+        anomalies.append("Akses URL berisiko tinggi / phishing")
     if is_infra_down:
-        anomalies.append(f"gangguan ketersediaan tunnel SD-WAN ({hits}× event dalam 24 jam)" if hits > 1 else "gangguan ketersediaan tunnel SD-WAN")
-    if off_hours:
-        anomalies.append(time_ctx_lbl)
+        anomalies.append(f"Gangguan ketersediaan tunnel SD-WAN ({hits}× dalam 24 jam)" if hits > 1 else "Gangguan ketersediaan tunnel SD-WAN")
     if sev in ("critical", "high") and is_allowed and not is_blocked:
-        anomalies.append("severity tinggi namun aksi tidak diblokir (ALLOW/ALERT)")
+        anomalies.append("Severity tinggi namun tidak diblokir (ALLOW/ALERT)")
+    elif alw_thr > 0 and is_blocked:
+        anomalies.append(f"{alw_thr} sesi threat lain dari IP ini berstatus ALLOW/ALERT (24j)")
+    if off_hours and not (is_gp_prelogin or is_gp_logout):
+        anomalies.append(time_ctx_lbl)
 
-    # Determine Verdict & Priority
-    if is_panos_cve or (is_c2_dns and not is_sys_op) or (is_exploit and (hits >= 2 or sev == "critical")) or (is_auth_fail and (fails >= 5 or hits >= 10)):
-        verdict = "True Positive"
-        priority = "Critical" if (sev == "critical" or is_panos_cve or (is_allowed and (is_c2_dns or is_exploit))) else "High"
+    # Consistent Verdict, Priority, Confidence, Risk Score & Rationale (Enforcement-Aware)
+    if is_gp_prelogin or is_gp_logout:
+        verdict = "Likely False Positive"
+        priority = "Low"
+        confidence = "High"
+        risk_score = 16
+        rationale = "Event operasional/parsial GlobalProtect (prelogin/HIP/logout) — bukan autentikasi sukses maupun pembentukan tunnel VPN."
     elif is_infra_down:
         verdict = "True Positive"
-        priority = "High" if hits < 5 else "Critical"
+        priority = "Critical" if hits >= 5 else "High"
+        confidence = "High"
+        risk_score = 88 if hits >= 5 else 78
+        rationale = f"Gangguan ketersediaan tunnel/link perangkat terkonfirmasi ({hits or 1}× dalam 24 jam)."
+    elif (is_panos_cve and is_allowed) or ((is_c2_dns or is_exploit) and is_allowed and not is_sys_op) or (is_auth_fail and gp_tun_ok > 0):
+        verdict = "True Positive"
+        priority = "Critical"
+        confidence = "High"
+        risk_score = 98 if (is_allowed_pass or gp_tun_ok > 0) else 93
+        if is_auth_fail and gp_tun_ok > 0:
+            rationale = f"Potensi kompromi akun: brute-force ({fails or hits}× gagal) disertai {gp_tun_ok} sesi tunnel GlobalProtect aktif dari IP yang sama."
+        else:
+            rationale = f"Serangan {sev.upper()} lolos tanpa pemblokiran ({act.upper() or 'ALLOW'}) — butuh isolasi dan containment segera."
+    elif is_panos_cve or (is_c2_dns and not is_sys_op) or (is_exploit and (hits >= 2 or sev == "critical")) or (is_auth_fail and (fails >= 5 or hits >= 10)):
+        verdict = "True Positive"
+        confidence = "High"
+        if is_panos_cve or alw_thr > 0:
+            priority = "Critical"
+            risk_score = 92 if alw_thr > 0 else 90
+            rationale = (
+                f"Serangan terkonfirmasi (event ini dicegah, tetapi terdapat {alw_thr} sesi threat ALLOW/ALERT lain dari IP yang sama dalam 24 jam)."
+                if alw_thr > 0 else
+                f"Percobaan eksploitasi CVE PAN-OS/GlobalProtect ({hits or 1}×) berhasil dicegah firewall — perlu verifikasi patch & blokir EDL."
+            )
+        elif sev == "critical" or hits >= 10 or sigs >= 3 or fails >= 20:
+            priority = "High"
+            risk_score = min(87, 78 + min(9, (hits // 5) + sigs))
+            rationale = f"Serangan terkonfirmasi ({hits or 1}× dalam 24 jam, {sigs or 1} signature), berhasil dicegah oleh PAN-OS ({act.upper() or 'BLOCKED'}) tanpa sesi lolos."
+        else:
+            priority = "Medium"
+            risk_score = 68 + min(6, hits)
+            rationale = f"Aktivitas serangan terdeteksi dan telah dicegah oleh firewall ({act.upper() or 'BLOCKED'}), 0 sesi lolos."
     elif is_exploit or is_phishing or is_unauth_tool or is_auth_fail or sev in ("high", "medium"):
         verdict = "Suspicious"
-        priority = "High" if (sev in ("critical", "high") or (is_allowed and sev != "low")) else "Medium"
+        confidence = "Medium"
+        if is_allowed and sev in ("critical", "high"):
+            priority = "High"
+            risk_score = 74
+            rationale = f"Aktivitas mencurigakan dengan severity {sev.upper()} yang masih berstatus {act.upper()} — perlu verifikasi pemilik aset."
+        elif sev in ("critical", "high") or is_allowed:
+            priority = "Medium"
+            risk_score = 58
+            rationale = f"Indikator mencurigakan ({hits or 1}× dalam 24 jam) — perlu korelasi tambahan sebelum eskalasi."
+        else:
+            priority = "Low"
+            risk_score = 42
+            rationale = "Aktivitas anomali berisiko rendah dan telah dicegah/tercatat oleh policy."
     elif is_config and "fail" not in act:
         verdict = "Likely False Positive"
         priority = "Low"
+        confidence = "High"
+        risk_score = 20
+        rationale = "Event perubahan konfigurasi PAN-OS — cocokkan dengan tiket Change Request operasional."
+    elif is_gp_tunnel and sev == "low" and not anomalies:
+        verdict = "Likely False Positive"
+        priority = "Low"
+        confidence = "High"
+        risk_score = 18
+        rationale = "Sesi tunnel GlobalProtect normal tanpa indikator anomali."
     else:
         verdict = "Likely False Positive" if sev == "low" and not anomalies else "Suspicious"
         priority = "Medium" if anomalies else "Low"
+        confidence = "Medium"
+        risk_score = 46 if anomalies else 22
+        rationale = "Tidak ditemukan indikator kompromi kritis pada korelasi 24 jam." if not anomalies else f"Terdapat {len(anomalies)} indikator anomali yang perlu diverifikasi."
+
+    # Semantic Enforcement Status (consistent dot color & badge in UI)
+    if is_allowed_pass and (sev in ("critical", "high") or is_c2_dns or is_exploit):
+        action_status = "allowed_risk"
+        action_badge = f"ALLOWED ({act.upper()})"
+        action_txt = f"Allowed ({act.upper()}) — PERHATIAN: trafik/sesi berbahaya diizinkan lewat!"
+    elif is_auth_fail and gp_tun_ok > 0:
+        action_status = "allowed_risk"
+        action_badge = "AUTH FAILED · TUNNEL ACTIVE"
+        action_txt = f"Auth-Failed ditolak, tetapi IP ini memiliki {gp_tun_ok} sesi tunnel GlobalProtect aktif dalam 24 jam!"
+    elif is_blocked:
+        action_status = "blocked"
+        action_badge = f"BLOCKED ({act.upper()})"
+        action_txt = f"Blocked / Mitigated ({act.upper()}) — dicegah otomatis oleh PAN-OS firewall"
+    elif is_auth_fail:
+        action_status = "blocked"
+        action_badge = "AUTH REJECTED"
+        action_txt = "Auth-Failed — autentikasi ditolak oleh GlobalProtect Portal/Gateway"
+    elif is_alert_only:
+        action_status = "alert_only"
+        action_badge = "ALERT ONLY"
+        action_txt = "Alert-Only — terdeteksi oleh sensor tetapi tidak diblokir otomatis (cek Security Profile)"
+    elif is_gp_prelogin:
+        action_status = "neutral"
+        action_badge = "PRELOGIN / INFO"
+        action_txt = f"GlobalProtect Pre-Login / Parsial ({sub or 'prelogin'}) — belum membentuk tunnel VPN"
+    elif is_gp_logout:
+        action_status = "neutral"
+        action_badge = "SESSION LOGOUT"
+        action_txt = f"GlobalProtect Logout / Release ({sub or 'logout'})"
+    elif is_allowed:
+        action_status = "neutral"
+        action_badge = f"ALLOWED ({act.upper()})"
+        action_txt = f"Allowed ({act.upper()})"
+    elif is_sys_op:
+        action_status = "neutral"
+        action_badge = "SYSTEM EVENT"
+        action_txt = f"System Event ({act.upper()})" if act else "System Notification (Event operasional perangkat)"
+    else:
+        action_status = "neutral"
+        action_badge = act.upper() if act else "LOGGED"
+        action_txt = act.upper() if act else "Logged"
 
     # Compose clean, executive 5W + 1H fields
     anom_txt = f" — indikasi: {', '.join(anomalies)}" if anomalies else ""
@@ -1444,58 +1598,79 @@ def _analyze_l2_rules(ev: dict, ctx: dict) -> dict:
         who_where = f"{' / '.join(src_parts)} → {' · '.join(dst_parts)}"
 
     when_parts = [f"Terdeteksi {ts_str}"]
-    if hits > 1:
+    if hits > 1 and first_str != ts_str:
         when_parts.append(f"awal terlihat {first_str} ({hits}× event dalam 24 jam)")
+    elif hits > 1:
+        when_parts.append(f"{hits}× event dalam 24 jam")
     when_parts.append(time_ctx_lbl)
     when_parts.append("MASIH BERLANGSUNG (<15 menit terakhir)" if ctx["ongoing"] else "tidak ada aktivitas baru dalam 15 menit terakhir")
     when_txt = " · ".join(when_parts)
 
-    if is_blocked:
-        action_txt = f"Blocked / Dropped ({act.upper()}) — dicegah oleh firewall"
-    elif act == "auth-failed":
-        action_txt = "Auth-Failed (Ditolak oleh GlobalProtect/Portal)"
-    elif is_allowed and act == "alert":
-        action_txt = "Alert-Only (Terdeteksi namun tidak otomatis diblokir — perlu verifikasi policy)"
-    elif is_allowed:
-        action_txt = f"Allowed ({act.upper()}) — PERHATIAN: trafik/sesi diizinkan lewat!" if sev in ("critical", "high") else f"Allowed ({act.upper()})"
-    elif is_sys_op:
-        action_txt = f"System Event ({act.upper()})" if act else "System Notification (Event operasional perangkat)"
-    else:
-        action_txt = act.upper() if act else "Logged"
-
-    # Concrete 1-2 actionable technical next steps
+    # Concrete 1-2 actionable technical next steps (EDL-aware, NAT/RFC1918-aware & enforcement-aware)
     steps = []
-    if is_panos_cve:
-        steps.append(f"Verifikasi versi patch PAN-OS pada {ev.get('observer') or 'firewall'} untuk mitigasi GlobalProtect Command Injection dan blokir IP penyerang ({ev.get('src_ip') or '-'}) di Panorama External Dynamic List (EDL).")
-        steps.append(f"Pastikan seluruh {hits or 1} sesi dari {ev.get('src_ip') or '-'} berstatus reset/drop ({ctx['src_allowed_24h']} sesi allow dalam 24 jam) dan lakukan audit log sistem GlobalProtect.")
+    src_ip_v = ev.get("src_ip") or "-"
+    internal_ip = (ev.get("internal_ip") or "").strip()
+    src_ip_raw = (ev.get("src_ip") or "").strip()
+    dst_ip_raw = (ev.get("dst_ip") or "").strip()
+    if _is_private_ip(internal_ip):
+        target_lbl = f"host internal ({internal_ip})"
+    elif _is_private_ip(src_ip_raw):
+        target_lbl = f"host internal ({src_ip_raw})"
+    elif _is_private_ip(dst_ip_raw):
+        target_lbl = f"host internal ({dst_ip_raw})"
+    elif dst_ip_raw:
+        target_lbl = f"Target NAT/Public IP ({dst_ip_raw} — perlu mapping LAN/VMS)"
+    else:
+        target_lbl = "host tujuan terkait"
+
+    edl_clause = (
+        f"IP {src_ip_v} sudah terdaftar di Panorama EDL blocklist — pastikan policy deny EDL berada di urutan paling atas pada zona external."
+        if edl_blocked and ev.get("src_ip") else
+        f"Tambahkan IP sumber ({src_ip_v}) ke Panorama External Dynamic List (EDL) blocklist."
+    )
+    if is_gp_prelogin or is_gp_logout:
+        steps.append("Tidak diperlukan containment — event ini hanya tahap pre-login/logout GlobalProtect tanpa pembentukan tunnel VPN.")
+        steps.append("Jika berasal dari IP scanner berulang, verifikasi apakah terdapat event auth-failed atau gateway-auth pada IP yang sama.")
+    elif is_panos_cve:
+        steps.append(f"Verifikasi versi patch PAN-OS pada {ev.get('observer') or 'firewall'} untuk mitigasi GlobalProtect Command Injection. {edl_clause}")
+        steps.append(f"Audit seluruh {hits or 1} sesi dari {src_ip_v} ({alw_thr} sesi threat allow/alert dalam 24 jam) serta periksa integritas file sistem GlobalProtect.")
     elif is_c2_dns or is_exploit:
-        if is_allowed:
-            steps.append(f"SEGERA isolasi host internal ({ev.get('src_ip') if _is_private_ip(ev.get('src_ip','')) else ev.get('dst_ip') or 'terkait'}) dan blokir IP/indikator eksternal ({ev.get('src_ip') or '-'}) di Panorama EDL / Security Policy.")
+        if is_allowed or alw_thr > 0:
+            steps.append(f"SEGERA verifikasi & isolasi {target_lbl} untuk investigasi EDR/SIEM karena terdapat sesi tidak terblokir ({alw_thr or 1}×).")
+            steps.append(edl_clause)
         else:
-            steps.append(f"Tambahkan IP sumber ({ev.get('src_ip') or '-'}) ke Panorama EDL blocklist (tercatat {hits or 1}× percobaan, {sigs or 1} signature) dan pastikan tidak ada sesi 'allow' lain dari IP ini.")
-        steps.append("Lakukan korelasi pada host tujuan/EDR/SIEM untuk memastikan tidak ada eksekusi anomali, persistence, atau DNS query C2 lanjutan.")
+            steps.append(f"{edl_clause} Tercatat {hits or 1}× percobaan ({sigs or 1} signature), seluruhnya berhasil dicegah firewall (0 sesi threat allow).")
+            steps.append(f"Lakukan pengecekan cepat pada {target_lbl} di SIEM/EDR untuk memastikan tidak ada anomali lanjutan atau bypass di port lain.")
     elif is_auth_fail:
-        steps.append(f"Blokir IP penyerang ({ev.get('src_ip') or '-'}) pada zona external GlobalProtect di Panorama serta terapkan Geo-Blocking / account lockout threshold.")
-        if ev.get("username"):
-            steps.append(f"Verifikasi apakah akun '{ev['username']}' pernah berhasil login dari IP tersebut, reset password jika terindikasi kompromi, dan pastikan MFA aktif.")
+        if gp_tun_ok > 0:
+            steps.append(f"SEGERA cabut sesi GlobalProtect aktif untuk user '{ev.get('username') or 'terkait'}', paksa reset password & MFA, serta blokir {src_ip_v} di Panorama EDL.")
+            steps.append("Audit aktivitas internal setelah tunnel VPN terbentuk untuk mendeteksi lateral movement.")
         else:
-            steps.append("Cek korelasi log GlobalProtect untuk memastikan tidak ada akun yang berhasil autentikasi dari IP penyerang dalam 24 jam terakhir.")
+            steps.append(f"{edl_clause} Terapkan Geo-Blocking / account lockout pada GlobalProtect Portal & Gateway.")
+            if ev.get("username"):
+                steps.append(f"Konfirmasi tidak ada tunnel aktif untuk akun '{ev['username']}' (tercatat 0 gateway tunnel sukses dari IP ini dalam 24 jam) dan pastikan MFA aktif.")
+            else:
+                steps.append("Pastikan tidak ada sesi gateway-connected dari IP penyerang dalam 24 jam terakhir (saat ini: 0 tunnel sukses).")
     elif is_unauth_tool or is_phishing:
         steps.append(f"Perketat Security Policy App-ID / URL Filtering pada rule '{rule or 'terkait'}' agar '{app or url_cat or 'aplikasi ini'}' berstatus Deny/Block-URL.")
-        steps.append(f"Konfirmasi aktivitas host ({ev.get('src_ip') or '-'}) ke pemilik aset dan cek potensi bypass proxy/VPN lainnya.")
+        steps.append(f"Konfirmasi aktivitas host ({src_ip_v}) ke pemilik aset dan cek potensi bypass proxy/VPN lainnya.")
     elif is_infra_down:
         steps.append(f"Periksa status interface/ISP dan tunnel SD-WAN pada {ev.get('observer') or 'firewall'} melalui menu Topologi / Perangkat NODE.")
         steps.append("Jika terjadi flapping berulang, eskalasi tiket ke tim NOC / provider ISP terkait.")
     elif is_config:
         steps.append(f"Validasi perubahan konfigurasi oleh '{ev.get('username') or 'admin'}' terhadap tiket Change Request resmi.")
-        steps.append("Jika sesuai tiket perubahan yang disetujui, tutup alert sebagai operasional normal (Likely False Positive).")
+        steps.append("Jika sesuai tiket perubahan yang disetujui, tutup alert sebagai operasional normal (False Positive).")
     else:
-        steps.append(f"Periksa korelasi trafik IP {ev.get('src_ip') or '-'} → {ev.get('dst_ip') or '-'} dalam 24 jam terakhir di menu SOC Live Monitoring.")
+        steps.append(f"Periksa korelasi trafik IP {src_ip_v} → {ev.get('dst_ip') or '-'} dalam 24 jam terakhir di menu SOC Live Monitoring.")
         steps.append("Jika termasuk trafik bisnis sah tanpa anomali lanjutan, tutup alert sebagai False Positive.")
-    next_step = " ".join(f"{i+1}) {st}" for i, st in enumerate(steps[:2]))
+    steps = steps[:2]
+    next_step = " ".join(f"{i+1}) {st}" for i, st in enumerate(steps))
 
     markdown = (
-        f"- **Verdict:** {verdict} | **Prioritas:** {priority}\n"
+        f"- **Verdict:** {verdict} | **Prioritas:** {priority} | **Risk Score:** {risk_score}/100 ({confidence} confidence)\n"
+        f"- **Enforcement:** {action_badge}\n"
+        f"- **Rationale:** {rationale}\n"
+        f"- **MITRE:** {mitre}\n"
         f"- **What:** {what_txt}\n"
         f"- **Who & Where:** {who_where}\n"
         f"- **When:** {when_txt}\n"
@@ -1506,12 +1681,25 @@ def _analyze_l2_rules(ev: dict, ctx: dict) -> dict:
         "engine": "SOC L2 Engine",
         "verdict": verdict,
         "priority": priority,
+        "confidence": confidence,
+        "risk_score": risk_score,
+        "rationale": rationale,
+        "action_status": action_status,
+        "action_badge": action_badge,
         "mitre": mitre,
+        "mitre_tags": mitre_tags,
         "what": what_txt,
         "who_where": who_where,
         "when": when_txt,
+        "when_info": {
+            "detected": ts_str,
+            "first_seen": first_str if (hits > 1 and first_str != ts_str) else "",
+            "time_ctx": time_ctx_lbl,
+            "ongoing": ctx["ongoing"],
+        },
         "action": action_txt,
         "next_step": next_step,
+        "next_steps": steps,
         "markdown": markdown,
         "off_hours": off_hours,
         "time_ctx": time_ctx_lbl,
@@ -1521,6 +1709,9 @@ def _analyze_l2_rules(ev: dict, ctx: dict) -> dict:
             "src_fail_24h": ctx["src_fail_24h"],
             "src_sigs_24h": ctx["src_sigs_24h"],
             "src_allowed_24h": ctx["src_allowed_24h"],
+            "src_allowed_threat_24h": ctx["src_allowed_threat_24h"],
+            "gp_tunnel_ok_24h": ctx["gp_tunnel_ok_24h"],
+            "edl_blocked": edl_blocked,
             "src_targets_24h": ctx["src_targets_24h"],
             "src_users_24h": ctx["src_users_24h"],
             "ongoing": ctx["ongoing"],
@@ -1651,19 +1842,7 @@ def _soc_analyst_queue_compute(hours: int, category: str, q: str, limit: int):
             (ARRAY_REMOVE(ARRAY_AGG(DISTINCT src_ip), ''))[1:5] AS sample_ips,
             count(DISTINCT NULLIF(observer, '')) AS distinct_observers,
             log_type,
-            max(subtype) AS subtype,
-            max(observer) AS observer,
-            max(src_ip) AS src_ip,
-            max(dst_ip) AS dst_ip,
-            max(dst_port) AS dst_port,
-            max(src_zone) AS src_zone,
-            max(dst_zone) AS dst_zone,
-            max(src_country) AS src_country,
-            max(app) AS app,
-            max(url_category) AS url_category,
-            max(rule) AS rule,
             threat_name,
-            max(username) AS username,
             severity,
             action,
             CASE
@@ -1680,8 +1859,12 @@ def _soc_analyst_queue_compute(hours: int, category: str, q: str, limit: int):
         FROM candidate_pool
         GROUP BY log_type, threat_name, severity, action
     )
-    SELECT * FROM grouped
-    ORDER BY prio_rank ASC, hits DESC, last_ts DESC
+    SELECT g.id, g.first_ts, g.last_ts, g.hits, g.distinct_ips, g.sample_ips, g.distinct_observers,
+        g.log_type, p.subtype, p.observer, p.src_ip, p.dst_ip, p.dst_port, p.src_zone, p.dst_zone,
+        p.src_country, p.app, p.url_category, p.rule, g.threat_name, p.username, g.severity, g.action, g.prio_rank
+    FROM grouped g
+    JOIN candidate_pool p ON p.id = g.id
+    ORDER BY g.prio_rank ASC, g.hits DESC, g.last_ts DESC
     LIMIT %s""", [hours, types] + extra_p + [hours, types, list(DENY_ACTIONS)] + extra_p + [min(limit, 100)])
     items = []
     fps = []
@@ -1815,46 +1998,80 @@ def _compute_correlations(hours: int = 24) -> list[dict]:
     if cached is not None:
         return cached
     out: list[dict] = []
-    # 1. Brute-Force -> Success on GlobalProtect (same src_ip with >=5 fails and a later success)
+    # 1. Brute-Force -> Verified VPN Login/Tunnel Success on GlobalProtect
+    # Strictly requires:
+    # - SAME single src_ip AND SAME username (prevents NAT/CGNAT false positives across different users)
+    # - >= 5 auth failures occurring within the 60 minutes immediately preceding a verified login/tunnel success
+    # - Differentiates Gateway Tunnel Established (critical) vs Portal Auth Only (high, no tunnel confirmed)
+    gp_ok_subs = list(GP_TUNNEL_SUCCESS_SUBTYPES)
+    gp_gw_subs = list(GP_GATEWAY_TUNNEL_SUBTYPES)
     try:
-        bf_ok = db.q("""SELECT src_ip, max(username) AS username, max(observer) AS observer,
-                count(*) FILTER (WHERE action='auth-failed' OR action LIKE '%%fail%%') AS fails,
-                count(*) FILTER (WHERE action IN ('allow','success','succeeded') AND lower(subtype) NOT IN ('gateway-logout','gateway-config-release')) AS oks,
-                max(ts) FILTER (WHERE action IN ('allow','success','succeeded')) AS ok_ts,
-                max(src_country) AS country
-            FROM soc_events
-            WHERE ts >= now() - (%s * interval '1 hour') AND log_type='globalprotect' AND src_ip <> ''
-            GROUP BY src_ip
-            HAVING count(*) FILTER (WHERE action='auth-failed' OR action LIKE '%%fail%%') >= 5
-               AND count(*) FILTER (WHERE action IN ('allow','success','succeeded') AND lower(subtype) NOT IN ('gateway-logout','gateway-config-release')) >= 1
-            ORDER BY fails DESC LIMIT 10""", (hours,))
+        bf_ok = db.q("""WITH gp_ok AS (
+                SELECT src_ip, lower(username) AS uname, max(username) AS username,
+                    max(observer) AS observer, max(src_country) AS country,
+                    max(ts) AS ok_ts,
+                    count(*) AS oks,
+                    count(*) FILTER (WHERE lower(subtype) = ANY(%s)) AS gw_oks,
+                    max(subtype) FILTER (WHERE lower(subtype) = ANY(%s)) AS gw_stage,
+                    max(subtype) AS any_stage
+                FROM soc_events
+                WHERE ts >= now() - (%s * interval '1 hour')
+                  AND log_type='globalprotect' AND src_ip <> '' AND username <> ''
+                  AND action IN ('allow','success','succeeded')
+                  AND lower(subtype) = ANY(%s)
+                GROUP BY src_ip, lower(username)
+            )
+            SELECT o.src_ip, o.username, o.observer, o.country, o.ok_ts, o.oks, o.gw_oks,
+                COALESCE(o.gw_stage, o.any_stage) AS ok_stage,
+                count(f.id) AS fails
+            FROM gp_ok o
+            JOIN soc_events f
+              ON f.log_type='globalprotect'
+             AND f.src_ip = o.src_ip
+             AND lower(f.username) = o.uname
+             AND (f.action='auth-failed' OR f.action LIKE '%%fail%%')
+             AND f.ts <= o.ok_ts
+             AND f.ts >= o.ok_ts - interval '60 minutes'
+            GROUP BY o.src_ip, o.username, o.observer, o.country, o.ok_ts, o.oks, o.gw_oks, o.gw_stage, o.any_stage
+            HAVING count(f.id) >= 5
+            ORDER BY (o.gw_oks > 0) DESC, fails DESC LIMIT 10""", (gp_gw_subs, gp_gw_subs, hours, gp_ok_subs))
         for r in bf_ok:
+            has_tunnel = (r.get("gw_oks") or 0) > 0
+            stage_s = f" [{r['ok_stage']}]" if r.get("ok_stage") else ""
             out.append({
                 "kind": "bf_success",
-                "severity": "critical",
-                "title": f"Compromise Risk: Brute-Force → VPN Login Success ({r['src_ip']})",
-                "detail": f"{r['fails']} failed logins followed by {r['oks']} successful login(s) · user: {r['username'] or '-'} · {r['country'] or 'Unknown'} · via {r['observer']}",
+                "severity": "critical" if has_tunnel else "high",
+                "title": (
+                    f"Compromise Risk: Brute-Force → VPN Tunnel Established ({r['src_ip']})"
+                    if has_tunnel else
+                    f"Brute-Force → Portal Auth Only ({r['src_ip']})"
+                ),
+                "detail": (
+                    f"{r['fails']} failed logins (≤60m prior) followed by {r['gw_oks']} gateway tunnel event(s){stage_s}"
+                    if has_tunnel else
+                    f"{r['fails']} failed logins (≤60m prior) followed by {r['oks']} portal auth{stage_s} (no VPN tunnel confirmed)"
+                ) + f" · user: {r['username'] or '-'} · {r['country'] or 'Unknown'} · via {r['observer']}",
                 "src_ip": r["src_ip"],
                 "username": r["username"] or "",
                 "observer": r["observer"] or "",
                 "ts": r["ok_ts"].isoformat() if r.get("ok_ts") else None,
-                "kql": f"src:{r['src_ip']} AND app:globalprotect",
+                "kql": f"src:{r['src_ip']} AND user:{r['username']} AND app:globalprotect",
             })
     except Exception:
         pass
 
-    # 2. Foreign / Multi-Country Successful VPN Login
+    # 2. Foreign / Multi-Country Successful VPN Login (verified gateway tunnel events only)
     try:
         f_vpn = db.q("""SELECT username, src_ip, src_country, max(observer) AS observer, count(*) AS n, max(ts) AS last_ts
             FROM soc_events
             WHERE ts >= now() - (%s * interval '1 hour')
               AND log_type='globalprotect'
               AND username <> ''
-              AND action NOT LIKE '%%fail%%' AND action <> 'auth-failed'
-              AND lower(subtype) NOT IN ('gateway-logout','gateway-config-release')
+              AND action IN ('allow','success','succeeded')
+              AND lower(subtype) = ANY(%s)
               AND src_country <> '' AND lower(src_country) <> 'indonesia'
             GROUP BY username, src_ip, src_country
-            ORDER BY last_ts DESC LIMIT 10""", (hours,))
+            ORDER BY last_ts DESC LIMIT 10""", (hours, gp_gw_subs))
         for r in f_vpn:
             out.append({
                 "kind": "foreign_vpn",
