@@ -53,6 +53,7 @@ const ICON = {
   socmon: "M3 4h18v12H3zM8 20h8M12 16v4M6.5 10.5h2.2l1.3-3 1.8 5.5 1.3-2.5h4.4",
   socana: "M12 3l7.5 3.2v5c0 4.4-3.1 7.7-7.5 9.1-4.4-1.4-7.5-4.7-7.5-9.1v-5L12 3zM9.2 11.6l2 2 3.8-4",
   trash: "M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6",
+  prev: "M15 6l-6 6 6 6", next: "M9 6l6 6-6 6", play: "M8 5l11 7-11 7V5z", pause: "M7 5h3v14H7zM14 5h3v14h-3z",
 };
 const ic = n => raw(`<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICON[n] || ""}"/></svg>`);
 

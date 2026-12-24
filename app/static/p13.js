@@ -47,21 +47,38 @@ const bwLegend = lim => html`<div class="bwl"><span><i class="k-in"></i>${t("In"
 
 /* ---- widgets: each one draws itself into its box ---- */
 const SEVC = { critical: "var(--red)", warning: "var(--amber)", info: "var(--cyan)" };
-const tilesRow = items => html`<div class="tiles">${items.map(([n, l, c, go, f]) => html`<div class="tl ${go ? "lnk" : ""}" style="background:${c}" ${go ? raw(`data-go="${go}" data-f="${esc(JSON.stringify(f || {}))}" tabindex="0" role="link"`) : ""}><b>${n}</b><span>${l}</span></div>`)}</div>`;
-const pplRow = p => html`<li class="pr"><a class="pn" href="#/people">${p.name}</a><span class="pj">${(p.job || "").replace(/^ITOC\s+/i, "")}${p.phone ? html` · <a href="tel:${p.phone}">${p.phone}</a>` : ""}</span></li>`;
+const SEV_SYM = { critical: "▲", warning: "△", info: "●" };
+const tilesRow = items => html`<div class="tiles">${items.map(([n, l, c, go, f, sym]) => html`<div class="tl ${go ? "lnk" : ""}" data-tone="${c}" ${go ? raw(`data-go="${go}" data-f="${esc(JSON.stringify(f || {}))}" tabindex="0" role="link" title="${esc(l)}"`) : ""}><b>${sym ? html`<i class="tl-sym" aria-hidden="true">${sym}</i>` : ""}${n}</b><span>${l}</span></div>`)}</div>`;
+const pplRow = p => html`<li class="pr"><a class="pn" href="#/people">${p.name}</a><span class="pj">${(p.job || "").replace(/^ITOC\s+/i, "")}${p.phone ? html` · <a href="tel:${p.phone}">${p.phone}</a> <button type="button" class="ov-cp" data-cp="${p.phone}" title="${t("Copy phone")}">${ic("copy")}</button>` : ""}</span></li>`;
 const mapIdRings = () => mapIdRings.p ||= fetch("/static/id-map.json").then(r => r.ok ? r.json() : null).then(j => j && Array.isArray(j.rings) ? j.rings.slice(38, 171) : []).catch(() => []);
 const WID_PAGE = { problems: "alerts", host_avail: "devices", problems_sev: "alerts", devices_online: "devices", clients_online: "clients", site_map: "geomap", clients_sites: "clients", iface_graph: "ifaces", site_bandwidth: "ifaces", total_bw: "ifaces", sites_table: "sites",
   escalation: "people", insights: "insights", events: "devices", by_type: "devices", top_cpu: "devices", top_if: "ifaces", top_err: "ifaces",
   ops_kpi: "devices", security_pulse: "siem", apps_servers: "apps", config_backup: "configure", traffic_24h: "ifaces", port_faceplate: "devices" };
+const WID_CATS = [
+  { id: "status", name: "Status & Gangguan", keys: ["ops_kpi", "host_avail", "devices_online", "by_type", "problems", "problems_sev", "insights", "events"] },
+  { id: "map", name: "Peta & Site", keys: ["site_map", "sites_table"] },
+  { id: "traffic", name: "Trafik & Interface", keys: ["traffic_24h", "total_bw", "site_bandwidth", "iface_graph", "top_if", "top_err", "port_faceplate"] },
+  { id: "perf", name: "Performa & Klien", keys: ["top_cpu", "clients_online", "clients_sites"] },
+  { id: "cross", name: "Lintas Modul & Eskalasi", keys: ["security_pulse", "apps_servers", "config_backup", "escalation", "clock"] },
+];
+const WID_SKEL = type => {
+  if (type === "ops_kpi") return `<div class="ov-skel-kpi">${"<i class='sk'></i>".repeat(6)}</div>`;
+  if (type === "site_map" || type === "port_faceplate") return `<div class="sk ov-skel-box" style="height:220px"></div>`;
+  if (["traffic_24h", "total_bw", "site_bandwidth", "iface_graph"].includes(type)) return `<div class="sk ov-skel-box" style="height:150px"></div>`;
+  if (["host_avail", "problems_sev", "security_pulse", "apps_servers", "config_backup"].includes(type)) return `<div class="ov-skel-row">${"<i class='sk'></i>".repeat(4)}</div>`;
+  return `<div class="ov-skel-list">${"<i class='sk'></i>".repeat(4)}</div>`;
+};
 const WID = {
   problems: { name: "Problems", desc: "Open alerts with their error code", w: 6, h: 4, site: 1, async draw(b, c) {
-    const rows = (await api("/alerts?state=active")).filter(a => !c.site || a.site === c.site).slice(0, 60);
-    b.innerHTML = rows.length ? html`<div class="pl">${rows.map(a => html`<div class="pr"><span class="dot" style="background:${SEVC[a.severity]}"></span><div><a href="#/alerts" data-go="alerts" data-f="${JSON.stringify({ q: a.code || a.title })}">${a.title}</a><div class="sm mute">${a.device_id ? html`<a href="#/device/${a.device_id}">${a.device}</a> · ` : ""}${ago(a.opened_at)}${a.code ? html` · <span class="mono">${a.code}</span>` : ""}</div></div></div>`)}</div>`.s : `<div class="empty">${esc(t("All clear"))}</div>`;
+    const all = (await api("/alerts?state=active")).filter(a => !c.site || a.site === c.site);
+    const rows = all.slice(0, 60), extra = all.length - rows.length;
+    b.innerHTML = rows.length ? html`<div class="pl">${rows.map(a => html`<div class="pr"><span class="ov-sev is-${a.severity}" title="${a.severity}" aria-label="${a.severity}">${SEV_SYM[a.severity] || "●"}</span><div><a href="#/alerts" data-go="alerts" data-f="${JSON.stringify({ q: a.code || a.title })}">${a.title}</a><div class="sm mute">${a.device_id ? html`<a href="#/device/${a.device_id}">${a.device}</a> · ` : ""}${ago(a.opened_at)}${a.code ? html` · <span class="mono">${a.code}</span>` : ""}</div></div></div>`)}</div>${extra > 0 ? html`<div class="ov-foot"><a href="#/alerts" data-go="alerts" data-f="{}">+${extra} ${t("more active alerts")} → ${t("View all in Alerts")}</a></div>` : ""}`.s
+      : html`<div class="ov-allclear"><i aria-hidden="true">✓</i><span>${t("All clear")} — 0 ${t("active incidents")}</span></div>`.s;
   } },
-  host_avail: { name: "Host availability", desc: "Devices by state", w: 6, h: 2, site: 1, async draw(b, c) { const o = await c.ov(), s = o.status; b.innerHTML = tilesRow([[s.up, t("Available"), "var(--green)", "devices", { status: "up" }], [s.down, t("Not available"), "var(--red)", "devices", { status: "down" }], [s.degraded, t("Degraded"), "var(--amber)", "devices", { status: "warn" }], [s.unknown, t("Unknown"), "var(--mute)", "devices", { status: "unknown" }], [o.devices, t("Total"), "var(--bg3)", "devices", {}]]).s } },
+  host_avail: { name: "Host availability", desc: "Devices by state", w: 6, h: 2, site: 1, async draw(b, c) { const o = await c.ov(), s = o.status; b.innerHTML = tilesRow([[s.up, t("Available"), "ok", "devices", { status: "up" }, "✓"], [s.down, t("Not available"), "bad", "devices", { status: "down" }, "▲"], [s.degraded, t("Degraded"), "warn", "devices", { status: "warn" }, "△"], [s.unknown, t("Unknown"), "unk", "devices", { status: "unknown" }, "?"], [o.devices, t("Total"), "neu", "devices", {}, ""]]).s } },
   problems_sev: { name: "Problems by severity", desc: "Open alerts by severity", w: 6, h: 2, site: 1, async draw(b, c) {
     const rows = (await api("/alerts?state=active")).filter(a => !c.site || a.site === c.site), n = k => rows.filter(a => a.severity === k).length;
-    b.innerHTML = tilesRow([[n("critical"), t("Critical"), "var(--red)", "alerts", { sev: "critical" }], [n("warning"), t("Warning"), "var(--amber)", "alerts", { sev: "warning" }], [n("info"), t("Information"), "var(--cyan)", "alerts", { sev: "info" }], [rows.length, t("Total"), "var(--bg3)", "alerts", {}]]).s } },
+    b.innerHTML = tilesRow([[n("critical"), t("Critical"), "bad", "alerts", { sev: "critical" }, "▲"], [n("warning"), t("Warning"), "warn", "alerts", { sev: "warning" }, "△"], [n("info"), t("Information"), "info", "alerts", { sev: "info" }, "●"], [rows.length, t("Total"), "neu", "alerts", {}, ""]]).s } },
   devices_online: { name: "Monitored devices up", desc: "Registered devices that answer now (not the people's PCs: see Clients online)", w: 3, h: 4, site: 1, async draw(b, c) { const o = await c.ov(); b.innerHTML = html`<div class="big1" data-go="devices" data-f="${JSON.stringify({ status: "up" })}"><b>${o.status.up}</b><span>${t("of")} ${o.devices} ${t("devices")}</span></div>`.s } },
   clock: { name: "Local time", desc: "Date, time and zone", w: 3, h: 4, async draw(b) {
     const f = () => { const d = new Date(); b.innerHTML = html`<div class="big1"><span>${d.toLocaleDateString([], { year: "numeric", month: "2-digit", day: "2-digit" })}</span><b style="font-size:34px">${d.toLocaleTimeString([], { hour12: false })}</b><span>${Intl.DateTimeFormat().resolvedOptions().timeZone}</span></div>`.s };
@@ -169,18 +186,22 @@ NODE.pages.overview = async v => {
   const rngLabel = () => { const m = NODE.range || 1440; return m < 60 ? `${m}m` : m < 1440 ? `${Math.round(m / 60)}h` : `${Math.round(m / 1440)}d` };
   const fmtNow = () => new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
   const setLiveState = (okSync) => {
-    const el = $("#ovLive", v), txt = $("#ovLiveTxt", v), upd = $("#ovUpd", v);
+    const el = $("#ovLive", v), txt = $("#ovLiveTxt", v), upd = $("#ovUpd", v), ret = $("#ovRetry", v);
     if (!el) return;
     if (okSync) {
       failStreak = 0;
       el.classList.remove("stale");
-      if (txt) txt.textContent = t("Live");
+      v.classList.remove("ov-stale");
+      if (txt) txt.textContent = edit ? t("Paused (Editing)") : t("Live");
       if (upd) upd.textContent = fmtNow();
+      if (ret) ret.hidden = true;
     } else {
       failStreak++;
       if (failStreak >= 2) {
         el.classList.add("stale");
+        v.classList.add("ov-stale");
         if (txt) txt.textContent = t("Stale · Reconnecting");
+        if (ret) ret.hidden = false;
       }
     }
   };
@@ -189,7 +210,7 @@ NODE.pages.overview = async v => {
     if (!box) return;
     try {
       const ov = await (ovc[S.site] ||= api("/overview" + (S.site ? "?site=" + encodeURIComponent(S.site) : "")));
-      const crit = ov?.alerts?.critical || 0, down = ov?.counts?.down || 0;
+      const crit = ov?.alerts?.critical || 0, down = ov?.status?.down ?? ov?.counts?.down ?? 0;
       if (!crit && !down) { box.hidden = true; box.innerHTML = ""; return }
       const parts = [];
       if (down > 0) parts.push(`${down} ${down === 1 ? "Device Down" : "Devices Down"}`);
@@ -198,14 +219,14 @@ NODE.pages.overview = async v => {
       box.innerHTML = html`
         <div class="ov-crit-left">
           <span class="ov-crit-dot" aria-hidden="true"></span>
-          <b>CRITICAL INCIDENT ACTIVE</b>
+          <b>▲ CRITICAL INCIDENT ACTIVE</b>
           <span class="ov-crit-sep">·</span>
-          <span>${parts.join(" · ")}</span>
+          <span class="mono">${parts.join(" · ")}</span>
           <span class="ov-crit-site">${S.site || t("All sites")}</span>
         </div>
         <div class="row">
-          ${down > 0 ? html`<button type="button" class="btn sm" data-go="devices" data-f='{"state":"down"}'>View Down Devices</button>` : ""}
-          <button type="button" class="btn sm dng" data-go="alerts" data-f='{"severity":"critical"}'>Investigate Alerts</button>
+          ${down > 0 ? html`<button type="button" class="btn sm" data-go="devices" data-f='{"status":"down"}'>${t("View Down Devices")}</button>` : ""}
+          <button type="button" class="btn sm dng" data-go="alerts" data-f='{"sev":"critical"}'>${t("Investigate Alerts")}</button>
         </div>
       `.s;
     } catch { }
@@ -213,7 +234,8 @@ NODE.pages.overview = async v => {
   const showUndoToast = (removedIdx, removedWidget) => {
     const d = document.createElement("div");
     d.className = "toast ov-undo-toast";
-    d.innerHTML = `<span>${esc(t("Widget removed"))}</span><button type="button" class="btn sm pri" style="margin-left:10px;min-height:24px;padding:2px 9px">${esc(t("Undo"))}</button>`;
+    const wName = WID[removedWidget?.type]?.name ? t(WID[removedWidget.type].name) : (removedWidget?.type || "Widget");
+    d.innerHTML = `<span>${esc(wName)} ${esc(t("removed"))}</span><button type="button" class="btn sm pri" style="margin-left:10px;min-height:24px;padding:2px 9px">${esc(t("Undo"))}</button>`;
     $("button", d).onclick = () => {
       if (edit && draft) {
         draft.splice(Math.min(removedIdx, draft.length), 0, removedWidget);
@@ -224,19 +246,334 @@ NODE.pages.overview = async v => {
     $("#toasts").append(d);
     setTimeout(() => d.remove(), 6000);
   };
+  const DEFAULT_SLIDES = () => [
+    {
+      title: "Executive NOC Overview & Indonesia Map",
+      widgets: [
+        { type: "ops_kpi", w: 12, h: 2 },
+        { type: "site_map", w: 8, h: 7 },
+        { type: "problems_sev", w: 4, h: 2 },
+        { type: "problems", w: 4, h: 5 },
+      ],
+    },
+    {
+      title: "Traffic, Bandwidth & Interfaces",
+      widgets: [
+        { type: "traffic_24h", w: 6, h: 4 },
+        { type: "total_bw", w: 6, h: 4 },
+        { type: "top_if", w: 6, h: 5 },
+        { type: "top_err", w: 6, h: 5 },
+      ],
+    },
+    {
+      title: "Site Operations, Performance & Clients",
+      widgets: [
+        { type: "sites_table", w: 12, h: 5 },
+        { type: "top_cpu", w: 4, h: 4 },
+        { type: "clients_sites", w: 4, h: 4 },
+        { type: "by_type", w: 4, h: 4 },
+      ],
+    },
+    {
+      title: "Cross-Module Health & Escalation",
+      widgets: [
+        { type: "security_pulse", w: 4, h: 3 },
+        { type: "apps_servers", w: 4, h: 3 },
+        { type: "config_backup", w: 4, h: 3 },
+        { type: "insights", w: 4, h: 6 },
+        { type: "events", w: 4, h: 6 },
+        { type: "escalation", w: 4, h: 6 },
+      ],
+    },
+  ];
+  const loadSlides = () => {
+    try {
+      const raw = JSON.parse(localStorage.getItem("node.ov.slides") || "null");
+      if (Array.isArray(raw) && raw.length && raw.every(s => Array.isArray(s.widgets))) return raw;
+    } catch { }
+    return DEFAULT_SLIDES();
+  };
+  const saveSlides = arr => { try { localStorage.setItem("node.ov.slides", JSON.stringify(arr)) } catch { } };
+
+  const openSlideMode = () => {
+    let slides = loadSlides(), slEdit = false, slDraft = null;
+    let idx = 0, playing = true, durS = +(localStorage.getItem("node.ov.slideDur") || 30), elapsedMs = 0, closed = false;
+    const activeSlides = () => slEdit ? slDraft : slides;
+    const root = document.createElement("div");
+    root.className = "ov-slide-root";
+    root.innerHTML = `<div class="ov-slide-stage" id="ovStage">
+      <header class="ov-slide-hd">
+        <div class="ov-slide-brand">
+          <span class="ov-slide-dot" aria-hidden="true"></span>
+          ${ic("tv").s}
+          <b>${esc(t("TV Mode"))}</b>
+          <span class="ov-slide-sep">·</span>
+          <span id="ovSlTitle"></span>
+          <span class="ov-ctx-chip" id="ovSlCtx">${esc(S.site || t("All Sites"))} · ${esc(rngLabel())}</span>
+        </div>
+        <div class="ov-slide-crit" id="ovSlCrit" hidden></div>
+        <div class="ov-slide-ctl">
+          <span class="ov-slide-idx mono" id="ovSlIdx">1 / ${slides.length}</span>
+          <button type="button" class="btn sm" id="ovSlPrev" title="Previous (←)">${ic("prev").s}</button>
+          <button type="button" class="btn sm" id="ovSlPlay" title="Pause / Resume (Space)">${ic("pause").s}</button>
+          <button type="button" class="btn sm" id="ovSlNext" title="Next (→)">${ic("next").s}</button>
+          <select id="ovSlDur" class="soc-dur-sel" title="${esc(t("Slide duration"))}">
+            ${[15, 30, 45, 60].map(s => `<option value="${s}" ${s === durS ? "selected" : ""}>${s}s</option>`).join("")}
+          </select>
+          ${op ? `<button type="button" class="btn sm" id="ovSlEdit" title="${esc(t("Edit TV Mode layout"))}">${ic("edit").s}${esc(t("Edit"))}</button>` : ""}
+          <span class="ov-slide-clk mono" id="ovSlClk">--:--:--</span>
+          <button type="button" class="btn sm" id="ovSlFs" title="Toggle Fullscreen">${ic("fit").s}</button>
+          <button type="button" class="btn sm dng" id="ovSlExit" title="Exit TV Mode (Esc)">${ic("close").s}${esc(t("Exit"))}</button>
+        </div>
+        <div class="ov-slide-prog"><i id="ovSlProg"></i></div>
+      </header>
+      <div class="ov-slide-ebar" id="ovSlEbar" hidden>
+        <label class="row sm" style="gap:6px"><span class="mute">${esc(t("Slide title"))}:</span><input id="ovSlName" style="width:320px;min-height:30px;padding:3px 9px"></label>
+        <button type="button" class="btn sm pri" id="ovSlAddW">${ic("plus").s}${esc(t("Add widget"))}</button>
+        <button type="button" class="btn sm" id="ovSlAddS">${ic("plus").s}${esc(t("New slide"))}</button>
+        <button type="button" class="btn sm dng" id="ovSlDelS">${ic("trash").s}${esc(t("Delete slide"))}</button>
+        <button type="button" class="btn sm" id="ovSlReset">${ic("refresh").s}${esc(t("Reset Default"))}</button>
+        <span class="right row" style="gap:6px">
+          <button type="button" class="btn sm pri" id="ovSlSave">${esc(t("Save"))}</button>
+          <button type="button" class="btn sm" id="ovSlCan">${esc(t("Cancel"))}</button>
+        </span>
+      </div>
+      <main class="ov-slide-body" id="ovSlBody"></main>
+      <div class="ov-sl-picker" id="ovSlPicker" hidden></div>
+    </div>`;
+    document.body.appendChild(root);
+    document.body.classList.add("ov-slide-open");
+
+    const stage = $("#ovStage", root);
+    const fitStage = () => {
+      const sw = window.innerWidth / 1920, sh = window.innerHeight / 1080;
+      stage.style.transform = `scale(${Math.min(sw, sh)})`;
+    };
+    fitStage();
+    window.addEventListener("resize", fitStage);
+    try { root.requestFullscreen?.().catch(() => { }) } catch { }
+
+    const sOvc = {}, sFeedc = {};
+    const sCtx = (w, px) => ({
+      site: S.site, cfg: w.cfg || {}, hours: Math.max(1, Math.ceil(NODE.range / 60)), px,
+      ov: () => sOvc[S.site] ||= api("/overview" + (S.site ? "?site=" + encodeURIComponent(S.site) : "")),
+      feed: () => sFeedc[S.site] ||= api("/dashboard/feed" + (S.site ? "?site=" + encodeURIComponent(S.site) : "")),
+    });
+
+    const syncCrit = async () => {
+      try {
+        const ov = await (sOvc[S.site] ||= api("/overview" + (S.site ? "?site=" + encodeURIComponent(S.site) : "")));
+        const crit = ov?.alerts?.critical || 0, down = ov?.status?.down ?? 0;
+        const el = $("#ovSlCrit", root);
+        if (!crit && !down) { el.hidden = true; return }
+        el.hidden = false;
+        el.innerHTML = `<span class="ov-crit-dot"></span><b>▲ ${down ? down + " DOWN" : ""}${down && crit ? " · " : ""}${crit ? crit + " CRIT" : ""}</b>`;
+      } catch { }
+    };
+
+    const openSlPicker = () => {
+      const box = $("#ovSlPicker", root);
+      box.hidden = false;
+      box.innerHTML = `<div class="ov-sl-pbox">
+        <div class="row" style="margin-bottom:10px"><h3 style="margin:0">${esc(t("Add widget"))}</h3><button type="button" class="btn sm right" id="ovSlPClose">${ic("close").s}</button></div>
+        <input type="search" id="ovSlPQ" placeholder="${esc(t("Search widgets: traffic, cpu, map, alerts…"))}" style="width:100%;margin-bottom:12px">
+        <div id="ovSlPList" style="overflow:auto;flex:1"></div>
+      </div>`;
+      const drawP = qStr => {
+        const ql = (qStr || "").trim().toLowerCase();
+        const htmlCats = WID_CATS.map(cat => {
+          const items = cat.keys.filter(k => WID[k]).filter(k => !ql || `${WID[k].name} ${t(WID[k].name)} ${WID[k].desc} ${t(WID[k].desc)} ${cat.name}`.toLowerCase().includes(ql));
+          if (!items.length) return "";
+          return `<div class="wp-cat"><h4>${esc(cat.name)}</h4><div class="wp-grid">${items.map(k => {
+            const T = WID[k], dh = T.h ? Math.min(T.h, 6) : 3;
+            return `<button type="button" class="wp-item" data-pk="${k}"><div class="wp-top"><b>${esc(t(T.name))}</b><span class="mono wp-sz">${T.w}×${dh}</span></div><span class="mute sm">${esc(t(T.desc))}</span></button>`;
+          }).join("")}</div></div>`;
+        }).filter(Boolean).join("");
+        $("#ovSlPList", box).innerHTML = htmlCats || `<div class="empty">${esc(t("No matching widgets"))}</div>`;
+        $$("[data-pk]", box).forEach(b => b.onclick = () => {
+          const T = WID[b.dataset.pk];
+          activeSlides()[idx].widgets.push({ type: b.dataset.pk, w: Math.min(T.w || 4, 12), h: T.h ? Math.min(T.h, 6) : 3 });
+          box.hidden = true;
+          renderSlide(false);
+        });
+      };
+      drawP("");
+      $("#ovSlPQ", box).oninput = e => drawP(e.target.value);
+      $("#ovSlPClose", box).onclick = () => { box.hidden = true };
+      box.onclick = e => { if (e.target === box) box.hidden = true };
+    };
+
+    const syncEditBar = () => {
+      const listNow = activeSlides();
+      if (idx >= listNow.length) idx = Math.max(0, listNow.length - 1);
+      const bar = $("#ovSlEbar", root);
+      bar.hidden = !slEdit;
+      const eb = $("#ovSlEdit", root);
+      if (eb) eb.classList.toggle("pri", slEdit);
+      if (slEdit) {
+        $("#ovSlName", root).value = listNow[idx]?.title || "";
+        $("#ovSlDelS", root).disabled = listNow.length <= 1;
+      }
+    };
+
+    const renderSlide = async (keepDom = false) => {
+      if (closed) return;
+      Object.keys(sOvc).forEach(k => delete sOvc[k]);
+      Object.keys(sFeedc).forEach(k => delete sFeedc[k]);
+      const listNow = activeSlides();
+      if (idx >= listNow.length) idx = Math.max(0, listNow.length - 1);
+      const sl = listNow[idx];
+      $("#ovSlTitle", root).textContent = sl.title;
+      $("#ovSlIdx", root).textContent = `${idx + 1} / ${listNow.length}`;
+      syncEditBar();
+      const body = $("#ovSlBody", root);
+      if (!keepDom || slEdit) {
+        body.innerHTML = `<div class="ov-slide-grid ${slEdit ? "editing" : ""}">${sl.widgets.map((w, i) => {
+          const T = WID[w.type], title = T ? t(T.name) : w.type;
+          const ctrls = slEdit ? `<span class="dwc ov-sl-wctl">
+            <select class="ov-sl-sz" data-sw="${i}" title="${esc(t("Width (of 12)"))}">${[3, 4, 5, 6, 8, 9, 12].map(n => `<option value="${n}" ${n === w.w ? "selected" : ""}>W:${n}</option>`).join("")}</select>
+            <select class="ov-sl-sz" data-sh="${i}" title="${esc(t("Height"))}">${[2, 3, 4, 5, 6, 7, 9].map(n => `<option value="${n}" ${n === w.h ? "selected" : ""}>H:${n}</option>`).join("")}</select>
+            <button type="button" class="btn sm ghost" data-sm="${i}" data-d="-1" title="${esc(t("Move earlier"))}">${ic("prev").s}</button>
+            <button type="button" class="btn sm ghost" data-sm="${i}" data-d="1" title="${esc(t("Move later"))}">${ic("next").s}</button>
+            <button type="button" class="btn sm ghost" data-sx="${i}" title="${esc(t("Remove"))}">${ic("x").s}</button>
+          </span>` : "";
+          return `<section class="dw ov-sl-card" data-si="${i}" ${slEdit ? 'draggable="true"' : ""} style="grid-column:span ${w.w};grid-row:span ${w.h}"><div class="dwh">${slEdit ? `<span class="ov-drag" aria-hidden="true">⋮⋮</span>` : ""}<b>${esc(title)}</b>${ctrls}</div><div class="dwb">${WID_SKEL(w.type)}</div></section>`;
+        }).join("") || `<div class="empty" style="grid-column:1/-1;grid-row:1/-1;display:grid;place-items:center">${esc(t("This slide is empty. Click + Add widget."))}</div>`}</div>`;
+        if (slEdit) {
+          $$("[data-sw]", body).forEach(s => s.onchange = () => { sl.widgets[+s.dataset.sw].w = +s.value; renderSlide(false) });
+          $$("[data-sh]", body).forEach(s => s.onchange = () => { sl.widgets[+s.dataset.sh].h = +s.value; renderSlide(false) });
+          $$("[data-sm]", body).forEach(b => b.onclick = () => {
+            const i = +b.dataset.sm, j = i + +b.dataset.d;
+            if (j < 0 || j >= sl.widgets.length) return;
+            [sl.widgets[i], sl.widgets[j]] = [sl.widgets[j], sl.widgets[i]];
+            renderSlide(false);
+          });
+          $$("[data-sx]", body).forEach(b => b.onclick = () => { sl.widgets.splice(+b.dataset.sx, 1); renderSlide(false) });
+          $$(".ov-sl-card", body).forEach(el => {
+            const i = +el.dataset.si;
+            el.ondragstart = e => { e.dataTransfer.setData("text/plain", String(i)); el.classList.add("dragging") };
+            el.ondragend = () => $$(".ov-sl-card", body).forEach(x => x.classList.remove("dragging", "over"));
+            el.ondragover = e => { e.preventDefault(); el.classList.add("over") };
+            el.ondragleave = () => el.classList.remove("over");
+            el.ondrop = e => { e.preventDefault(); const from = +e.dataTransfer.getData("text/plain"); if (Number.isNaN(from) || from === i) return; const [item] = sl.widgets.splice(from, 1); sl.widgets.splice(i, 0, item); renderSlide(false) };
+          });
+        }
+      }
+      await Promise.all([
+        syncCrit(),
+        ...$$(".ov-sl-card", body).map(async el => {
+          const w = sl.widgets[+el.dataset.si], T = WID[w?.type], b = $(".dwb", el);
+          if (!T || !b) return;
+          try { await T.draw(b, sCtx(w, Math.max(120, el.clientHeight - 40))) } catch { }
+        }),
+      ]);
+    };
+
+    const step = delta => { const n = activeSlides().length; idx = (idx + delta + n) % n; elapsedMs = 0; renderSlide(false) };
+    const cleanup = () => {
+      if (closed) return;
+      closed = true;
+      clearInterval(clkId); clearInterval(progId); clearInterval(refId);
+      window.removeEventListener("resize", fitStage);
+      document.removeEventListener("keydown", onKey);
+      document.body.classList.remove("ov-slide-open");
+      if (document.fullscreenElement === root) document.exitFullscreen?.().catch(() => { });
+      root.remove();
+    };
+    const setPlayIcon = () => { $("#ovSlPlay", root).innerHTML = playing ? ic("pause").s : ic("play").s };
+    const onKey = e => {
+      if (e.target?.matches("input,select,textarea,[contenteditable]")) return;
+      if (e.key === "Escape") { if (!$("#ovSlPicker", root).hidden) { $("#ovSlPicker", root).hidden = true; return } cleanup() }
+      else if ((e.key || "").toLowerCase() === "f" && !e.ctrlKey && !e.metaKey && !e.altKey && !slEdit) { e.preventDefault(); cleanup() }
+      else if (e.key === "ArrowRight") step(1);
+      else if (e.key === "ArrowLeft") step(-1);
+      else if (e.key === " " && !slEdit) { e.preventDefault(); playing = !playing; setPlayIcon() }
+    };
+    document.addEventListener("keydown", onKey);
+    $("#ovSlPrev", root).onclick = () => step(-1);
+    $("#ovSlNext", root).onclick = () => step(1);
+    $("#ovSlPlay", root).onclick = () => { if (slEdit) return; playing = !playing; setPlayIcon() };
+    $("#ovSlDur", root).onchange = e => { durS = +e.target.value; elapsedMs = 0; try { localStorage.setItem("node.ov.slideDur", String(durS)) } catch { } };
+    $("#ovSlFs", root).onclick = () => { if (document.fullscreenElement) document.exitFullscreen?.().catch(() => { }); else root.requestFullscreen?.().catch(() => { }) };
+    $("#ovSlExit", root).onclick = cleanup;
+    $("#ovSlEdit", root)?.addEventListener("click", () => {
+      if (slEdit) return;
+      slEdit = true;
+      slDraft = JSON.parse(JSON.stringify(slides));
+      playing = false;
+      setPlayIcon();
+      renderSlide(false);
+    });
+    $("#ovSlName", root).oninput = e => { if (slEdit && slDraft[idx]) { slDraft[idx].title = e.target.value; $("#ovSlTitle", root).textContent = e.target.value } };
+    $("#ovSlAddW", root).onclick = openSlPicker;
+    $("#ovSlAddS", root).onclick = () => {
+      if (!slEdit) return;
+      slDraft.push({ title: `Slide ${slDraft.length + 1}`, widgets: [{ type: "ops_kpi", w: 12, h: 3 }] });
+      idx = slDraft.length - 1;
+      renderSlide(false);
+    };
+    $("#ovSlDelS", root).onclick = () => {
+      if (!slEdit || slDraft.length <= 1) return;
+      slDraft.splice(idx, 1);
+      idx = Math.max(0, Math.min(idx, slDraft.length - 1));
+      renderSlide(false);
+    };
+    $("#ovSlReset", root).onclick = () => {
+      if (!slEdit) return;
+      slDraft = DEFAULT_SLIDES();
+      idx = 0;
+      renderSlide(false);
+    };
+    $("#ovSlSave", root).onclick = () => {
+      if (!slEdit) return;
+      slides = slDraft;
+      saveSlides(slides);
+      slEdit = false;
+      slDraft = null;
+      playing = true;
+      elapsedMs = 0;
+      setPlayIcon();
+      toast(t("Saved"));
+      renderSlide(false);
+    };
+    $("#ovSlCan", root).onclick = () => {
+      slEdit = false;
+      slDraft = null;
+      playing = true;
+      setPlayIcon();
+      renderSlide(false);
+    };
+
+    const tickClk = () => { const c = $("#ovSlClk", root); if (c) c.textContent = fmtNow() };
+    tickClk();
+    const clkId = setInterval(tickClk, 1000);
+    const progId = setInterval(() => {
+      if (!playing || slEdit) return;
+      elapsedMs += 250;
+      const pct = Math.min(100, (elapsedMs / (durS * 1000)) * 100);
+      const bar = $("#ovSlProg", root);
+      if (bar) bar.style.width = pct + "%";
+      if (elapsedMs >= durS * 1000) step(1);
+    }, 250);
+    const refId = setInterval(() => { if (!slEdit) renderSlide(true) }, 15000);
+    renderSlide(false);
+  };
   const draw = async () => {
     Object.keys(ovc).forEach(k => delete ovc[k]);
+    Object.keys(feedc).forEach(k => delete feedc[k]);
     const ws = widgets(), sel = list.filter(d => ok(d) || d.id === cur.id);
-    v.innerHTML = html`<div class="bar dtool"><select id="dsel" aria-label="${t("Dashboard")}">${sel.map(d => html`<option value="${d.id}" ${d.id === cur.id ? "selected" : ""}>${d.name}</option>`)}</select>
+    v.innerHTML = html`<div class="bar dtool ${edit ? "is-editing" : ""}"><select id="dsel" aria-label="${t("Dashboard")}">${sel.map(d => html`<option value="${d.id}" ${d.id === cur.id ? "selected" : ""}>${d.name}</option>`)}</select>
       <span class="ov-ctx-chip" title="${t("Active Site & Time Range filter")}">${S.site || t("All Sites")} · ${rngLabel()}</span>
-      <span class="live" id="ovLive" title="${t("Widgets auto-refresh every 15 seconds")}"><i class="pulse"></i><b id="ovLiveTxt">${t("Live")}</b> · <span class="mono" id="ovUpd">--:--:--</span></span>
-      <span class="right row">${op ? (edit ? html`<button class="btn" id="dadd">${ic("plus")}${t("Add widget")}</button><button class="btn" id="dset">${t("Dashboard settings")}</button><button class="btn pri" id="dsave">${t("Save")}</button><button class="btn" id="dcan">${t("Cancel")}</button>` : html`<button class="btn" id="dnew">${t("New dashboard")}</button><button class="btn" id="dedit">${ic("edit")}${t("Edit dashboard")}</button>`) : ""}</span></div>
+      <span class="live ${edit ? "paused" : ""}" id="ovLive" role="button" tabindex="0" title="${t("Widgets auto-refresh every 15 seconds. Click to refresh now.")}"><i class="pulse"></i><b id="ovLiveTxt">${edit ? t("Paused (Editing)") : t("Live")}</b> · <span class="mono" id="ovUpd">--:--:--</span><button type="button" class="btn sm ov-retry" id="ovRetry" hidden>${t("Retry")}</button></span>
+      <span class="right row">${!edit ? html`<button type="button" class="btn" id="dslide" title="${t("Launch 1920×1080 TV Mode")} (F)">${ic("tv")}${t("TV Mode")}</button>` : ""}${op ? (edit ? html`<button class="btn" id="dadd">${ic("plus")}${t("Add widget")}</button><button class="btn" id="dset">${t("Dashboard settings")}</button><button class="btn pri" id="dsave">${t("Save")}</button><button class="btn" id="dcan">${t("Cancel")}</button>` : html`<button class="btn" id="dnew">${t("New dashboard")}</button><button class="btn" id="dedit">${ic("edit")}${t("Edit dashboard")}</button>`) : ""}</span></div>
       <div class="ov-crit-banner" id="ovCritBanner" hidden></div>
       <div class="dgrid ${edit ? "editing" : ""}">${ws.map((w, i) => { const T = WID[w.type], h = w.h ? `grid-row:span ${w.h}` : "", title = cfgOf(w).title || (T ? t(T.name) : w.type);
-        return html`<section class="dw ${w.h ? "" : "auto"}" data-i="${i}" style="grid-column:span ${w.w};${h}"><div class="dwh">${WID_PAGE[w.type] && !edit ? html`<a class="dwt" href="#/${WID_PAGE[w.type]}" title="Open ${title}">${title}</a>` : html`<b>${title}</b>`}${cfgOf(w).site ? html`<span class="mute sm">${cfgOf(w).site}</span>` : ""}${edit ? html`<span class="dwc"><button class="btn sm ghost" data-m="-1" aria-label="${t("Move earlier")}">◀</button><button class="btn sm ghost" data-m="1" aria-label="${t("Move later")}">▶</button><button class="btn sm ghost" data-c aria-label="${t("Widget settings")}">${ic("cfg")}</button><button class="btn sm ghost" data-x aria-label="${t("Remove")}">${ic("x")}</button></span>` : ""}</div><div class="dwb"><div class="loading" style="padding:20px"><i class="spin"></i></div></div></section>` })}</div>
+        return html`<section class="dw ${w.h ? "" : "auto"}" data-i="${i}" style="grid-column:span ${w.w};${h}"><div class="dwh">${edit ? html`<span class="ov-drag" aria-hidden="true" title="${t("Drag to reorder")}">⋮⋮</span>` : ""}${WID_PAGE[w.type] && !edit ? html`<a class="dwt" href="#/${WID_PAGE[w.type]}" title="Open ${title}">${title}</a>` : html`<b>${title}</b>`}${cfgOf(w).site ? html`<span class="ov-site-pin">${cfgOf(w).site}</span>` : ""}${edit ? html`<span class="dwc"><button class="btn sm ghost" data-m="-1" aria-label="${t("Move earlier")}">◀</button><button class="btn sm ghost" data-m="1" aria-label="${t("Move later")}">▶</button><button class="btn sm ghost" data-c aria-label="${t("Widget settings")}">${ic("cfg")}</button><button class="btn sm ghost" data-x aria-label="${t("Remove")}">${ic("x")}</button></span>` : ""}</div><div class="dwb">${raw(WID_SKEL(w.type))}</div></section>` })}</div>
       ${ws.length ? "" : html`<div class="empty">${t("This dashboard is empty. Edit it and add widgets.")}</div>`}`.s;
     bind();
     v.onclick = e => {
+      const cp = e.target.closest("[data-cp]");
+      if (cp) { e.preventDefault(); navigator.clipboard?.writeText(cp.dataset.cp).then(() => toast(t("Copied"))); return }
       const g = e.target.closest("[data-go]");
       if (!g || edit || e.target.closest(".dwc")) return;
       const k = g.dataset.go;
@@ -260,11 +597,29 @@ NODE.pages.overview = async v => {
   const choose = id => { cur = list.find(d => d.id === id); NODE.F.dash = id; try { localStorage.setItem("node.dash", id) } catch { } draw() };
   const bind = () => {
     $("#dsel", v).onchange = e => choose(+e.target.value);
+    $("#dslide", v)?.addEventListener("click", openSlideMode);
+    $("#ovLive", v)?.addEventListener("click", e => { if (!edit && e.target.id !== "ovRetry") tickAll() });
+    $("#ovRetry", v)?.addEventListener("click", e => { e.stopPropagation(); tickAll() });
     $("#dedit", v)?.addEventListener("click", () => { edit = true; draft = JSON.parse(JSON.stringify(cur.widgets)); clearInterval(NODE.timer); draw() });
     $("#dcan", v)?.addEventListener("click", () => { edit = false; draft = null; draw(); every(15, tickAll) });
     $("#dsave", v)?.addEventListener("click", async () => { try { await api("/dashboards/" + cur.id, { method: "PUT", body: { name: cur.name, mode: cur.mode, widgets: draft } }); cur.widgets = draft; edit = false; draft = null; toast(t("Saved")); draw(); every(15, tickAll) } catch (e) { fail(e) } });
-    $("#dadd", v)?.addEventListener("click", () => { const m = modal(html`<h3>${t("Add widget")}</h3><div class="grid g2" style="margin-top:10px">${Object.entries(WID).map(([k, T]) => html`<button class="btn" data-k="${k}" style="flex-direction:column;align-items:flex-start;height:auto;padding:10px 12px;white-space:normal"><b>${t(T.name)}</b><span class="mute sm">${t(T.desc)}</span></button>`)}</div>`);
-      $$("[data-k]", m).forEach(b => b.onclick = () => { const T = WID[b.dataset.k]; draft.push({ id: draft.length + 1, type: b.dataset.k, w: T.w, h: T.h, cfg: {} }); m.remove(); draw(); if (T.cfg) cfgModal(draft.length - 1) }) });
+    $("#dadd", v)?.addEventListener("click", () => {
+      const m = NODE.drawer(html`<div class="row" style="margin-bottom:10px"><h3 style="margin:0">${t("Add widget")}</h3><button type="button" class="btn sm right" data-act="closeModal">${ic("close")}</button></div>
+        <input type="search" id="wpQ" placeholder="${t("Search widgets: traffic, cpu, map, alerts…")}" style="width:100%;margin-bottom:12px">
+        <div id="wpList"></div>`);
+      const renderPicker = qStr => {
+        const ql = (qStr || "").trim().toLowerCase();
+        const sections = WID_CATS.map(cat => {
+          const items = cat.keys.filter(k => WID[k]).filter(k => !ql || `${WID[k].name} ${t(WID[k].name)} ${WID[k].desc} ${t(WID[k].desc)} ${cat.name}`.toLowerCase().includes(ql));
+          if (!items.length) return "";
+          return html`<div class="wp-cat"><h4>${cat.name}</h4><div class="wp-grid">${items.map(k => { const T = WID[k]; return html`<button type="button" class="wp-item" data-k="${k}"><div class="wp-top"><b>${t(T.name)}</b><span class="mono wp-sz">${T.w}×${T.h || "auto"}</span></div><span class="mute sm">${t(T.desc)}</span></button>` })}</div></div>`.s;
+        }).filter(Boolean).join("");
+        $("#wpList", m).innerHTML = sections || `<div class="empty">${esc(t("No matching widgets"))}</div>`;
+        $$("[data-k]", m).forEach(b => b.onclick = () => { const T = WID[b.dataset.k]; draft.push({ id: draft.length + 1, type: b.dataset.k, w: T.w, h: T.h, cfg: {} }); m.remove(); draw(); if (T.cfg) cfgModal(draft.length - 1) });
+      };
+      renderPicker("");
+      $("#wpQ", m).oninput = e => renderPicker(e.target.value);
+    });
     $("#dset", v)?.addEventListener("click", () => { const m = modal(html`<h3>${t("Dashboard settings")}</h3><form id="ds" style="margin-top:10px">${fld("name", t("Name"), cur.name, "text", "required")}
       <label class="f"><span>${t("Shown for")}</span><select name="mode" style="width:100%">${[["site", t("a chosen site")], ["all", t("all sites")], ["any", t("both")]].map(([k, l]) => html`<option value="${k}" ${k === cur.mode ? "selected" : ""}>${l}</option>`)}</select></label>
       <div class="row" style="justify-content:flex-end;flex-wrap:wrap">${list.length > 1 ? html`<button type="button" class="btn dng" id="ddel" style="margin-right:auto">${t("Delete dashboard")}</button>` : ""}<button type="button" class="btn" id="drst">${t("Reset Layout")}</button><button type="button" class="btn" data-act="closeModal">${t("Cancel")}</button><button class="btn pri">${t("Apply")}</button></div></form>`);
@@ -315,6 +670,14 @@ NODE.pages.overview = async v => {
     ]);
     setLiveState(okCount > 0 || errCount === 0);
   };
+  if (NODE._ovKey) document.removeEventListener("keydown", NODE._ovKey);
+  NODE._ovKey = e => {
+    if (!v.isConnected) { document.removeEventListener("keydown", NODE._ovKey); NODE._ovKey = null; return }
+    if (e.ctrlKey || e.metaKey || e.altKey || edit || $(".modal") || document.body.classList.contains("ov-slide-open")) return;
+    if (e.target?.matches("input,select,textarea,[contenteditable]")) return;
+    if ((e.key || "").toLowerCase() === "f") { e.preventDefault(); openSlideMode() }
+  };
+  document.addEventListener("keydown", NODE._ovKey);
   await draw(); every(15, tickAll);
 };
 
@@ -334,4 +697,7 @@ Object.assign(NODE.ID, {
 Object.assign(NODE.ID, { "Up 99% or more": "Aktif 99% atau lebih", "below 95%": "di bawah 95%", "Size = number of devices, red ring = some are down": "Ukuran = jumlah perangkat, cincin merah = ada yang mati", "availability": "ketersediaan", "Site map": "Peta lokasi", "Sites with a router or firewall on a map, red when a device is down, amber with open alerts": "Lokasi dengan router atau firewall di peta, merah bila ada perangkat mati, kuning bila ada alert terbuka", "No site has coordinates yet. Set latitude and longitude in Sites.": "Belum ada lokasi yang punya koordinat. Isi lintang dan bujur di Sites.", "The map library could not be loaded": "Pustaka peta tidak dapat dimuat",
   "Clients online": "Klien online", "Clients per site": "Klien per lokasi", "clients online": "klien online", "Clients": "Klien", "Live": "Langsung", "Widgets refresh by themselves every 15 seconds": "Widget memuat ulang sendiri tiap 15 detik",
   "No core switch or router with SNMP at this site answers yet": "Belum ada core switch atau router ber-SNMP di lokasi ini yang menjawab", "No source yet": "Belum ada sumber", "No client data yet. Give the core switches an SNMP credential.": "Belum ada data klien. Beri core switch kredensial SNMP.",
-  "Monitored devices up": "Perangkat terpantau aktif", "PCs, phones and cameras connected to the site network, counted from the core switch ARP table": "PC, ponsel dan kamera yang tersambung ke jaringan lokasi, dihitung dari tabel ARP core switch", "Clients online, site by site": "Klien online, lokasi demi lokasi" });
+  "Monitored devices up": "Perangkat terpantau aktif", "PCs, phones and cameras connected to the site network, counted from the core switch ARP table": "PC, ponsel dan kamera yang tersambung ke jaringan lokasi, dihitung dari tabel ARP core switch", "Clients online, site by site": "Klien online, lokasi demi lokasi",
+  "Paused (Editing)": "Dijeda (Mode Edit)", "Retry": "Coba lagi", "active incidents": "insiden aktif", "more active alerts": "alert aktif lainnya", "View all in Alerts": "Lihat semua di Alerts",
+  "Copy phone": "Salin nomor", "Exit": "Keluar", "Slide duration": "Durasi slide", "Search widgets: traffic, cpu, map, alerts…": "Cari widget: traffic, cpu, map, alerts…",
+  "No matching widgets": "Tidak ada widget yang cocok", "removed": "dihapus", "View Down Devices": "Lihat Perangkat Down", "Investigate Alerts": "Investigasi Alert" });
