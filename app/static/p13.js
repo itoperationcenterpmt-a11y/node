@@ -121,7 +121,7 @@ const WID = {
     b.innerHTML = html`<div class="grid g3" style="gap:8px">
       <div class="kcard lnk" data-go="siem" data-f="{}"><span>${t("Events 24h")}</span><b>${num(s.events_24h)}</b></div>
       <div class="kcard lnk" data-go="siem" data-f='{"sev":"3"}'><span>${t("Serious")}</span><b style="color:${s.serious_24h ? "var(--amber)" : "var(--green)"}">${num(s.serious_24h)}</b></div>
-      <div class="kcard lnk" data-go="alerts" data-f='{"q":"siem"}'><span>${t("Open alerts")}</span><b style="color:${s.open_alerts ? "var(--red)" : "var(--green)"}">${num(s.open_alerts)}</b></div>
+      <div class="kcard lnk" data-go="soc" data-f="{}"><span>${t("Open alerts")}</span><b style="color:${s.open_alerts ? "var(--red)" : "var(--green)"}">${num(s.open_alerts)}</b></div>
     </div>`.s;
   } },
   apps_servers: { name: "Apps & Servers", desc: "Synthetic app checks and server agent status", w: 4, h: 0, site: 1, async draw(b, c) {

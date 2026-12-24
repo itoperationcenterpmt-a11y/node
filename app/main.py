@@ -417,7 +417,7 @@ def overview(site: str = "", u=R):
     for d in devs:
         if d["enabled"]:
             cnt[{"warn": "degraded"}.get(d["status"], d["status"]) if {"warn": "degraded"}.get(d["status"], d["status"]) in cnt else "unknown"] += 1
-    al = db.q("SELECT severity, count(*) n FROM alerts WHERE state<>'resolved' AND suppressed_by IS NULL AND (device_id = ANY(%s) OR device_id IS NULL) GROUP BY 1", (ids,))
+    al = db.q("SELECT severity, count(*) n FROM alerts WHERE state<>'resolved' AND kind<>'siem' AND suppressed_by IS NULL AND (device_id = ANY(%s) OR device_id IS NULL) GROUP BY 1", (ids,))
     hs = insight.health_scores()
     scores = [hs[i] for i in ids if i in hs]
     avg = lambda k: (db.q1("SELECT avg(v) a FROM (SELECT DISTINCT ON (device_id) value v FROM metrics WHERE key=%s AND device_id = ANY(%s) AND ts > now()-interval '15 minutes' ORDER BY device_id, ts DESC) x", (k, ids)) or {}).get("a")
@@ -435,7 +435,7 @@ def overview(site: str = "", u=R):
             "cpu_avg": avg("cpu"), "mem_avg": avg("mem"), "avail_24h": avail, "traffic": [{"t": r["t"].isoformat(), "v": r["v"]} for r in traffic],
             "top_cpu": top, "sites": [r["site"] for r in db.q("SELECT site FROM (SELECT name AS site FROM sites WHERE name<>'' UNION SELECT site FROM devices WHERE site<>'' UNION SELECT site FROM subnets WHERE site<>'') x ORDER BY 1") if not scoped(u) or r["site"] == scoped(u)],
             "insights": db.q("SELECT i.id,i.kind,i.severity,i.title,i.device_id,i.detail,i.last_seen,d.name device FROM insights i LEFT JOIN devices d ON d.id=i.device_id WHERE i.active AND (i.device_id = ANY(%s) OR (i.device_id IS NULL AND %s)) ORDER BY CASE i.severity WHEN 'critical' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END, i.last_seen DESC LIMIT 5", (ids, not site)),
-            "recent_alerts": db.q("SELECT a.id,a.code,a.severity,a.title,a.state,a.opened_at,a.analysis,a.suppressed_by,d.name device FROM alerts a LEFT JOIN devices d ON d.id=a.device_id WHERE a.state<>'resolved' AND a.suppressed_by IS NULL AND a.device_id = ANY(%s) ORDER BY a.opened_at DESC LIMIT 6", (ids,))}
+            "recent_alerts": db.q("SELECT a.id,a.code,a.severity,a.title,a.state,a.opened_at,a.analysis,a.suppressed_by,d.name device FROM alerts a LEFT JOIN devices d ON d.id=a.device_id WHERE a.state<>'resolved' AND a.kind<>'siem' AND a.suppressed_by IS NULL AND a.device_id = ANY(%s) ORDER BY a.opened_at DESC LIMIT 6", (ids,))}
 
 
 # ---------- devices ----------
@@ -828,7 +828,7 @@ def job(jid: str, u=R):
 @api.get("/alerts")
 def alerts(state: str = "active", limit: int = 200, u=R):
     w = {"active": "a.state<>'resolved'", "resolved": "a.state='resolved'", "all": "true"}.get(state, "true")
-    rows = db.q(f"SELECT a.*, d.name device, d.site FROM alerts a LEFT JOIN devices d ON d.id=a.device_id WHERE {w} ORDER BY (a.state='resolved'), a.opened_at DESC LIMIT %s", (min(limit, 500),))
+    rows = db.q(f"SELECT a.*, d.name device, d.site FROM alerts a LEFT JOIN devices d ON d.id=a.device_id WHERE {w} AND a.kind<>'siem' ORDER BY (a.state='resolved'), a.opened_at DESC LIMIT %s", (min(limit, 500),))
     own = scoped(u)
     return [r for r in rows if r["site"] == own] if own else rows
 

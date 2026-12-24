@@ -247,6 +247,7 @@ def rules():
 
 
 def evaluate(ev: dict, dev, hits):
+    """Count SIEM rule matches for SIEM Logs / Detection Rules without opening NOC alerts (handled in SOC)."""
     text = f"{ev['app']} {ev['message']}"
     for r in rules():
         if r["max_sev"] is not None and ev["severity"] > r["max_sev"]:
@@ -254,19 +255,6 @@ def evaluate(ev: dict, dev, hits):
         if r["pattern"] and not ((r["rx"].search(text)) if r["rx"] else r["pattern"].lower() in text.lower()):
             continue
         hits[r["id"]] += 1  # written once per batch: a log flood must not become a database flood
-        if not dev:
-            continue  # only registered devices can open alerts; avoids unbounded _hist growth from spoofed UDP
-        key, now = (r["id"], dev["id"]), time.monotonic()
-        if len(_hist) > 50_000 and key not in _hist:
-            for k in [k for k, dq in list(_hist.items()) if not dq or now - dq[-1] > 3600]:
-                _hist.pop(k, None)
-        h = _hist[key]
-        h.append(now)
-        while h and now - h[0] > r["window_s"]:
-            h.popleft()
-        if len(h) >= r["threshold"]:
-            n = len(h)
-            alerting.open_alert(dev, "siem", r["alert_sev"], f"{r['name']}" + (f" ({n} in {r['window_s']}s)" if r["threshold"] > 1 else "") + f": {ev['message'][:140]}", f"siem:{r['id']}:{dev['id']}", n)
 
 
 def process(batch):
@@ -303,7 +291,6 @@ def process(batch):
 
 
 def writer():
-    last = 0
     while True:
         batch = []
         try:
@@ -315,24 +302,20 @@ def writer():
         try:
             if batch:
                 process(batch)
-            if time.time() - last > 60:
-                last = time.time()
-                volume_spikes()
-                alerting.resolve_stale("siem:", 900)  # quiet for 15 minutes: the problem stopped
         except Exception:
             log.warning("SIEM writer: %s", traceback.format_exc())
 
 
 def volume_spikes():
-    """A registered device that suddenly sends several times its usual log volume is worth a look even when no rule matched."""
-    for r in db.q("""SELECT device_id, count(*) FILTER (WHERE ts >= now() - interval '5 minutes') cur, count(*) FILTER (WHERE ts < now() - interval '5 minutes') / 11.0 base
-                     FROM events WHERE device_id IS NOT NULL AND ts >= now() - interval '65 minutes' GROUP BY 1"""):
-        if r["cur"] >= 100 and r["cur"] > 5 * max(float(r["base"]), 1):
-            d = db.q1("SELECT * FROM devices WHERE id=%s", (r["device_id"],))
-            alerting.open_alert(d, "siem", "warning", f"Log volume from {d['name']} is {r['cur'] / max(float(r['base']), 1):.0f}x its usual level ({r['cur']} events in 5 minutes)", f"siem:spike:{d['id']}", r["cur"])
+    """Disabled: SIEM/security log notifications are handled in SOC rather than NOC Alerts."""
+    return
 
 
 def start():
+    try:
+        db.ex("UPDATE alerts SET state='resolved', resolved_at=now(), updated_at=now() WHERE kind='siem' AND state<>'resolved'")
+    except Exception:
+        log.warning("Failed to clear legacy SIEM alerts: %s", traceback.format_exc())
     threading.Thread(target=writer, name="siem", daemon=True).start()
 
 
