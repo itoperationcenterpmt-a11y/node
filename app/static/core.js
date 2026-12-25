@@ -446,7 +446,6 @@ function render() {
     <div class="main"><header class="top"><h1 id="ttl"></h1><span class="sp"></span>
       <select id="rng" aria-label="${t("Time range")}" hidden>${RANGES.map(([m, l]) => html`<option value="${m}" ${m === NODE.range ? "selected" : ""}>${l}</option>`)}</select><select id="site" aria-label="${t("Site")}" class="hide-sm"></select>
       <a class="btn sm bell" href="#/alerts" title="${t("Alerts")}">${ic("bell")}<b class="bd hide" id="bd3"></b></a>
-      <button class="btn sm hide-sm" data-act="wallboard" title="${t("NOC Wallboard / TV Mode")}">${ic("tv")}</button>
       <button class="btn sm" data-act="theme" title="${t("Theme")}">${ic(document.documentElement.dataset.theme === "light" ? "moon" : "sun")}</button>
       <div class="dd"><button class="uchip" id="ubtn" type="button"><span class="av">${initials}</span><span class="ut"><b>${S.user.full_name || S.user.username}</b><span>${S.user.role_label || t(S.user.role)}</span></span></button>
         <div class="ddm" id="umenu" hidden>
@@ -624,21 +623,6 @@ NODE.ACT.twofa = async () => {
   };
 };
 NODE.ACT.closeModal = closeModal;
-NODE.ACT.wallboard = () => {
-  const on = document.body.classList.toggle("wallboard");
-  $("#wbBar")?.remove();
-  $("#wbTop")?.remove();
-  if (on) {
-    const top = document.createElement("div"); top.id = "wbTop"; top.className = "wb-top";
-    top.innerHTML = `<div class="row"><b class="wb-brand">${esc(S.boot?.org_name || "Pelindo Multi Terminal")}</b><span class="mute">·</span><span>NOC Wallboard</span><span class="ov-ctx-chip">${esc(S.site || "All Sites")}</span></div><div class="row"><span class="clk" id="wbClk"></span><button class="btn sm" id="wbAl">${_alarmOn ? "🔔 Alarm ON" : "🔕 Alarm OFF"}</button><button class="btn sm pri" id="wbEx">✕ Exit TV</button></div>`;
-    document.body.prepend(top);
-    $("#wbAl", top).onclick = e => { _alarmOn = !_alarmOn; e.target.textContent = _alarmOn ? "🔔 Alarm ON" : "🔕 Alarm OFF"; if (_alarmOn) _beep() };
-    $("#wbEx", top).onclick = () => NODE.ACT.wallboard();
-    document.documentElement.requestFullscreen?.().catch(() => { });
-  } else {
-    if (document.fullscreenElement) document.exitFullscreen?.().catch(() => { });
-  }
-};
 NODE.ACT.cmdp = async () => {
   if (!S.user || $(".cmdp")) return;
   const m = modal(html`<div class="cmdp-in"><input id="cq" placeholder="${t("Jump to page, device, IP or site…")}" autocomplete="off"><kbd style="font-family:var(--f-mono);font-size:11px;color:var(--mute)">ESC</kbd></div><div class="cmdp-list" id="cl"></div>`);
@@ -673,7 +657,6 @@ NODE.ACT.cmdp = async () => {
 };
 document.addEventListener("keydown", e => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); NODE.ACT.cmdp() }
-  else if (e.key === "Escape" && document.body.classList.contains("wallboard") && !$$(".modal").length) { NODE.ACT.wallboard() }
 });
 NODE.ACT.more = () => {
   const ex = NAV.filter(n => !BOTTOM.includes(n[0]) && entryOk(n));
