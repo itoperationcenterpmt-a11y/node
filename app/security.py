@@ -294,6 +294,7 @@ def user_from_request(request: Request):
 # API groups that belong to a menu. A role without any of the listed menus is refused by the server too, not only hidden in the UI.
 # Shared look-up data (devices, sites, alerts, ...) is used by many pages and stays open to every role.
 _MENU_GUARD = (
+    ("/checks", ("checks",)), ("/epp", ("epp",)),
     ("/soc/analyst", ("socanalyst", "soc", "siem")), ("/soc", ("soc", "socanalyst", "siem")), ("/siem/rules", ("siemrules", "siem")), ("/siem", ("siem", "siemrules")),
     ("/ssh/sessions", ("sshlog", "ssh")), ("/desktop", ("desktop",)), ("/remote/exec", ("remote", "ssh")), ("/config/push", ("configure",)), ("/config/search", ("configure",)),
     ("/config/snapshots", ("configure", "ssh")), ("/config/diff", ("configure", "ssh")), ("/config/templates", ("configure",)), ("/config/rules", ("configure",)), ("/config/jobs", ("configure",)),

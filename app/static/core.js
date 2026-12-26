@@ -275,9 +275,9 @@ const TABS = {
   alerts: [["alerts", "Active Alerts"], ["insights", "Insights"], ["maintenance", "Maintenance"]],
   devices: [["devices", "Devices"], ["servers", "Servers"], ["apps", "Applications"], ["discovery", "Discovery"]],
   network: [["geomap", "Branch Map"], ["topology", "Topology"], ["ifaces", "Interfaces"], ["traffic", "Traffic"], ["clients", "Clients"], ["wifi", "Wireless"]],
-  security: [["soc", "SOC Monitoring"], ["socanalyst", "Threat Analyst"], ["siem", "Event Logs"], ["siemrules", "Detection Rules"]],
+  security: [["soc", "SOC Monitoring"], ["socanalyst", "Threat Analyst"], ["epp", "Endpoint Protection"], ["siem", "Event Logs"], ["siemrules", "Detection Rules"]],
   access: [["ssh", "SSH Console"], ["desktop", "Remote Desktop"], ["remote", "Network Tools"], ["sshlog", "Session Audit"]],
-  shift: [["handover", "Handover"], ["duty", "Duty Roster"], ["people", "Personnel"]],
+  shift: [["handover", "Handover"], ["checks", "Daily Checks"], ["people", "Personnel"]],
   sites: [["sites", "Sites"], ["ipam", "IPAM"], ["cmdb", "CMDB"], ["services", "Services"], ["import", "Data Import"]],
   reports: [["reports", "Reports"], ["sla", "SLA Compliance"]],
 };
@@ -287,7 +287,7 @@ const tabOk = x => menuOk(x[0]) && (x[0] !== "import" || S.user.role === "admin"
 const pagesOf = n => TABS[n[0]] ? TABS[n[0]].map(x => x[0]) : [n[3]];
 const entryOk = n => n[0] === "admin" ? S.user.role === "admin" : pagesOf(n).some(menuOk);
 const homeOf = n => pagesOf(n).find(menuOk) || n[3];
-const navOf = p => p === "device" ? "devices" : p === "map" ? "network" : (p === "utilities" || p === "reference") ? "access" : Object.keys(TABS).find(k => TABS[k].some(x => x[0] === p)) || p;
+const navOf = p => p === "duty" ? "shift" : p === "device" ? "devices" : p === "map" ? "network" : (p === "utilities" || p === "reference") ? "access" : Object.keys(TABS).find(k => TABS[k].some(x => x[0] === p)) || p;
 /* device classes: category -> roles, default service port that proves a device is alive when it drops ping */
 const CATS = { network: ["interchange", "edge", "management", "core", "distribution", "gate", "access", "firewall", "router", "ap", "other"], pc: ["pc", "server"], cctv: ["camera", "nvr"], iot: ["sensor", "gateway", "controller"], other: ["other"] };
 const CAT_PORT = { pc: 3389, cctv: 554, iot: 1883 };

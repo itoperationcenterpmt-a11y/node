@@ -6,7 +6,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
-from . import alerting, analyzer, backup as app_backup, bulk, chatops, clients, cmdb, dashboards, config, configure, db, desktop, discovery, duty, feed, flow, i18n, ifaces, importer, insight, integrations, ipam, logdaily, maint, mine, monitor, people, portinfo, sites, reports, netutil, notify, poller, security, seed, settings, siem, snmp, soc, ssh, sso, topology
+from . import alerting, analyzer, backup as app_backup, bulk, chatops, checks, clients, cmdb, dashboards, config, configure, db, desktop, discovery, duty, feed, flow, i18n, ifaces, importer, insight, integrations, ipam, logdaily, maint, mine, monitor, people, portinfo, sites, reports, netutil, notify, poller, security, seed, settings, siem, snmp, soc, ssh, sso, trendmicro, topology
 from .security import audit, need
 
 STATIC = pathlib.Path(__file__).parent / "static"
@@ -41,6 +41,7 @@ async def lifespan(app):
     await asyncio.to_thread(configure.encrypt_legacy)
     await asyncio.to_thread(notify.encrypt_legacy)
     duty.seed()
+    checks.seed()
     people.seed()
     siem.seed()
     dashboards.seed()
@@ -1795,7 +1796,7 @@ async def terminal(ws: WebSocket, did: int, proto: str = "ssh"):
 
 
 app.websocket("/ws/desktop")(desktop.ws_desktop)
-for r_ in (analyzer.router, chatops.router, sso.router, ipam.router, duty.router, desktop.router, people.router, feed.router, reports.router, importer.router, app_backup.router, cmdb.router, siem.router, soc.router, logdaily.router, flow.router, monitor.router, maint.router, bulk.router, sites.router, ifaces.router, dashboards.router, clients.router, integrations.router, mine.router):
+for r_ in (analyzer.router, chatops.router, sso.router, ipam.router, duty.router, checks.router, trendmicro.router, desktop.router, people.router, feed.router, reports.router, importer.router, app_backup.router, cmdb.router, siem.router, soc.router, logdaily.router, flow.router, monitor.router, maint.router, bulk.router, sites.router, ifaces.router, dashboards.router, clients.router, integrations.router, mine.router):
     api.include_router(r_)
 app.include_router(api, prefix="/api")
 app.include_router(api, prefix="/api/v1", include_in_schema=False)

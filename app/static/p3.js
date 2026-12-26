@@ -12,7 +12,7 @@ const diffHtml = lines => {
   return html`${lines.length ? html`<div class="cfg-diff-sum mono"><span class="is-add">+${add} added</span><span class="is-del">-${del} removed</span></div>` : ""}<pre class="out diff">${lines.length ? lines.map(l => html`<span class="${l.startsWith("+") && !l.startsWith("+++") ? "a" : l.startsWith("-") && !l.startsWith("---") ? "d" : l.startsWith("@@") ? "h" : ""}">${l}</span>\n`) : t("No differences")}</pre>`;
 };
 const tabBar = (list, cur) => html`<div class="tabs">${list.map(([k, l]) => html`<button data-t="${k}" class="${k === cur ? "on" : ""}">${t(l)}</button>`)}</div>`;
-const mlabel = m => t({ duty: "On duty", people: "Personnel", ssh: "SSH", remote: "Tools", ipam: "IPAM", cmdb: "CMDB assets", reference: "Reference", utilities: "Utilities", clients: "Clients", wifi: "Wi-Fi", ifaces: "Interfaces", sites: "Sites", maintenance: "Maintenance", map: "Service map", services: "CMDB services", apps: "Applications", servers: "Servers", traffic: "Traffic", siem: "Security events", siemrules: "Security rules" }[m] || m.charAt(0).toUpperCase() + m.slice(1));
+const mlabel = m => t({ checks: "Daily Checks", people: "Personnel", ssh: "SSH", remote: "Tools", ipam: "IPAM", cmdb: "CMDB assets", reference: "Reference", utilities: "Utilities", clients: "Clients", wifi: "Wi-Fi", ifaces: "Interfaces", sites: "Sites", maintenance: "Maintenance", map: "Service map", services: "CMDB services", apps: "Applications", servers: "Servers", traffic: "Traffic", siem: "Security events", siemrules: "Security rules" }[m] || m.charAt(0).toUpperCase() + m.slice(1));
 const BUILTIN = ["name", "ip", "site", "vendor", "model"];
 
 NODE.pages.configure = async (v, r) => {

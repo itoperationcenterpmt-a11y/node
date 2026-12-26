@@ -369,3 +369,13 @@ CREATE TABLE IF NOT EXISTS port_hints (device_id int NOT NULL REFERENCES devices
 -- descriptions that were cut at the first line kept a stray quote, and the software line had been taken for the model
 UPDATE devices SET sys_descr=ltrim(sys_descr,'"') WHERE sys_descr LIKE '"%';
 UPDATE devices SET model='' WHERE model LIKE '%Comware Platform Software%';
+-- 2.6: daily checks of the shift
+CREATE TABLE IF NOT EXISTS check_items (id serial PRIMARY KEY, title text NOT NULL, hint text NOT NULL DEFAULT '', sort int NOT NULL DEFAULT 0, active boolean NOT NULL DEFAULT true);
+CREATE TABLE IF NOT EXISTS check_results (day date NOT NULL, shift text NOT NULL, item text NOT NULL, title text NOT NULL, status text NOT NULL CHECK (status IN ('ok','issue')), note text NOT NULL DEFAULT '',
+  by_user text NOT NULL, at timestamptz NOT NULL DEFAULT now(), figures jsonb NOT NULL DEFAULT '{}', PRIMARY KEY (day, shift, item));
+-- 2.6: endpoint protection (Trend Micro)
+CREATE TABLE IF NOT EXISTS ep_agents (src_id int NOT NULL REFERENCES integrations(id) ON DELETE CASCADE, id text NOT NULL, name text NOT NULL DEFAULT '', ip text NOT NULL DEFAULT '', os text NOT NULL DEFAULT '', type text NOT NULL DEFAULT '',
+  protection text NOT NULL DEFAULT 'unknown', sensor text NOT NULL DEFAULT '', version text NOT NULL DEFAULT '', update_state text NOT NULL DEFAULT '', policy text NOT NULL DEFAULT '', grp text NOT NULL DEFAULT '', last_seen timestamptz,
+  isolated boolean NOT NULL DEFAULT false, manager text NOT NULL DEFAULT '', site text NOT NULL DEFAULT '', PRIMARY KEY (src_id, id));
+CREATE TABLE IF NOT EXISTS ep_alerts (src_id int NOT NULL REFERENCES integrations(id) ON DELETE CASCADE, id text NOT NULL, title text NOT NULL, severity text NOT NULL, score int, status text NOT NULL DEFAULT '', open boolean NOT NULL DEFAULT true,
+  link text NOT NULL DEFAULT '', description text NOT NULL DEFAULT '', created_at timestamptz, updated_at timestamptz, endpoints jsonb NOT NULL DEFAULT '[]', site text NOT NULL DEFAULT '', PRIMARY KEY (src_id, id));

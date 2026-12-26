@@ -222,8 +222,8 @@ NODE.pages.desktop = async (v, r) => {
 NODE.pages.duty = async v => {
   const d = await api("/duty"), admin = S.user.role === "admin", sc = Object.fromEntries(d.shifts.map(s => [s.code, s]));
   const cell = (c, today) => c === d.rotation.off_code ? html`<td class="mute" style="text-align:center">${c}</td>` : html`<td style="text-align:center"><span class="chip c-${today && c === d.shift.code ? "up" : "unknown"}" title="${sc[c]?.name}">${c}</span></td>`;
-  v.innerHTML = html`<div class="bar"><a class="btn" href="#/people">‹ ${t("Personnel")}</a></div>
-    ${admin ? html`<form id="dc" class="card" style="margin-top:14px"><div class="hd"><h3>${t("Edit roster")}</h3></div><p class="mute sm">${t("Same model as ITOC Dashboard: shifts by start hour, teams with a rotation offset, one repeating pattern.")}</p>
+  v.innerHTML = html`<div class="bar"><a class="btn" href="#/checks">${ic("prev")}${t("Daily Checks")}</a></div>
+    ${admin ? html`<form id="dc" class="card" style="margin-top:14px"><div class="hd"><h3>${t("Shift setup")}</h3></div><p class="mute sm">${t("Same model as ITOC Dashboard: shifts by start hour, teams with a rotation offset, one repeating pattern.")}</p>
       <label class="f"><span>${t("Shifts, one per line: no,code,name,start hour")}</span><textarea name="shifts" class="mono" style="min-height:70px">${d.shifts.map(s => [s.no, s.code, s.name, s.start_hour].join(",")).join("\n")}</textarea></label>
       <label class="f"><span>${t("Teams, one per line: code,label,rotation offset")}</span><textarea name="teams" class="mono" style="min-height:90px">${d.teams.map(x => [x.code, x.label, x.rotation_offset].join(",")).join("\n")}</textarea></label>
       <div class="grid g3">${fld("pattern", t("Pattern"), d.rotation.pattern)}${fld("anchor", t("Anchor date"), d.rotation.anchor, "date")}${fld("team_step", t("Days shifted per offset"), d.rotation.team_step, "number")}${fld("off_code", t("Off code"), d.rotation.off_code)}${fld("tz_offset", t("Time zone (hours from UTC)"), d.rotation.tz_offset, "number", 'step="0.5"')}</div><button class="btn pri">${t("Save")}</button></form>` : ""}`.s;

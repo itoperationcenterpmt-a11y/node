@@ -1,30 +1,33 @@
 """Outside systems that NODE reads from (and, for Wi-Fi, can act on), set up under Admin, Integrations. Passwords and API keys are stored encrypted and never shown again.
   panorama: pulls the system, config and threat logs of Panorama (or a single firewall) through the PAN-OS XML API into the SIEM. Syslog is still the better way for high volume logs.
-  ruckus:   Ruckus SmartZone (vSZ) public REST API: access points and connected Wi-Fi clients, with a disconnect action."""
+  ruckus:   Ruckus SmartZone (vSZ) public REST API: access points and connected Wi-Fi clients, with a disconnect action.
+  trend_v1, trend_apex: Trend Micro endpoint protection, see trendmicro.py."""
 import datetime as dt, json, re, ssl, threading, time, traceback, urllib.error, urllib.parse, urllib.request
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
-from . import config, db, netutil, security, siem, soc
+from . import config, db, netutil, security, siem, soc, trendmicro
 from .security import audit, need
 
 log = config.log
 router = APIRouter()
 A, O, R = Depends(need("admin")), Depends(need("operator")), Depends(need("viewer"))
-KINDS = ("panorama", "ruckus")
+KINDS = ("panorama", "ruckus") + trendmicro.KINDS
 PAN_LOGS = ("system", "config", "threat", "traffic", "url", "globalprotect")
 SEV = {"critical": 2, "high": 3, "medium": 4, "low": 5, "informational": 6}
 _run = threading.Lock()
 
 
-def _open(method, url, body=None, verify=True, timeout=40):
+def _open(method, url, body=None, verify=True, timeout=40, headers=None):
     ctx = ssl.create_default_context()
     if not verify:
         ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(url, data=data, method=method, headers={"Content-Type": "application/json", "Accept": "application/json, application/xml"})
+    for k, v in (headers or {}).items():
+        req.add_unredirected_header(k, v)  # a key must not travel along when the server redirects elsewhere
     try:
         with netutil.safe_urlopen(req, timeout=timeout, context=ctx) as r:
             return r.status, r.read(64 * 1024 * 1024)
@@ -364,8 +367,8 @@ def sync_one(src):
     try:
         sec, ok = _secret_safe(src)
         if not ok:
-            raise RuntimeError("Stored credentials cannot be decrypted (APP_SECRET changed). Please re-enter Password or API Key in Configure Panorama and Save.")
-        msg = pan_sync(src, sec) if src["kind"] == "panorama" else vsz_sync(src, sec)
+            raise RuntimeError("Stored credentials cannot be decrypted (APP_SECRET changed). Please re-enter the password or API key under Administration, Integrations and Save.")
+        msg = pan_sync(src, sec) if src["kind"] == "panorama" else trendmicro.sync(src, sec) if src["kind"] in trendmicro.KINDS else vsz_sync(src, sec)
         detail = f"{msg} in {time.time() - t0:.1f} s".replace("\x00", "")
         db.ex("UPDATE integrations SET last_ok=true, last_at=now(), last_detail=%s WHERE id=%s", (detail, src["id"]))
         if src["kind"] == "panorama" and (db.q1("SELECT cursor FROM integrations WHERE id=%s", (src["id"],)) or {}).get("cursor", {}).get("more"):
@@ -424,7 +427,7 @@ def _public(r):
 
 def _check(b: IntegIn):
     if b.kind not in KINDS or not b.name.strip() or not b.url.strip() or not 1 <= b.interval_min <= 1440:
-        raise HTTPException(400, "A name, an address, a kind (panorama or ruckus) and an interval of 1 to 1440 minutes are required")
+        raise HTTPException(400, "A name, an address, a kind (panorama, ruckus, trend_v1 or trend_apex) and an interval of 1 to 1440 minutes are required")
     if any(x not in PAN_LOGS for x in b.logs):
         raise HTTPException(400, "Log types are system, config, threat, traffic, url, and globalprotect")
 
@@ -486,6 +489,8 @@ def test(iid: int, u=A):
             return {"ok": False, "detail": "Stored credentials cannot be decrypted (APP_SECRET changed). Please re-enter Password or API Key and Save."}
         if src["kind"] == "panorama":
             return {"ok": True, "detail": pan_info(src, sec)}
+        if src["kind"] in trendmicro.KINDS:
+            return {"ok": True, "detail": trendmicro.test(src, sec)}
         ver, ticket = vsz_login(src, sec)
         vsz_logout(src, ver, ticket)
         return {"ok": True, "detail": f"Logged in to the vSZ API {ver}"}

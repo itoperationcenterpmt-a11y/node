@@ -25,14 +25,15 @@ NODE.pages.wifi = async v => {
 
 /* ================= Admin, Data sources ================= */
 NODE.adminSources = async el => {
-  const KIND = { panorama: "Palo Alto Panorama / firewall (API logs into Security)", ruckus: "Ruckus SmartZone vSZ (access points and Wi-Fi clients)" };
+  const KIND = { panorama: "Palo Alto Panorama / firewall (API logs into Security)", ruckus: "Ruckus SmartZone vSZ (access points and Wi-Fi clients)", trend_v1: "Trend Micro Vision One (endpoints and alerts)", trend_apex: "Trend Micro Apex Central (on premises, agents)" };
+  const SHORT = { panorama: "Palo Alto Panorama", ruckus: "Ruckus SmartZone", trend_v1: "Trend Vision One", trend_apex: "Trend Apex Central" };
   const draw = async () => {
     const rows = await api("/integrations");
     el.innerHTML = html`<p class="mute sm">${t("NODE reads these systems through their API. Passwords are stored encrypted and are never shown again. Panorama logs arrive in Security events. Syslog stays the better way for high-volume traffic logs.")}</p>
       <div class="bar"><button class="btn pri" data-e="">${ic("plus")}${t("Add data source")}</button></div>
-      <div class="tw"><table class="dtab"><thead><tr><th>${t("Name")}</th><th class="c2">${t("Type")}</th><th>${t("Status")}</th><th class="c3">${t("Last run")}</th><th></th></tr></thead><tbody>${rows.map(r => html`<tr><td><b>${r.name}</b><div class="mute sm mono">${r.url}</div></td><td class="c2">${r.kind}</td>
+      <div class="tw"><table class="dtab"><thead><tr><th>${t("Name")}</th><th class="c2">${t("Type")}</th><th>${t("Status")}</th><th class="c3">${t("Last run")}</th><th></th></tr></thead><tbody>${rows.map(r => html`<tr><td><b>${r.name}</b><div class="mute sm mono">${r.url}</div></td><td class="c2">${SHORT[r.kind] || r.kind}</td>
         <td>${!r.enabled ? chip("unknown", t("disabled")) : r.last_ok == null ? chip("unknown", t("not run yet")) : r.last_ok ? chip("up", "OK") : chip("down", t("Failed"))}<div class="mute sm">${r.last_detail || ""}</div></td><td class="c3 sm">${ago(r.last_at)}</td>
-        <td class="nowrap"><button class="btn sm" data-t="${r.id}">${t("Test")}</button><button class="btn sm" data-s="${r.id}">${t("Run now")}</button><button class="btn sm" data-e="${r.id}">${t("Edit")}</button></td></tr>`)}</tbody></table></div>
+        <td class="nowrap"><div class="row acts"><button class="btn sm" data-t="${r.id}">${t("Test")}</button><button class="btn sm" data-s="${r.id}">${t("Run now")}</button><button class="btn sm" data-e="${r.id}">${t("Edit")}</button></div></td></tr>`)}</tbody></table></div>
       ${rows.length ? "" : html`<div class="empty">${t("No data source yet")}</div>`}`.s;
     $$("[data-t]", el).forEach(b => b.onclick = async () => { b.disabled = true; try { const r = await post(`/integrations/${b.dataset.t}/test`); toast((r.ok ? "OK: " : "") + r.detail, !r.ok) } catch (e) { fail(e) } b.disabled = false });
     $$("[data-s]", el).forEach(b => b.onclick = async () => { b.disabled = true; try { const r = await post(`/integrations/${b.dataset.s}/sync`); toast(r.last_detail, !r.last_ok) } catch (e) { fail(e) } draw() });
@@ -41,12 +42,20 @@ NODE.adminSources = async el => {
   const form = r => {
     const m = modal(html`<h3>${r.id ? t("Edit data source") : t("Add data source")}</h3><form id="if" class="grid g2" style="margin-top:10px">${fld("name", t("Name"), r.name, "text", "required")}
       <label class="f"><span>${t("Type")}</span><select name="kind" style="width:100%">${Object.entries(KIND).map(([k, l]) => html`<option value="${k}" ${k === r.kind ? "selected" : ""}>${l}</option>`)}</select></label>
-      <label class="f" style="grid-column:1/-1"><span>${t("Address")} (https://host[:port])</span><input name="url" value="${r.url || ""}" required></label>${fld("user", t("User"), r.user)}${fld("password", r.has_secret ? t("Password (empty keeps the stored one)") : t("Password"), "", "password", 'autocomplete="new-password"')}
-      <label class="f" style="grid-column:1/-1"><span>${t("API key (Panorama, instead of user and password)")}</span><input name="api_key" type="password" autocomplete="new-password"></label>
-      ${fld("interval_min", t("Run every (minutes)"), r.interval_min, "number", 'min="1" max="1440"')}${fld("tz", t("Time zone of the Panorama logs"), r.tz || "Asia/Jakarta")}
-      <div class="f" style="grid-column:1/-1"><span>${t("Panorama logs")}</span><div class="row sm" style="flex-wrap:wrap">${["threat", "traffic", "url", "globalprotect", "system", "config"].map(k => html`<label class="row"><input type="checkbox" name="log_${k}" style="width:auto;min-height:auto" ${(r.logs || []).includes(k) ? "checked" : ""}> ${k}</label>`)}</div></div>
+      <label class="f" style="grid-column:1/-1"><span>${t("Address")} (https://host[:port])</span><input name="url" value="${r.url || ""}" required list="ifurl"><datalist id="ifurl"></datalist><small class="mute" id="ifhint"></small></label><div data-k="panorama ruckus trend_apex">${fld("user", t("User"), r.user)}</div><div data-k="panorama ruckus">${fld("password", r.has_secret ? t("Password (empty keeps the stored one)") : t("Password"), "", "password", 'autocomplete="new-password"')}</div>
+      <label class="f" data-k="panorama trend_v1 trend_apex" style="grid-column:1/-1"><span id="ifkey"></span><input name="api_key" type="password" autocomplete="new-password"></label>
+      ${fld("interval_min", t("Run every (minutes)"), r.interval_min, "number", 'min="1" max="1440"')}<div data-k="panorama">${fld("tz", t("Time zone of the Panorama logs"), r.tz || "Asia/Jakarta")}</div>
+      <div class="f" data-k="panorama" style="grid-column:1/-1"><span>${t("Panorama logs")}</span><div class="row sm" style="flex-wrap:wrap">${["threat", "traffic", "url", "globalprotect", "system", "config"].map(k => html`<label class="row"><input type="checkbox" name="log_${k}" style="width:auto;min-height:auto" ${(r.logs || []).includes(k) ? "checked" : ""}> ${k}</label>`)}</div></div>
       <label class="row sm"><input type="checkbox" name="verify_tls" style="width:auto;min-height:auto" ${r.verify_tls ? "checked" : ""}> ${t("Check the TLS certificate")}</label><label class="row sm"><input type="checkbox" name="enabled" style="width:auto;min-height:auto" ${r.enabled ? "checked" : ""}> ${t("Enabled")}</label>
       <div class="row" style="grid-column:1/-1;justify-content:flex-end">${r.id ? html`<button type="button" class="btn dng" id="idel" style="margin-right:auto">${t("Delete")}</button>` : ""}<button type="button" class="btn" data-act="closeModal">${t("Cancel")}</button><button class="btn pri">${t("Save")}</button></div></form>`);
+    const sync = () => { // each system asks for its own fields
+      const k = $("[name=kind]", m).value; $$("[data-k]", m).forEach(e => e.hidden = !e.dataset.k.split(" ").includes(k));
+      $("[name=user]", m).closest("label").querySelector("span").textContent = k === "trend_apex" ? t("Application ID") : t("User");
+      $("#ifkey", m).textContent = k === "panorama" ? t("API key (Panorama, instead of user and password)") : r.id && r.kind === k && r.has_secret ? t("API key (empty keeps the stored one)") : t("API key");
+      $("#ifurl", m).innerHTML = k === "trend_v1" ? ["api.xdr.trendmicro.com", "api.sg.xdr.trendmicro.com", "api.eu.xdr.trendmicro.com", "api.au.xdr.trendmicro.com", "api.in.xdr.trendmicro.com", "api.xdr.trendmicro.co.jp"].map(x => `<option value="https://${x}">`).join("") : "";
+      $("#ifhint", m).textContent = k === "trend_v1" ? t("Use the API address of your own region. The console shows it under Administration, API Keys.") : k === "trend_apex" ? t("The address of the Apex Central web console, for example https://apex.example.local") : "";
+    };
+    $("[name=kind]", m).onchange = sync; sync();
     $("#if", m).onsubmit = async e => { e.preventDefault(); const f = new FormData(e.target), b = { name: f.get("name"), kind: f.get("kind"), url: f.get("url"), user: f.get("user"), password: f.get("password"), api_key: f.get("api_key"), interval_min: +f.get("interval_min") || 5, tz: f.get("tz") || "Asia/Jakarta",
       verify_tls: f.has("verify_tls"), enabled: f.has("enabled"), logs: ["threat", "traffic", "url", "globalprotect", "system", "config"].filter(k => f.has("log_" + k)) };
       try { r.id ? await api("/integrations/" + r.id, { method: "PUT", body: b }) : await post("/integrations", b); m.remove(); toast(t("Saved")); draw() } catch (er) { fail(er) } };
@@ -63,3 +72,4 @@ Object.assign(NODE.ID, {
   "Password (empty keeps the stored one)": "Password (kosong = tetap yang tersimpan)", "API key (Panorama, instead of user and password)": "API key (Panorama, sebagai pengganti user dan password)", "Run every (minutes)": "Jalankan tiap (menit)", "Panorama logs": "Log Panorama", "Time zone of the Panorama logs": "Zona waktu log Panorama (log ditarik mulai awal bulan ini)", "Check the TLS certificate": "Periksa sertifikat TLS", "Enabled": "Aktif",
   "NODE reads these systems through their API. Passwords are stored encrypted and are never shown again. Panorama logs arrive in Security events. Syslog stays the better way for high-volume traffic logs.": "NODE membaca sistem ini lewat API-nya. Password disimpan terenkripsi dan tidak pernah ditampilkan lagi. Log Panorama masuk ke Security events. Syslog tetap lebih baik untuk log traffic bervolume besar.",
 });
+Object.assign(NODE.ID, { "Use the API address of your own region. The console shows it under Administration, API Keys.": "Pakai alamat API sesuai region Anda. Console menampilkannya di Administration, API Keys.", "The address of the Apex Central web console, for example https://apex.example.local": "Alamat web console Apex Central, misalnya https://apex.example.local" });
