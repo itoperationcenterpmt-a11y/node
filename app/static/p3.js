@@ -313,7 +313,7 @@ NODE.pages.configure = async (v, r) => {
         }
         const sum = $("#pSumBar", el);
         if (sum) {
-          sum.innerHTML = html`<b>${selDevs.length}</b> ${t("device(s) selected")}${selOs.length ? html` · <span class="mono">${selOs.join(", ")}</span>` : ""} · <span style="color:#2dd4bf">${t("Auto pre/post backup ON")}</span>`.s;
+          sum.innerHTML = html`<b>${selDevs.length}</b> ${t("device(s) selected")}${selOs.length ? html` · <span class="mono">${selOs.join(", ")}</span>` : ""} · <span style="color:var(--green)">${t("Auto pre/post backup ON")}</span>`.s;
         }
         syncSteps();
       };
@@ -379,15 +379,15 @@ NODE.pages.configure = async (v, r) => {
       el.innerHTML = html`
         <div class="cfg-kpis" style="grid-template-columns:repeat(3,minmax(0,1fr))">
           <div class="card cfg-kpi ${bad ? "is-warn" : "is-ok"}">
-            <div class="cfg-kpi-top"><span>${t("Failing Checks")}</span><div class="cfg-kpi-ic" style="background:${bad ? "rgba(239,68,68,.14);color:#f87171" : "rgba(45,212,191,.12);color:#2dd4bf"}">${raw('<svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg>')}</div></div>
+            <div class="cfg-kpi-top"><span>${t("Failing Checks")}</span><div class="cfg-kpi-ic" style="background:${bad ? "color-mix(in srgb,var(--red) 14%,transparent);color:var(--red)" : "color-mix(in srgb,var(--green) 12%,transparent);color:var(--green)"}">${raw('<svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/></svg>')}</div></div>
             <div class="cfg-kpi-bot"><b class="mono">${bad}<small> / ${rows.length}</small></b><span>${bad ? t("Policy violations found") : t("All checks passed")}</span></div>
           </div>
           <div class="card cfg-kpi ${drifted ? "is-warn" : "is-ok"}">
-            <div class="cfg-kpi-top"><span>${t("Config Drift")}</span><div class="cfg-kpi-ic" style="background:${drifted ? "rgba(249,115,67,.14);color:#f97343" : "rgba(45,212,191,.12);color:#2dd4bf"}">${raw('<svg viewBox="0 0 24 24"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>')}</div></div>
+            <div class="cfg-kpi-top"><span>${t("Config Drift")}</span><div class="cfg-kpi-ic" style="background:${drifted ? "color-mix(in srgb,var(--orange) 14%,transparent);color:var(--orange)" : "color-mix(in srgb,var(--green) 12%,transparent);color:var(--green)"}">${raw('<svg viewBox="0 0 24 24"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>')}</div></div>
             <div class="cfg-kpi-bot"><b class="mono">${drifted}<small> / ${drift.length}</small></b><span>${t("Golden baselines")}</span></div>
           </div>
           <div class="card cfg-kpi">
-            <div class="cfg-kpi-top"><span>${t("Active Audit Rules")}</span><div class="cfg-kpi-ic" style="background:rgba(96,165,250,.14);color:#60a5fa">${raw('<svg viewBox="0 0 24 24"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>')}</div></div>
+            <div class="cfg-kpi-top"><span>${t("Active Audit Rules")}</span><div class="cfg-kpi-ic" style="background:color-mix(in srgb,var(--cyan) 14%,transparent);color:var(--cyan)">${raw('<svg viewBox="0 0 24 24"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>')}</div></div>
             <div class="cfg-kpi-bot"><b class="mono">${rules.length}</b><button type="button" class="btn sm" id="cExpCsv">${ic("dl")}${t("Export CSV")}</button></div>
           </div>
         </div>

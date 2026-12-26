@@ -153,7 +153,7 @@ NODE.pages.siemrules = async v => {
     const rows = await api("/siem/rules");
     v.innerHTML = html`<div class="bar">${admin ? html`<button class="btn pri" data-r="">${ic("plus")}${t("Add rule")}</button>` : ""}<span class="mute sm">${t("A rule watches incoming events. When it matches enough times in its window, an alert with an error code opens on the registered device that sent them.")}</span></div>
       <div class="tw"><table><thead><tr><th>${t("Rule")}</th><th class="hide-sm">${t("Match")}</th><th>${t("Trigger")}</th><th>${t("Alert")}</th><th class="hide-sm">${t("Matches")}</th><th></th></tr></thead><tbody>
-      ${rows.map(r => html`<tr class="${r.enabled ? "" : "mute"}"><td><b>${r.name}</b><div class="mute sm">${r.tag}</div></td><td class="hide-sm mono sm" style="max-width:300px;word-break:break-all">${r.pattern || ""}${r.max_sev != null ? " severity ≤ " + r.max_sev : ""}</td>
+      ${rows.map(r => html`<tr class="${r.enabled ? "" : "mute"}"><td><b>${r.name}</b><div class="mute sm">${r.tag}</div></td><td class="hide-sm"><code class="pat">${r.pattern || ""}${r.max_sev != null ? " severity ≤ " + r.max_sev : ""}</code></td>
         <td class="sm">${r.threshold}× / ${r.window_s}s</td><td>${chip(r.alert_sev)}</td><td class="hide-sm sm">${num(r.hits)}${r.last_hit ? html`<div class="mute">${ago(r.last_hit)}</div>` : ""}</td><td>${admin ? html`<button class="btn sm" data-r="${r.id}">${t("Edit")}</button>` : ""}</td></tr>`)}</tbody></table></div>`.s;
     $$("[data-r]", v).forEach(b => b.onclick = () => form(rows.find(r => r.id == b.dataset.r)));
   };

@@ -95,14 +95,14 @@ const buildLandPaths = (rings, scopeKey) => {
 };
 
 const MAP_LINK_META = {
-  sdwan: { color: "#10b981", pill: "SD-WAN", name: "SD-WAN / WAN" },
-  data: { color: "#10b981", pill: "", name: "Data / MPLS" },
-  uplink: { color: "#22d3ee", pill: "UPLINK", name: "Uplink / Fiber" },
-  mgmt: { color: "#60a5fa", pill: "MGMT", name: "Management (MGMT)" },
-  backup: { color: "#f59e0b", pill: "BACKUP", name: "Backup / VSAT" },
+  sdwan: { color: "var(--green)", pill: "SD-WAN", name: "SD-WAN / WAN" },
+  data: { color: "var(--green)", pill: "", name: "Data / MPLS" },
+  uplink: { color: "var(--teal)", pill: "UPLINK", name: "Uplink / Fiber" },
+  mgmt: { color: "var(--cyan)", pill: "MGMT", name: "Management (MGMT)" },
+  backup: { color: "var(--amber)", pill: "BACKUP", name: "Backup / VSAT" },
 };
-const mapLinkColor = l => l.down ? "#ef4444" : (MAP_LINK_META[l.link_type] || MAP_LINK_META.sdwan).color;
-const mapSiteColor = s => s.down > 0 ? "#ef4444" : s.status === "degraded" ? "#f59e0b" : s.status === "up" ? "#10b981" : "#38bdf8";
+const mapLinkColor = l => l.down ? "var(--red)" : (MAP_LINK_META[l.link_type] || MAP_LINK_META.sdwan).color;
+const mapSiteColor = s => s.down > 0 ? "var(--red)" : s.status === "degraded" ? "var(--amber)" : s.status === "up" ? "var(--green)" : "var(--teal)";
 
 function mapCurve(a, b, idx = 0, total = 1, bendBias = 0, obstacles = [], clearR = 22, bounds = MAP_SCOPES.west.bounds) {
   const mx0 = (a[0] + b[0]) / 2, my0 = (a[1] + b[1]) / 2;
@@ -464,11 +464,11 @@ NODE.pages.geomap = async v => {
       <div class="tt-sub">${s.region || "Indonesia"} · <span class="mono">${Number(s.lat).toFixed(3)}, ${Number(s.lon).toFixed(3)}</span></div>
       <div class="tt-grid">
         <div><span>${t("Devices")}</span><b>${s.up}/${s.devices} UP</b></div>
-        <div><span>${t("Down")}</span><b style="color:${s.down ? "#f87171" : "inherit"}">${s.down}</b></div>
+        <div><span>${t("Down")}</span><b style="color:${s.down ? "var(--red)" : "inherit"}">${s.down}</b></div>
         <div><span>${t("Alerts")}</span><b>${s.alerts}</b></div>
         <div><span>${t("Availability")}</span><b>${avail}</b></div>
       </div>
-      ${s.down_devices?.length ? html`<div class="tt-lks">${s.down_devices.slice(0, 4).map(d => html`<div class="tt-lk"><i style="background:#ef4444"></i><span>${d.name}</span><b style="color:#f87171">${d.ip}</b></div>`)}${s.down_devices.length > 4 ? html`<div class="mute sm">+${s.down_devices.length - 4} ${t("more")}…</div>` : ""}</div>` : ""}
+      ${s.down_devices?.length ? html`<div class="tt-lks">${s.down_devices.slice(0, 4).map(d => html`<div class="tt-lk"><i style="background:var(--red)"></i><span>${d.name}</span><b style="color:var(--red)">${d.ip}</b></div>`)}${s.down_devices.length > 4 ? html`<div class="mute sm">+${s.down_devices.length - 4} ${t("more")}…</div>` : ""}</div>` : ""}
     `.s;
     tp.hidden = false;
     moveTip(e);
@@ -506,7 +506,7 @@ NODE.pages.geomap = async v => {
         <span class="mute sm mono">${Number(s.lat).toFixed(4)}, ${Number(s.lon).toFixed(4)}</span>
       </div>
       <div class="sm mute">${s.region || "Indonesia"}${s.segment ? " · " + s.segment : ""}${s.code ? " · " + s.code : ""}<br>
-        ${t("Devices")}: <b>${s.up}/${s.devices}</b> UP · ${t("Down")}: <b style="color:${s.down ? "#f87171" : "inherit"}">${s.down}</b> · ${t("Alerts")}: <b>${s.alerts}</b>
+        ${t("Devices")}: <b>${s.up}/${s.devices}</b> UP · ${t("Down")}: <b style="color:${s.down ? "var(--red)" : "inherit"}">${s.down}</b> · ${t("Alerts")}: <b>${s.alerts}</b>
       </div>
       <div class="row" style="margin-top:12px;flex-wrap:wrap;gap:6px">
         <button class="btn sm pri" id="gmGoTopo">${ic("topo")}${t("Open Site Topology")}</button>
@@ -631,7 +631,7 @@ NODE.pages.geomap = async v => {
       ft.innerHTML = `
         <span>${t("Mapped Locations")}: <b>${mapped.length}</b></span>
         ${unmapped.length ? `<span><a href="#" id="gmPlaceUnm" style="color:var(--amber)">${t("Unmapped")}: <b>${unmapped.length}</b></a></span>` : ""}
-        <span>${t("Branch Links")}: <b class="${downLinks.length ? "bad" : "ok"}">${activeLinks.length} ${t("Link")}</b>${downLinks.length ? ` (<b style="color:#f87171">${downLinks.length} ${t("Outage")}</b>)` : ""}</span>
+        <span>${t("Branch Links")}: <b class="${downLinks.length ? "bad" : "ok"}">${activeLinks.length} ${t("Link")}</b>${downLinks.length ? ` (<b style="color:var(--red)">${downLinks.length} ${t("Outage")}</b>)` : ""}</span>
       `;
       $("#gmPlaceUnm", ft)?.addEventListener("click", e => { e.preventDefault(); if (canEdit) openSiteModal({ name: unmapped[0].name, region: unmapped[0].region }) });
     }
@@ -867,7 +867,7 @@ NODE.pages.geomap = async v => {
       return `<g class="gmap-pin ${isDown ? "is-down" : isDeg ? "is-deg" : "is-ok"} ${isSel ? "sel" : ""} ${hub ? "hub" : ""}" data-ms="${esc(s.name)}" transform="translate(${x.toFixed(1)} ${y.toFixed(1)}) scale(${invK.toFixed(3)})">
         ${ldr}
         ${isDown
-          ? `<circle class="pin-radar r1" r="10.5" fill="none" stroke="#ef4444"/><circle class="pin-radar r2" r="10.5" fill="none" stroke="#ef4444"/>`
+          ? `<circle class="pin-radar r1" r="10.5" fill="none" stroke="var(--red)"/><circle class="pin-radar r2" r="10.5" fill="none" stroke="var(--red)"/>`
           : `<circle class="pin-halo" r="${r + 6}" fill="${c}"/>`}
         ${!isDeg ? `<circle class="pin-ring" r="${r + 2.5}" fill="none" stroke="${c}"/>` : ""}
         ${shapeSvg}
@@ -1039,10 +1039,10 @@ NODE.pages.geomap = async v => {
         <div class="gmap-fs-kpi" id="gmFsKpi"></div>
         <aside class="gmap-alert-box" id="gmalert" hidden></aside>
         <div class="leg gmap-leg">
-          <span style="color:#10b981">● ${t("Healthy")}</span>
-          <span style="color:#f59e0b">▲ ${t("Degraded")}</span>
-          <span style="color:#ef4444">◉ ${t("Device Down")}</span>
-          <span style="color:#38bdf8">○ ${t("No devices")}</span>
+          <span style="color:var(--green)">● ${t("Healthy")}</span>
+          <span style="color:var(--amber)">▲ ${t("Degraded")}</span>
+          <span style="color:var(--red)">◉ ${t("Device Down")}</span>
+          <span style="color:var(--teal)">○ ${t("No devices")}</span>
         </div>
       </div>
       <footer class="topo-site-ft">
@@ -1311,7 +1311,7 @@ NODE.renderSiteMapWidget = async (b, c) => {
           : "";
     const tip = `${s.name} · ${s.up}/${s.total} up${s.down ? ` · ${s.down} down` : ""}${s.open_alerts ? ` · ${s.open_alerts} alerts` : ""}`;
     return `<g class="gmap-pin ${isDown ? "is-down" : isDeg ? "is-deg" : "is-ok"} ${hub ? "hub" : ""}" data-s="${esc(s.name)}" data-tip="${esc(tip)}" transform="translate(${x.toFixed(1)} ${y.toFixed(1)})">
-      ${isDown ? `<circle class="pin-radar r1" r="10.5" fill="none" stroke="#ef4444"/><circle class="pin-radar r2" r="10.5" fill="none" stroke="#ef4444"/>` : `<circle class="pin-halo" r="${r + 6}" fill="${col}"/>`}
+      ${isDown ? `<circle class="pin-radar r1" r="10.5" fill="none" stroke="var(--red)"/><circle class="pin-radar r2" r="10.5" fill="none" stroke="var(--red)"/>` : `<circle class="pin-halo" r="${r + 6}" fill="${col}"/>`}
       ${!isDeg ? `<circle class="pin-ring" r="${r + 2.5}" fill="none" stroke="${col}"/>` : ""}
       ${shapeSvg}${glyphSvg}
       ${lp ? `<text class="pin-lbl ${isDown ? "dn" : isDeg ? "deg" : ""}" x="${lp.dx.toFixed(1)}" y="${lp.dy.toFixed(1)}" text-anchor="${lp.anc}">${esc(shortName)}</text>` : ""}
@@ -1333,10 +1333,10 @@ NODE.renderSiteMapWidget = async (b, c) => {
         <g class="gmap-pins-g">${svgPins}</g>
       </svg>
       <div class="leg gmap-leg">
-        <span style="color:#10b981">● ${esc(t("Healthy"))}</span>
-        <span style="color:#f59e0b">▲ ${esc(t("Degraded"))}</span>
-        <span style="color:#ef4444">◉ ${esc(t("Device Down"))}</span>
-        <span style="color:#38bdf8">○ ${esc(t("No devices"))}</span>
+        <span style="color:var(--green)">● ${esc(t("Healthy"))}</span>
+        <span style="color:var(--amber)">▲ ${esc(t("Degraded"))}</span>
+        <span style="color:var(--red)">◉ ${esc(t("Device Down"))}</span>
+        <span style="color:var(--teal)">○ ${esc(t("No devices"))}</span>
       </div>
       <div class="sm-tip" hidden></div>
     </div>
