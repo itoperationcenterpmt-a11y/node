@@ -8,6 +8,16 @@ Di bagian atas ada pemilih site, tombol bahasa, tombol tema, dan tombol keluar. 
 
 Empat ubin di atas menunjukkan perangkat aktif, alert aktif, skor kesehatan jaringan, dan ketersediaan 24 jam. Skor kesehatan per perangkat dihitung dari ketersediaan, status, CPU, memori, dan alert terbuka, lalu dirata-ratakan. Di bawahnya ada grafik trafik 24 jam, ukuran CPU dan memori, lima perangkat dengan CPU tertinggi, daftar hal yang perlu diperhatikan dari mesin Insight, dan alert yang masih terbuka. Halaman menyegarkan diri tiap 20 detik.
 
+## Daily Checks
+
+Menu Shift > Daily Checks. Kolom kiri diukur NODE, kolom kanan dicentang petugas. **Sign the healthy ones** menandai semua yang hijau sekaligus; yang kuning atau merah tetap harus dilihat satu per satu. Pilih **Issue** bila ada masalah dan tulis apa yang sudah dilakukan, supaya shift berikutnya paham. Admin mengubah daftar cek manual lewat **Edit manual checks** dan pola shift lewat **Shift setup**.
+
+Akun yang dibatasi satu site hanya melihat hasil ukur site-nya dan tidak bisa menandai, karena satu tanda berlaku untuk semua site.
+
+## Port, VLAN, dan IP
+
+Halaman perangkat dan Interfaces menampilkan jenis port, misalnya `access 20` atau `trunk native 1, allowed 10,20,30`, dan IP port. Sumbernya SNMP (butuh kredensial SNMP di perangkat) dan backup konfigurasi terakhir. Bila keduanya tidak ada, kolom itu tidak muncul. Port yang ditulis miring di Topology adalah dugaan NODE dan belum dipastikan LLDP, CDP, atau Anda.
+
 ## Topology
 
 Peta dibuat otomatis dari LLDP dan CDP. Garis berwarna teal berarti utilisasi normal, kuning di atas 80 persen, merah di atas 95 persen atau putus. Lingkaran putus-putus kuning di sekeliling sebuah node menandai titik tunggal kegagalan. Angka merah di pojok node adalah jumlah alert aktifnya. Node berlabel tanda tanya adalah tetangga yang terlihat lewat LLDP tetapi belum menjadi perangkat terpantau.

@@ -46,131 +46,11 @@
     return arr;
   };
 
-  const buildIsoHeroSvg = (topFws = []) => {
-    const W = 1400, H = 400, s = 34, c = Math.cos(Math.PI / 6), n = Math.sin(Math.PI / 6), ox = 820, oy = -120;
-    const P = (x, y, z = 0) => [ox + (x - y) * c * s, oy + (x + y) * n * s - z];
-    const parts = [];
-    for (let i = -6; i <= 22; i += 3) {
-      let a = P(i, -6), b = P(i, 24);
-      parts.push(`<line x1="${a[0].toFixed(1)}" y1="${a[1].toFixed(1)}" x2="${b[0].toFixed(1)}" y2="${b[1].toFixed(1)}" stroke="var(--soc-iso-road,#2c2c2c)" stroke-width="14"/>`);
-      a = P(-6, i); b = P(24, i);
-      parts.push(`<line x1="${a[0].toFixed(1)}" y1="${a[1].toFixed(1)}" x2="${b[0].toFixed(1)}" y2="${b[1].toFixed(1)}" stroke="var(--soc-iso-road,#2c2c2c)" stroke-width="14"/>`);
-    }
-    for (let i = -6; i <= 22; i += 3) {
-      let a = P(i, -6), b = P(i, 24);
-      parts.push(`<line x1="${a[0].toFixed(1)}" y1="${a[1].toFixed(1)}" x2="${b[0].toFixed(1)}" y2="${b[1].toFixed(1)}" stroke="var(--soc-iso-dash,#3a3a3a)" stroke-width="1" stroke-dasharray="4 6"/>`);
-      a = P(-6, i); b = P(24, i);
-      parts.push(`<line x1="${a[0].toFixed(1)}" y1="${a[1].toFixed(1)}" x2="${b[0].toFixed(1)}" y2="${b[1].toFixed(1)}" stroke="var(--soc-iso-dash,#3a3a3a)" stroke-width="1" stroke-dasharray="4 6"/>`);
-    }
-    let seed = 7;
-    const rnd = () => (seed = (seed * 9301 + 49297) % 233280) / 233280;
-    const blds = [];
-    for (let gx = -6; gx < 21; gx += 3) {
-      for (let gy = -6; gy < 21; gy += 3) {
-        const cnt = 1 + Math.floor(rnd() * 3);
-        for (let k = 0; k < cnt; k++) {
-          const w = 0.8 + rnd() * 1.0, d = 0.8 + rnd() * 1.0;
-          const x = gx + 0.4 + rnd() * (2.2 - w), y = gy + 0.4 + rnd() * (2.2 - d);
-          blds.push({ x, y, w, d, h: 20 + Math.pow(rnd(), 2) * 170 });
-        }
-      }
-    }
-    blds.push({ x: 9.5, y: 6.5, w: 1.4, d: 1.4, h: 190, hl: true });
-    blds.sort((a, b) => (a.x + a.y) - (b.x + b.y));
-    const pt = arr => arr.map(p => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(" ");
-    blds.forEach(b => {
-      const { x, y, w, d, h } = b;
-      const st = b.hl ? "var(--soc-lime,#d9f564)" : "var(--soc-iso-edge,#6b6b6b)", sw = b.hl ? 2 : 0.8;
-      parts.push(`<polygon points="${pt([P(x, y + d), P(x + w, y + d), P(x + w, y + d, h), P(x, y + d, h)])}" fill="var(--soc-iso-f1,#1c1c1c)" stroke="${st}" stroke-width="${sw}"/>`);
-      parts.push(`<polygon points="${pt([P(x + w, y), P(x + w, y + d), P(x + w, y + d, h), P(x + w, y, h)])}" fill="var(--soc-iso-f2,#232323)" stroke="${st}" stroke-width="${sw}"/>`);
-      parts.push(`<polygon points="${pt([P(x, y, h), P(x + w, y, h), P(x + w, y + d, h), P(x, y + d, h)])}" fill="var(--soc-iso-f3,#2b2b2b)" stroke="${st}" stroke-width="${sw}"/>`);
-      if (!b.hl && h > 80) {
-        for (let z = 16; z < h - 6; z += 14) {
-          const a = P(x + w, y + 0.1, z), e = P(x + w, y + d - 0.1, z);
-          parts.push(`<line x1="${a[0].toFixed(1)}" y1="${a[1].toFixed(1)}" x2="${e[0].toFixed(1)}" y2="${e[1].toFixed(1)}" stroke="var(--soc-iso-win,#333)" stroke-width="0.6"/>`);
-        }
-      }
-    });
-    const slots = [
-      { x: 10.9, y: 7.9, z: 120, lime: true, dashed: false, fb: "PA-Series · Primary DC · Active" },
-      { x: 2.0, y: 0.0, z: 150, lime: false, dashed: true, fb: "Edge Firewall · Standby" },
-      { x: 16.0, y: 2.0, z: 110, lime: false, dashed: true, fb: "Branch Gateway · Monitored" },
-    ];
-    slots.forEach((sl, idx) => {
-      const fw = topFws[idx];
-      let text = sl.fb;
-      if (fw) {
-        const loc = fw.branch ? ` · ${fw.branch}` : "";
-        const metric = fw.crit > 0 ? `${fmtCompact(fw.crit)} crit` : `${fmtCompact(fw.n)} ev`;
-        text = `${fw.observer}${loc} · ${metric}`;
-      }
-      if (text.length > 36) text = text.slice(0, 35) + "…";
-      const [px, py] = P(sl.x, sl.y, sl.z);
-      const wTxt = Math.max(120, text.length * 7.2 + 38);
-      parts.push(`<g>
-        <rect x="${px.toFixed(1)}" y="${(py - 17).toFixed(1)}" width="${wTxt.toFixed(1)}" height="34" rx="17" fill="var(--soc-iso-lbl,rgba(30,30,30,.86))" stroke="${sl.dashed ? "#888" : "rgba(255,255,255,.16)"}" ${sl.dashed ? 'stroke-dasharray="5 4"' : ""}/>
-        <circle cx="${(px + 18).toFixed(1)}" cy="${py.toFixed(1)}" r="4" fill="${sl.lime ? "var(--teal)" : "#cfcfcf"}"/>
-        <text x="${(px + 30).toFixed(1)}" y="${(py + 4.5).toFixed(1)}" fill="var(--soc-iso-txt,#e5e5e5)" font-size="12.5" font-family="var(--f-body)">${esc(text)}</text>
-      </g>`);
-    });
-    return raw(`<svg class="soc-iso-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid slice" aria-hidden="true">${parts.join("")}</svg>`);
-  };
 
-  const trendBarsHtml = (trends, hiddenSet = new Set(), logScale = false) => {
-    if (!trends || !trends.length) {
-      return raw(`<div class="soc-empty-sm">${esc(t("No trend telemetry in this time range yet"))}</div>`);
-    }
-    const keys = ["critical", "high", "medium", "low"].filter(k => !hiddenSet.has(k));
-    if (!keys.length) {
-      return raw(`<div class="soc-empty-sm">${esc(t("All severity series hidden — click a severity to show"))}</div>`);
-    }
-    // Downsample to at most 28 crisp pill bars if too many buckets
-    let buckets = trends;
-    if (buckets.length > 28) {
-      const step = Math.ceil(buckets.length / 28);
-      const merged = [];
-      for (let i = 0; i < buckets.length; i += step) {
-        const chunk = buckets.slice(i, i + step);
-        merged.push({
-          t: chunk[0].t,
-          critical: chunk.reduce((a, x) => a + (x.critical || 0), 0),
-          high: chunk.reduce((a, x) => a + (x.high || 0), 0),
-          medium: chunk.reduce((a, x) => a + (x.medium || 0), 0),
-          low: chunk.reduce((a, x) => a + (x.low || 0), 0),
-        });
-      }
-      buckets = merged;
-    }
-    const vals = buckets.map(r => keys.reduce((a, k) => a + (r[k] || 0), 0));
-    const maxV = Math.max(1, ...vals);
-    const logMax = Math.log10(maxV + 1);
-    const bars = buckets.map((r, i) => {
-      const v = vals[i];
-      const frac = v <= 0 ? 0.06 : logScale ? (Math.log10(v + 1) / Math.max(0.001, logMax)) : (v / maxV);
-      const pct = Math.max(6, Math.min(100, Math.round(frac * 100)));
-      const hasCrit = !hiddenSet.has("critical") && (r.critical || 0) > 0;
-      const hasHigh = !hiddenSet.has("high") && (r.high || 0) > 0;
-      const hasMed = !hiddenSet.has("medium") && (r.medium || 0) > 0;
-      const col = v <= 0
-        ? "var(--soc-bar-bg,#2a2a2a)"
-        : hasCrit ? "var(--red)"
-        : hasHigh ? `rgba(217,245,100,${(0.45 + 0.55 * (i / Math.max(1, buckets.length - 1))).toFixed(2)})`
-        : hasMed ? "var(--amber)" : "var(--cyan)";
-      const tm = new Date(r.t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
-      const tip = `${tm} · Total: ${num(v)} (Crit ${num(r.critical || 0)}, High ${num(r.high || 0)}, Med ${num(r.medium || 0)}, Low ${num(r.low || 0)})`;
-      return `<div class="soc-tbar" title="${esc(tip)}" style="height:${pct}%;background:${col}"></div>`;
-    }).join("");
-    const tickIdxs = [0, 0.25, 0.5, 0.75, 1].map(f => Math.min(buckets.length - 1, Math.round(f * (buckets.length - 1))));
-    const ticks = tickIdxs.map(idx => {
-      const lbl = new Date(buckets[idx].t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
-      return `<span>${lbl}</span>`;
-    }).join("");
-    return raw(`<div class="soc-tbars">${bars}</div><div class="soc-taxes mono">${ticks}</div>`);
-  };
 
   const trendSvgTvHtml = (trends, hiddenSet = new Set(), logScale = false, hours = 24, idPrefix = "socTv") => {
     const emptyBox = msg => ({
-      peak: "No data",
+      peak: t("No data"),
       body: raw(`<div class="soc-tv-chart-box"><div class="soc-empty-sm" style="margin:auto">${esc(msg)}</div></div>`),
     });
     if (!trends || !trends.length) return emptyBox(t("No trend telemetry in this time range yet"));
@@ -206,7 +86,7 @@
     const yMax = Math.max(4, niceStep(maxRaw * 1.1));
     const fmtY = v => v >= 1_000_000 ? (v / 1_000_000).toFixed(1) + "M" : v >= 1000 ? (v / 1000).toFixed(v % 1000 === 0 ? 0 : 1) + "k" : String(Math.round(v));
 
-    const W = 400, plotTop = 36, plotBot = 332, plotH = plotBot - plotTop, plotL = 44, plotR = 388;
+    const wide = idPrefix === "socNm", W = 400, plotTop = wide ? 22 : 36, plotBot = wide ? 172 : 332, plotH = plotBot - plotTop, plotL = 44, plotR = 388;
     const gridLines = [0, 0.25, 0.5, 0.75, 1].map(frac => {
       const y = plotBot - frac * plotH;
       const val = yMax * frac;
@@ -220,6 +100,7 @@
     const slotW = (plotR - plotL - 16) / Math.max(1, n);
     const barW = Math.min(44, Math.max(18, Math.floor(slotW * 0.62)));
     const logMax = Math.log10(yMax + 1);
+    const seg = (r, v, x, h) => { let y = plotBot; return [...keys].reverse().filter(k => r[k]).map(k => { const sh = r[k] / v * h; y -= sh; return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW}" height="${Math.max(1, sh - (sh > 3 ? 1.5 : 0)).toFixed(1)}" rx="1.5" fill="${SEV_META[k].color}" class="soc-tv-brect"/>` }).join("") };
     const barsSvg = buckets.map((r, i) => {
       const v = vals[i];
       const frac = v <= 0 ? 0 : logScale ? (Math.log10(v + 1) / Math.max(0.001, logMax)) : (v / yMax);
@@ -227,39 +108,27 @@
       const x = plotL + 8 + i * slotW + (slotW - barW) / 2;
       const y = plotBot - h;
       const cx = x + barW / 2;
-      const hasCrit = !hiddenSet.has("critical") && (r.critical || 0) > 0;
-      const isPeak = i === peakIdx && v > 0;
-      const fill = v <= 0 ? "var(--bg3)"
-        : hasCrit ? `url(#${idPrefix}BarCrit)`
-        : isPeak ? `url(#${idPrefix}BarPeak)`
-        : frac >= 0.55 ? `url(#${idPrefix}BarMid)` : `url(#${idPrefix}BarLow)`;
-      const lblCol = hasCrit ? "var(--red)" : isPeak ? "var(--teal)" : frac >= 0.55 ? "var(--teal)" : "var(--mute)";
+      const isPeak = i === peakIdx && v > 0, lblCol = isPeak ? "var(--ink)" : "var(--mute)";
       const tm = new Date(r.t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
       const tip = `${tm} · Total: ${num(v)} (Crit ${num(r.critical || 0)}, High ${num(r.high || 0)}, Med ${num(r.medium || 0)}, Low ${num(r.low || 0)})`;
       return `<g class="soc-tv-bgrp"><title>${esc(tip)}</title>
-        <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW}" height="${h}" rx="8" fill="${fill}" class="soc-tv-brect"/>
+        ${v <= 0 ? `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW}" height="${h}" rx="2" fill="var(--bg3)"/>` : seg(r, v, x, h)}
         <text x="${cx.toFixed(1)}" y="${Math.max(18, y - 9).toFixed(1)}" fill="${lblCol}" font-size="${isPeak ? 12.5 : 11.5}" font-weight="${isPeak ? 700 : 600}" text-anchor="middle" font-family="ui-monospace,monospace">${fmtCompact(v)}</text>
-        <text x="${cx.toFixed(1)}" y="356" fill="${isPeak ? "#ffffff" : "var(--mute)"}" font-size="11.5" font-weight="${isPeak ? 600 : 400}" text-anchor="middle" font-family="ui-monospace,monospace">${tm}</text>
+        <text x="${cx.toFixed(1)}" y="${plotBot + 24}" fill="${isPeak ? "var(--ink)" : "var(--mute)"}" font-size="11.5" font-weight="${isPeak ? 600 : 400}" text-anchor="middle" font-family="ui-monospace,monospace">${tm}</text>
       </g>`;
     }).join("");
 
     const bucketHrs = Math.max(1, Math.round(hours / Math.max(1, n)));
     return {
-      peak: `Peak ${num(maxRaw)} · ${peakTm}`,
+      peak: `${t("Peak")} ${num(maxRaw)} · ${peakTm}`,
       body: raw(`<div class="soc-tv-chart-box">
-        <svg viewBox="0 0 ${W} 372" class="soc-tv-chart-svg" preserveAspectRatio="xMidYMid meet">
-          <defs>
-            <linearGradient id="${idPrefix}BarPeak" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" style="stop-color:var(--teal)"/><stop offset="100%" style="stop-color:var(--teal)"/></linearGradient>
-            <linearGradient id="${idPrefix}BarMid" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" style="stop-color:color-mix(in srgb,var(--teal) 70%,var(--bg3))"/><stop offset="100%" style="stop-color:color-mix(in srgb,var(--teal) 70%,var(--bg3))"/></linearGradient>
-            <linearGradient id="${idPrefix}BarLow" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" style="stop-color:color-mix(in srgb,var(--teal) 42%,var(--bg3))"/><stop offset="100%" style="stop-color:color-mix(in srgb,var(--teal) 42%,var(--bg3))"/></linearGradient>
-            <linearGradient id="${idPrefix}BarCrit" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" style="stop-color:var(--red)"/><stop offset="100%" style="stop-color:var(--red)"/></linearGradient>
-          </defs>
+        <svg viewBox="0 0 ${W} ${plotBot + 34}" class="soc-tv-chart-svg" preserveAspectRatio="xMidYMid meet">
           ${gridLines}
           ${barsSvg}
         </svg>
         <div class="soc-tv-chart-foot">
-          <span>Window: Last ${hours}h (${bucketHrs}h buckets)</span>
-          <span class="mono">Avg: ${num(avgVal)} / bucket</span>
+          <span>${esc(t("One bar is"))} ${bucketHrs} ${esc(t("h"))}</span>
+          <span>${esc(t("Average"))} ${num(avgVal)}</span>
         </div>
       </div>`),
     };
@@ -404,7 +273,7 @@
     };
     const syncFsBtn = () => {
       const on = isFs();
-      shell.classList.toggle("is-fs-active", on);
+      shell.classList.toggle("is-fs-active", on); NODE.wall(on, shell, [1920, 1080]);
       const b = $("#socFsBtn", shell);
       if (b) {
         b.title = on ? "Exit TV Mode" : "TV Mode (Auto-Slide)";
@@ -434,7 +303,7 @@
       }
     };
     const onFsChange = () => syncFsBtn();
-    const onResize = () => fitTvSlide2Rows();
+    const onResize = () => { if (isFs()) NODE.wall(true, shell, [1920, 1080]); fitTvSlide2Rows() };
     const onKey = e => {
       if (e.target && /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
       if (e.key === "Escape" && shell.classList.contains("is-fs")) { shell.classList.remove("is-fs"); syncFsBtn() }
@@ -447,7 +316,7 @@
     document.addEventListener("keydown", onKey);
     window.addEventListener("resize", onResize);
     NODE.cleanup = () => {
-      clearInterval(slideTimer);
+      NODE.wall(false); clearInterval(slideTimer);
       clearInterval(cdTimer);
       clearInterval(clockTimer);
       document.removeEventListener("fullscreenchange", onFsChange);
@@ -1730,61 +1599,6 @@
   };
 
   /* ================= SOC › Threat Analyst (L2 Triage & 5W+1H Decision Engine) ================= */
-  const buildAnalystIsoSvg = (inc = null) => {
-    const W = 1400, H = 300, s = 32, c = Math.cos(Math.PI / 6), n = Math.sin(Math.PI / 6), ox = 860, oy = -150;
-    const P = (x, y, z = 0) => [ox + (x - y) * c * s, oy + (x + y) * n * s - z];
-    const parts = [];
-    for (let i = -6; i <= 22; i += 3) {
-      for (const [a, b] of [[P(i, -6), P(i, 24)], [P(-6, i), P(24, i)]]) {
-        parts.push(`<line x1="${a[0].toFixed(1)}" y1="${a[1].toFixed(1)}" x2="${b[0].toFixed(1)}" y2="${b[1].toFixed(1)}" stroke="var(--soc-iso-road,#2a2a2a)" stroke-width="13"/>`);
-        parts.push(`<line x1="${a[0].toFixed(1)}" y1="${a[1].toFixed(1)}" x2="${b[0].toFixed(1)}" y2="${b[1].toFixed(1)}" stroke="var(--soc-iso-dash,#383838)" stroke-width="1" stroke-dasharray="4 6"/>`);
-      }
-    }
-    let seed = 11;
-    const rnd = () => (seed = (seed * 9301 + 49297) % 233280) / 233280;
-    const blds = [];
-    for (let gx = -6; gx < 21; gx += 3) {
-      for (let gy = -6; gy < 21; gy += 3) {
-        const cnt = 1 + Math.floor(rnd() * 3);
-        for (let k = 0; k < cnt; k++) {
-          const w = 0.8 + rnd(), d = 0.8 + rnd();
-          const x = gx + 0.4 + rnd() * (2.2 - w), y = gy + 0.4 + rnd() * (2.2 - d);
-          blds.push({ x, y, w, d, h: 18 + Math.pow(rnd(), 2) * 150 });
-        }
-      }
-    }
-    const tgt = { x: 9.5, y: 7.5, w: 1.4, d: 1.4, h: 150, hl: true };
-    blds.push(tgt);
-    blds.sort((a, b) => (a.x + a.y) - (b.x + b.y));
-    const pt = arr => arr.map(p => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(" ");
-    blds.forEach(b => {
-      const { x, y, w, d, h } = b;
-      const st = b.hl ? "var(--soc-lime,#d9f564)" : "var(--soc-iso-edge,#666)", sw = b.hl ? 2 : 0.8;
-      parts.push(`<polygon points="${pt([P(x, y + d), P(x + w, y + d), P(x + w, y + d, h), P(x, y + d, h)])}" fill="var(--soc-iso-f1,#1c1c1c)" stroke="${st}" stroke-width="${sw}"/>`);
-      parts.push(`<polygon points="${pt([P(x + w, y), P(x + w, y + d), P(x + w, y + d, h), P(x + w, y, h)])}" fill="var(--soc-iso-f2,#232323)" stroke="${st}" stroke-width="${sw}"/>`);
-      parts.push(`<polygon points="${pt([P(x, y, h), P(x + w, y, h), P(x + w, y + d, h), P(x, y + d, h)])}" fill="${b.hl ? "var(--soc-iso-hltop,#3a4417)" : "var(--soc-iso-f3,#2b2b2b)"}" stroke="${st}" stroke-width="${sw}"/>`);
-    });
-    const [tx, ty] = P(tgt.x + 0.7, tgt.y + 0.7, tgt.h);
-    const sx = W - 40, sy = 40;
-    const arcD = `M${sx},${sy} Q${((sx + tx) / 2 + 40).toFixed(1)},${(Math.min(sy, ty) - 90).toFixed(1)} ${tx.toFixed(1)},${ty.toFixed(1)}`;
-    parts.push(`<path d="${arcD}" fill="none" stroke="color-mix(in srgb,var(--red) 25%,transparent)" stroke-width="6"/>`);
-    parts.push(`<path d="${arcD}" fill="none" stroke="var(--red)" stroke-width="2" stroke-dasharray="8 12" class="soc-flow"/>`);
-    parts.push(`<circle cx="${tx.toFixed(1)}" cy="${ty.toFixed(1)}" r="6" fill="var(--red)"/>`);
-    parts.push(`<circle cx="${tx.toFixed(1)}" cy="${ty.toFixed(1)}" r="14" fill="none" stroke="var(--red)" stroke-opacity="0.5" class="soc-pulse-ring"/>`);
-    const fwLbl = (inc?.observer || inc?.branch || "PAN-OS Firewall").slice(0, 32);
-    const srcLbl = inc?.src_ip ? `${inc.src_ip}${inc.src_country ? ` · ${inc.src_country}` : ""}` : "External Threat Source";
-    const mkLbl = (px, py, text, col, dashed) => {
-      const w = Math.max(120, text.length * 7.2 + 38);
-      return `<g>
-        <rect x="${px.toFixed(1)}" y="${(py - 16).toFixed(1)}" width="${w.toFixed(1)}" height="32" rx="16" fill="var(--soc-iso-lbl,rgba(30,30,30,.88))" stroke="${dashed ? "#888" : "rgba(255,255,255,.15)"}" ${dashed ? 'stroke-dasharray="5 4"' : ""}/>
-        <circle cx="${(px + 18).toFixed(1)}" cy="${py.toFixed(1)}" r="4" fill="${col}"/>
-        <text x="${(px + 30).toFixed(1)}" y="${(py + 4.5).toFixed(1)}" fill="var(--soc-iso-txt,#e5e5e5)" font-size="12.5" font-family="var(--f-body)">${esc(text)}</text>
-      </g>`;
-    };
-    parts.push(mkLbl(tx + 22, ty + 30, fwLbl, "var(--teal)", false));
-    parts.push(mkLbl(sx - 270, sy + 46, srcLbl.slice(0, 32), "var(--red)", true));
-    return raw(`<svg class="soc-iso-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid slice" aria-hidden="true">${parts.join("")}</svg>`);
-  };
 
   NODE.pages.socanalyst = async v => {
     const st = NODE.F.socanalyst = Object.assign(
@@ -1823,18 +1637,6 @@
     let loadingQueue = false;
     let knownCritIds = new Set();
     let newCritCount = 0;
-    let clkTimer = null;
-
-    NODE.cleanup = () => { clearInterval(clkTimer) };
-    const startClock = () => {
-      clearInterval(clkTimer);
-      clkTimer = setInterval(() => {
-        if (!v.isConnected) return;
-        const now = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
-        $$(".soc-live-clk", v).forEach(el => { el.textContent = now });
-      }, 1000);
-    };
-
     const verdictCls = vTxt => /true positive/i.test(vTxt || "") ? "tp" : /suspicious/i.test(vTxt || "") ? "susp" : "fp";
     const prioCls = pTxt => (pTxt || "low").toLowerCase();
     const isRiskyAllow = it => it.log_type !== "system" && it.log_type !== "config"
@@ -1890,28 +1692,7 @@
       return s;
     };
 
-    const syncHeroCard = () => {
-      const curIt = (queueData.items || []).find(x => x.id === selId) || (queueData.items || [])[0] || null;
-      const ev = analysis?.event || curIt;
-      const isoHost = $("#socaHeroIso", v);
-      if (isoHost) isoHost.innerHTML = buildAnalystIsoSvg(ev).s;
-      const hTgt = $("#socaHeroTarget", v);
-      if (hTgt) hTgt.textContent = ev?.branch || ev?.observer || "Standby";
-      const hSig = $("#socaHeroSig", v);
-      if (hSig) hSig.textContent = ev?.threat_name || ev?.rule || "Select an incident to inspect";
-      const hSc = $("#socaHeroScore", v);
-      const scoreVal = analysis?.risk_score != null ? analysis.risk_score : (ev ? calcEventScore(ev) : null);
-      if (hSc) hSc.textContent = scoreVal != null ? String(scoreVal) : "—";
-      const hVerd = $("#socaHeroVerdict", v);
-      if (hVerd) {
-        const vt = analysis?.verdict || (loadingResult ? "Analyzing…" : ev ? "Pending Triage" : "Idle");
-        hVerd.textContent = vt;
-        hVerd.style.color = /true positive/i.test(vt) ? "var(--red)" : /suspicious/i.test(vt) ? "var(--amber)" : "var(--soc-teal)";
-      }
-    };
-
     const renderResult = () => {
-      syncHeroCard();
       const box = $("#socaRes", v);
       const actBar = $("#socaResAct", v);
       if (!box) return;
@@ -2205,117 +1986,19 @@
       const critCnt = items.filter(x => x.severity === "critical").length;
       const highCnt = items.filter(x => x.severity === "high").length;
       const critPct = items.length ? Math.round((critCnt / items.length) * 100) : 0;
-      const nowTime = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
-      const engLbl = queueData.ai_configured ? `AI LLM (${queueData.ai_model || "custom"})` : "SOC L2 Engine";
-      const curIt = items.find(x => x.id === selId) || items[0] || null;
+      const openCnt = items.filter(x => !x.triage_status || x.triage_status === "open").length;
+      const engLbl = queueData.ai_configured ? `AI LLM (${queueData.ai_model || "custom"})` : t("the rules in NODE");
 
       v.innerHTML = html`
         <div class="soc-shell soc-neo">
-          <!-- HERO -->
-          <section class="soc-hero-neo soca-hero-neo">
-            <div id="socaHeroIso">${buildAnalystIsoSvg(analysis?.event || curIt)}</div>
-            <div class="soc-hero-scrim"></div>
-
-            <div class="soc-hero-bar">
-              <div class="row" style="gap:14px;min-width:0;flex-wrap:wrap">
-                <span class="mono soc-brand-word">Panorama<b style="color:var(--soc-lime)">SOC</b></span>
-                <nav class="soc-seg soc-pill soca-nav-pill">
-                  <button type="button" id="socaNavMon">Live Monitoring</button>
-                  <button type="button" class="on">Threat Analyst</button>
-                </nav>
-              </div>
-              <div class="row" style="gap:10px">
-                <span class="soc-live-tag"><i class="soc-dot-p live"></i>${engLbl} <b class="mono soc-live-clk">${nowTime}</b> WIB</span>
-              </div>
-            </div>
-
-            <div class="soc-hero-title">
-              <div class="row" style="gap:8px;margin-bottom:10px;flex-wrap:wrap">
-                <span class="soc-pan-pill">
-                  <svg viewBox="0 0 24 24"><path d="M12 2l8 4v6c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6z"/></svg>L2 TRIAGE
-                </span>
-                <span class="soc-hero-sync">${t("Automated security validation · incident briefing")}</span>
-              </div>
-              <h1 class="thin">Threat<br>Analyst</h1>
-            </div>
-
-            <div class="soc-glass soc-top-threat">
-              <div class="soc-tt-hd">
-                <span class="row" style="gap:7px">
-                  <svg viewBox="0 0 24 24" stroke="var(--soc-lime)"><path d="M12 2l8 4v6c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6z"/><path d="M9 12l2 2 4-4"/></svg>
-                  Verdict
-                </span>
-                <span id="socaHeroTarget" class="soc-tt-zone" style="max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${curIt?.branch || curIt?.observer || "Standby"}</span>
-              </div>
-              <p id="socaHeroSig" class="soc-tt-nm">${curIt?.threat_name || curIt?.rule || "Select an incident"}</p>
-              <div class="soc-tt-metric">
-                <span id="socaHeroScore" class="thin soc-tt-num">${curIt ? calcEventScore(curIt) : "—"}</span>
-                <span id="socaHeroVerdict" class="soc-tt-sev" style="color:var(--red)">${analysis?.verdict || "Pending"}</span>
-              </div>
-              <button type="button" class="soc-lime-btn" id="socaOpenBriefBtn">Open Brief</button>
-            </div>
-          </section>
-
-          <!-- CONTROL STRIP -->
-          <div class="soc-flt-row">
-            <label class="soc-pill soc-flt-sel">
-              <span>${t("Window")}</span>
-              <select id="socaHours">
-                ${[[1, t("Last 1 Hour")], [6, t("Last 6 Hours")], [24, t("Last 24 Hours")], [168, t("Last 7 Days")]].map(([h, lbl]) => html`<option value="${h}" ${st.hours == h ? "selected" : ""}>${lbl}</option>`)}
-              </select>
-            </label>
-            <span class="soc-pill soc-flt-sel">
-              <span>${t("Engine")}</span>
-              <b style="color:var(--soc-txt-hi);font-weight:500">${engLbl}</b>
-            </span>
-            <button type="button" class="soca-new-crit-btn" id="socaNewPill" ${raw(newCritCount > 0 ? "" : "hidden")}>+${newCritCount} new critical · Refresh</button>
-            <span style="flex:1"></span>
-            <button type="button" class="soc-pill soc-btn-sm" id="socaRef">${t("Refresh")}</button>
-            ${isAdmin ? html`<button type="button" class="soc-pill soc-btn-sm" id="socaAiCfg">${t("AI Config")}</button>` : ""}
-          </div>
-
-          <!-- 4 KPI TILES -->
-          <section class="soc-kpis-neo">
-            <div class="soc-tile soc-kpi-neo">
-              <div class="soc-kpi-hd">
-                <svg viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>
-                <span>${t("Priority Incidents")}</span>
-              </div>
-              <div class="soc-kpi-val thin">${num(items.length)}</div>
-              <div class="soc-kpi-sub"><span style="color:var(--soc-lime)">${newCritCount > 0 ? `+${newCritCount} new` : "Active queue"}</span> · last ${st.hours}h</div>
-            </div>
-
-            <div class="soc-tile soc-kpi-neo">
-              <div class="soc-kpi-hd">
-                <svg viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
-                <span>${t("Critical / High (Allowed)")}</span>
-              </div>
-              <div class="soc-kpi-val thin">${num(critAllow)}</div>
-              <div class="soc-kpi-sub">
-                ${critAllow === 0
-                  ? html`<span style="color:var(--soc-teal)">All blocked</span> · no leakage`
-                  : html`<span style="color:var(--red)">${num(critAllow)} allowed</span> · needs immediate review`}
-              </div>
-            </div>
-
-            <div class="soc-tile soc-kpi-neo">
-              <div class="soc-kpi-hd">
-                <svg viewBox="0 0 24 24"><path d="M12 3l10 18H2z"/><path d="M12 10v4M12 18h.01"/></svg>
-                <span>Critical</span>
-              </div>
-              <div class="soc-kpi-val thin">${num(critCnt)}</div>
-              <div class="soc-kpi-sub"><span style="color:var(--red)">${critPct}%</span> of priority queue</div>
-            </div>
-
-            <div class="soc-tile soc-kpi-neo">
-              <div class="soc-kpi-hd">
-                <svg viewBox="0 0 24 24"><path d="M3 17l6-6 4 4 8-8"/><path d="M14 7h7v7"/></svg>
-                <span>High</span>
-              </div>
-              <div class="soc-kpi-val thin">${num(highCnt)}</div>
-              <div class="soc-kpi-sub">${highCnt ? `${Math.round((highCnt / Math.max(1, items.length)) * 100)}% of priority queue` : "No high-severity in window"}</div>
-            </div>
-          </section>
+          <div class="row sochd"><div class="ovs-h ${critAllow ? "bad" : openCnt ? "warn" : "good"}">${ic(openCnt ? "bell" : "admin")}<h2>${critAllow ? `${num(critAllow)} ${t(critAllow === 1 ? "serious threat was let through" : "serious threats were let through")}` : openCnt ? `${num(openCnt)} ${t(openCnt === 1 ? "incident waits for a verdict" : "incidents wait for a verdict")}` : t("No incident waits for a verdict")}</h2></div>
+            <div class="row right"><span class="mute sm">${t("Analysed by")} ${engLbl}</span>
+              <button type="button" class="btn sm pri" id="socaNewPill" ${raw(newCritCount > 0 ? "" : "hidden")}>+${newCritCount} ${t("new critical")}</button>
+              <select id="socaHours" aria-label="${t("Time")}">${[[1, "Last hour"], [6, "Last 6 hours"], [24, "Last 24 hours"], [168, "Last 7 days"]].map(([h, lbl]) => html`<option value="${h}" ${st.hours == h ? "selected" : ""}>${t(lbl)}</option>`)}</select>
+              <button type="button" class="btn" id="socaRef">${ic("refresh")}${t("Refresh")}</button>
+              ${isAdmin ? html`<button type="button" class="btn" id="socaAiCfg">${ic("cfg")}${t("AI settings")}</button>` : ""}</div></div>
+          <div class="strip ep still">
+            ${[[t("Incidents"), items.length, `${num(openCnt)} ${t("without a verdict")}`, ""], [t("Let through"), critAllow, critAllow ? t("critical or high, look at these first") : t("every critical and high one was blocked"), critAllow ? "tx-bad" : ""], [t("Critical"), critCnt, `${critPct}% ${t("of the list")}`, critCnt ? "tx-bad" : ""], [t("High"), highCnt, `${items.length ? Math.round(highCnt / items.length * 100) : 0}% ${t("of the list")}`, highCnt ? "tx-warn" : ""]].map(([a, n, b, c]) => html`<div><span class="mute sm">${a}</span><strong class="${c}">${num(n)}</strong><span class="mute sm">${b}</span></div>`)}</div>
 
           <!-- MAIN WORKBENCH -->
           <section class="soca-neo-main">
@@ -2393,8 +2076,6 @@
         </div>
       `.s;
 
-      $("#socaNavMon", v)?.addEventListener("click", () => { location.hash = "#/soc" });
-      $("#socaOpenBriefBtn", v)?.addEventListener("click", () => { $("#socaBrief", v)?.scrollIntoView({ behavior: "smooth", block: "start" }) });
       $("#socaHours", v).onchange = e => { st.hours = +e.target.value; selId = null; loadQueue() };
       $("#socaRef", v).onclick = () => loadQueue();
       $("#socaNewPill", v)?.addEventListener("click", () => loadQueue());
@@ -2527,13 +2208,12 @@
         const pill = $("#socaNewPill", v);
         if (pill) {
           pill.hidden = newCritCount <= 0;
-          if (newCritCount > 0) pill.textContent = `+${newCritCount} new critical · Refresh`;
+          if (newCritCount > 0) pill.textContent = `+${newCritCount} ${t("new critical")}`;
         }
       } catch { }
     };
 
     await loadQueue();
-    startClock();
     every(45, checkNewCritical);
   };
 })();

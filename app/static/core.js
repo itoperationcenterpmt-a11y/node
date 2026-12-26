@@ -556,6 +556,13 @@ function every(sec, fn) {
 
 /* ---------- global actions (event delegation) ---------- */
 NODE.ACT.lang = () => { setLang(S.lang === "en" ? "id" : "en"); S.user ? render() : showLogin() };
+/* A wall display is always dark and scales with the screen, whatever theme and window the account uses */
+NODE.wall = (on, el, base) => {
+  const r = document.documentElement;
+  if (on && r.dataset.wall === undefined) { r.dataset.wall = r.dataset.theme; r.dataset.theme = "dark" }
+  if (!on && r.dataset.wall !== undefined) { r.dataset.theme = r.dataset.wall; delete r.dataset.wall }
+  if (el && base) { const z = on && innerWidth > 1000 ? Math.min(innerWidth / base[0], innerHeight / base[1]) : 1; el.style.zoom = z === 1 ? "" : z; el.style.width = on && z !== 1 ? `${innerWidth / z}px` : ""; el.style.height = on && z !== 1 ? `${innerHeight / z}px` : "" }
+};
 NODE.ACT.theme = () => { setTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light") };
 NODE.ACT.logout = async () => { await post("/logout").catch(() => { }); showLogin() };
 NODE.ACT.retry = () => route();

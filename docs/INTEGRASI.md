@@ -71,6 +71,17 @@ Jalur halaman. Buka NODE di dalam Dashboard sebagai iframe atau tab baru. Cookie
 
 Gaya visual sengaja dibedakan dari ITOC Dashboard (grafit dengan aksen teal dan amber, bukan biru navy) supaya dua aplikasi ini tidak tertukar di layar yang sama. Warna ada sebagai variabel CSS di baris pertama `app/static/app.css`, jadi menyamakannya kelak cukup mengganti satu blok.
 
+## Trend Micro
+
+Admin > Integrations > External Data Sources > Add data source. NODE hanya membaca; tidak ada isolasi komputer atau perubahan kebijakan.
+
+| Produk | Alamat | Kunci |
+|---|---|---|
+| Vision One | alamat API sesuai region, mis. `https://api.sg.xdr.trendmicro.com` | API key dari Administration > API Keys, dengan role yang boleh melihat endpoint dan alert Workbench |
+| Apex Central | alamat server Anda, mis. `https://apexcentral.contoh.local` | Application ID dan API key dari Administration > Settings > Automation API Access Settings |
+
+Tekan **Test**, lalu **Run now**. Vision One memberi status agent, versi, dan alert. Apex Central memberi daftar agent yang terdaftar tanpa status pelaporan, jadi statusnya tertulis *Registered*. Alert baru masuk ke Event Logs dengan jenis `trendmicro`; alert yang lebih tua dari satu hari pada penarikan pertama hanya tampil di Endpoint Protection. Komputer dicocokkan ke cabang lewat IP dan subnet di IPAM.
+
 ## CORS
 
 Bila halaman Dashboard memanggil API ini langsung dari browser, isi `CORS_ORIGINS` dengan asalnya, misalnya `https://dashboard.contoh.id`. Dengan token, cookie tidak diperlukan.

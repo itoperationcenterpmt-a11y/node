@@ -2,6 +2,16 @@
 
 Every change to NODE is listed here. Changes made inside a running system (devices, IPAM, roster, users, settings, scans, remote sessions) are recorded in Admin > Audit log.
 
+## 2.6.0
+
+- **Port sampai ke VLAN dan IP**: NODE membaca mode port (access, trunk, routed, agregat), VLAN access, native, VLAN yang diizinkan, IP, dan anggota agregat lewat SNMP dan dari backup konfigurasi terakhir. Tampil di halaman perangkat, Interfaces, dan Topology. Tombol **Read ports** membaca ulang saat itu juga; otomatis tiap jam.
+- **Topology per lapisan**: Internet & WAN, Firewall & edge, Core, Distribution, Access, Endpoint. Nama port tertulis di kedua ujung link; klik link untuk membandingkan kedua port (VLAN native, daftar VLAN, kecepatan, duplex) dan melihat yang tidak cocok. Di Free Graph nama tidak lagi bertumpuk; perbesar untuk melihat semuanya.
+- **Daily Checks** menggantikan tab Duty Roster: 11 cek diisi NODE sendiri (link, perangkat, alert, backup, aplikasi, sertifikat, server, proteksi komputer, integrasi, log, backup database), sisanya dicentang petugas. Siapa, kapan, dan angkanya tersimpan per shift. Pengaturan pola shift pindah ke tombol **Shift setup**.
+- **Trend Micro**: sumber data baru Vision One dan Apex Central. Tab **Security > Endpoint Protection** menampilkan komputer yang terlindungi, tanpa agent, tidak melapor, kedaluwarsa, dan alert yang terbuka. Alert baru masuk ke Event Logs, jadi bisa dipakai Detection Rules. Hanya membaca.
+- **Tampilan**: tinggi tombol dan kolom isian seragam (34 dan 28 piksel, lebih besar di ponsel), warna status satu set untuk semua halaman, teks yang bertumpuk di Detection Rules diperbaiki, Threat Analyst mengikuti gaya halaman lain, grafik ancaman dipecah per tingkat bahaya, layar TV selalu gelap dan mengikuti ukuran layar.
+- **Data kosong** ditulis "No data" atau "Not known", bukan nol atau kosong.
+- **Perubahan peran**: menu `duty` di peran menjadi `checks`; peran yang punya SOC atau Event Logs mendapat `epp`.
+
 ## 2.5.0
 
 - **Menu baru**: tiga kelompok (Monitor, Operate, Manage) dan 11 menu; semua halaman menjadi tab di menunya. Handover, Duty Roster, dan Personnel kini punya menu **Shift**. SOC dan SIEM menjadi satu menu **Security**. Enter di pencarian menu langsung membuka halaman yang cocok.

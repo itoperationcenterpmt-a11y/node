@@ -573,14 +573,22 @@ NODE.pages.topology = async v => {
       </g>`;
     }).join("");
     const un = data.unmanaged.filter(u => u.x != null).map(u => { const p = B[u.device_id]; return p ? `<g><line x1="${p.x}" y1="${p.y}" x2="${u.x}" y2="${u.y}" stroke="var(--mute)" stroke-dasharray="3 4"/><circle cx="${u.x}" cy="${u.y}" r="11" fill="var(--bg2)" stroke="var(--mute)" stroke-dasharray="3 3"/><text x="${u.x}" y="${u.y + 4}" text-anchor="middle" style="fill:var(--mute);font-size:11px">?</text><text x="${u.x}" y="${u.y + 26}" text-anchor="middle" style="fill:var(--mute);font-size:10px">${esc(u.remote_name || u.remote_mac)}</text></g>` : "" }).join("");
+    // Names keep their size on screen; one that would cover another name or device stays hidden until there is room (zoom in) or the pointer is on it
+    const k = vp.k, rad = n => n.root ? 26 : 22, ip = k > 1.15, taken = data.nodes.map(n => [n.x * k - rad(n) * k, n.y * k - rad(n) * k, n.x * k + rad(n) * k, n.y * k + rad(n) * k, n.id]), shown = new Set;
+    const rank = n => n.id === sel ? 0 : n.status === "down" ? 1 : n.alerts ? 2 : n.root ? 3 : 4;
+    [...data.nodes].sort((a, b) => rank(a) - rank(b)).forEach(n => {
+      const w = n.name.length * 3.5 + 4, y = (n.y + rad(n)) * k + 3, r = [n.x * k - w, y, n.x * k + w, y + (ip ? 27 : 14), n.id];
+      if (rank(n) > 1 && taken.some(o => o[4] !== n.id && r[0] < o[2] && r[2] > o[0] && r[1] < o[3] && r[3] > o[1])) return;
+      taken.push([...r.slice(0, 4), -1]); shown.add(n.id);
+    });
     const ns = data.nodes.map(n => {
       const c = stCol(n.status), r = n.root ? 26 : 22;
       return `<g class="nd ${sel === n.id ? "sel" : ""}" data-n="${n.id}" transform="translate(${n.x} ${n.y})" style="cursor:pointer">
         <circle class="ring" r="${r}" stroke="${c}"/>
         ${spof.has(n.id) ? `<circle r="${r + 5}" fill="none" stroke="var(--amber)" stroke-dasharray="2 4" opacity=".85"/>` : ""}
         <g transform="translate(-9 -9) scale(.75)"><path class="ic" d="${topoDeviceIcon(n)}"/></g>
-        <text y="${r + 15}" text-anchor="middle" style="font-weight:600">${esc(n.name)}</text>
-        <text y="${r + 28}" text-anchor="middle" style="fill:var(--mute);font-size:9.5px;font-family:var(--f-mono)">${esc(n.ip)}</text>
+        <g class="nl ${shown.has(n.id) ? "" : "off"}"><text y="${r + 14 / k}" text-anchor="middle" style="font-weight:600;font-size:${11 / k}px">${esc(n.name)}</text>
+        ${ip ? `<text y="${r + 27 / k}" text-anchor="middle" style="fill:var(--mute);font-size:${10 / k}px;font-family:var(--f-mono)">${esc(n.ip)}</text>` : ""}</g>
         ${n.alerts ? `<circle cx="${r - 4}" cy="${-(r - 4)}" r="8" fill="var(--red)"/><text x="${r - 4}" y="${-(r - 7)}" text-anchor="middle" style="fill:#fff;font-size:10px;font-weight:700">${n.alerts}</text>` : ""}
       </g>`;
     }).join("");
@@ -630,9 +638,9 @@ NODE.pages.topology = async v => {
       <div class="topo" id="tp" hidden>
         <svg id="sv"><g id="vp"></g></svg>
         <div class="ctl">
-          <button class="btn sm" id="zi">${ic("plus")}</button>
-          <button class="btn sm" id="zo"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
-          <button class="btn sm" id="zf">${ic("fit")}</button>
+          <button class="btn sm" id="zi" title="${t("Zoom in")}" aria-label="${t("Zoom in")}">${ic("plus")}</button>
+          <button class="btn sm" id="zo" title="${t("Zoom out")}" aria-label="${t("Zoom out")}"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
+          <button class="btn sm" id="zf" title="${t("Fit to screen")}" aria-label="${t("Fit to screen")}">${ic("fit")}</button>
         </div>
         <div class="leg">
           <span><i style="background:var(--green)"></i>${t("Up")}</span><span><i style="background:var(--amber)"></i>${t("80% used or more")}</span><span><i style="background:var(--red)"></i>${t("Down or full")}</span>

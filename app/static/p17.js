@@ -1059,7 +1059,7 @@ NODE.pages.geomap = async v => {
   const isFs = () => document.fullscreenElement === card || card.classList.contains("is-fs");
   const syncFsUi = () => {
     const on = isFs();
-    card.classList.toggle("is-fs-active", on);
+    card.classList.toggle("is-fs-active", on); NODE.wall(on);
     const topSpan = $("#gmFsTop span", v);
     if (topSpan) topSpan.textContent = on ? t("Exit fullscreen") : t("Fullscreen");
     const fsBtn = $("#gmfs", v);
@@ -1196,6 +1196,7 @@ NODE.pages.geomap = async v => {
   });
   ro.observe($("#gmwrap", v));
   NODE.cleanup = () => {
+    NODE.wall(false);
     clearInterval(fsClkTimer);
     ro.disconnect();
     document.removeEventListener("fullscreenchange", onFsChange);
