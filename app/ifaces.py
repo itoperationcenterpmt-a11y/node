@@ -2,6 +2,7 @@
 connection, an uplink), so the database holds what bandwidth analysis needs and not 200 sub-interfaces per firewall."""
 import re, threading, time, traceback
 from concurrent.futures import ThreadPoolExecutor
+from cryptography.fernet import InvalidToken
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from . import config, configure, db, mine, security, settings, snmp, ssh
@@ -465,6 +466,9 @@ def _poll_device(did, ip, cred_id, ports):
         db.copy_rows("metrics (ts,device_id,key,value)", rows)
 
 
+_unreadable: set = set()
+
+
 def fast_cycle():
     rows = db.q("""SELECT i.device_id, i.if_index, i.name, i.speed_bps, i.bw_bps, d.ip, d.snmp_cred FROM interfaces i JOIN devices d ON d.id=i.device_id
                    WHERE i.flagged AND d.enabled AND d.snmp_cred IS NOT NULL AND d.status <> 'down'""")
@@ -477,6 +481,10 @@ def fast_cycle():
             _poll_device(item[0][0], item[0][1], item[0][2], item[1])
         except snmp.SnmpError:
             pass  # unreachable right now; the normal poller raises the alert
+        except InvalidToken:
+            if item[0][2] not in _unreadable:  # restored from a server with another SECRET_KEY; say it once
+                _unreadable.add(item[0][2])
+                config.log.warning("SNMP login %s was stored with another SECRET_KEY; enter it again in Administration > Credentials", item[0][2])
         except Exception:
             config.log.warning("fast poll failed: %s", traceback.format_exc())
     with ThreadPoolExecutor(max_workers=12) as ex:
