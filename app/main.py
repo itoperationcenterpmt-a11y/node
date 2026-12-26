@@ -2,14 +2,15 @@
 import asyncio, base64, contextlib, ipaddress, os, pathlib, re, secrets, socket, urllib.parse
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
-from . import alerting, analyzer, backup as app_backup, bulk, chatops, clients, cmdb, dashboards, config, configure, db, desktop, discovery, duty, feed, flow, i18n, ifaces, importer, insight, integrations, ipam, maint, mine, monitor, people, sites, reports, netutil, notify, poller, security, seed, settings, siem, snmp, soc, ssh, sso, topology
+from . import alerting, analyzer, backup as app_backup, bulk, chatops, clients, cmdb, dashboards, config, configure, db, desktop, discovery, duty, feed, flow, i18n, ifaces, importer, insight, integrations, ipam, logdaily, maint, mine, monitor, people, sites, reports, netutil, notify, poller, security, seed, settings, siem, snmp, soc, ssh, sso, topology
 from .security import audit, need
 
 STATIC = pathlib.Path(__file__).parent / "static"
-VERSION = "2.4.0"
+VERSION = "2.5.0"
 CATEGORIES = {"network", "pc", "cctv", "iot", "other"}
 DEFAULT_PORT = {"pc": 3389, "cctv": 554, "iot": 1883}  # service port that proves the device is alive when it drops ping
 
@@ -34,6 +35,9 @@ async def lifespan(app):
     await asyncio.to_thread(purge_demo)
     seed.seed_reference()
     security.ensure_admin()
+    await asyncio.to_thread(security.load_revoked)
+    if ":node@" in config.DATABASE_URL:
+        config.log.warning("The database still uses the default password. Set DB_PASSWORD (see docs/KEAMANAN.md).")
     await asyncio.to_thread(configure.encrypt_legacy)
     await asyncio.to_thread(notify.encrypt_legacy)
     duty.seed()
@@ -72,6 +76,9 @@ api = APIRouter()
 
 CSP = ("default-src 'self'; img-src 'self' data: blob: https://*.tile.openstreetmap.org; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' ws: wss:; "
        "font-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'")
+
+
+app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)  # scripts, styles and JSON lists shrink to about a fifth
 
 
 @app.middleware("http")
@@ -131,8 +138,15 @@ def safe_url(url: str) -> str:
     return url
 
 
-def pub(d: dict) -> dict:
-    return {k: v for k, v in d.items() if k not in ()}
+def db_error(e: Exception) -> str:
+    """A message a person can act on, without the SQL detail."""
+    s = str(e).lower()
+    if "unique" in s:
+        return "Name already exists"
+    if "foreign key" in s:
+        return "A linked record (credential or profile) does not exist"
+    config.log.warning("rejected change: %s", e)
+    return "One of the values is not valid"
 
 
 # ---------- public + auth ----------
@@ -281,6 +295,8 @@ def login(b: Login, request: Request, response: Response):
     security.throttle_check(ip_key)
     security.throttle_check(key)
     u = db.q1("SELECT * FROM users WHERE lower(username)=lower(%s)", (b.username,))
+    if not u:
+        security.burn_pw(b.password)
     if not u or not u["active"] or not security.check_pw(b.password, u["pw_hash"]):
         security.throttle_fail(key, limit=5)
         security.throttle_fail(ip_key, limit=20)
@@ -290,8 +306,9 @@ def login(b: Login, request: Request, response: Response):
         if not b.totp.strip():
             raise HTTPException(401, "2FA_REQUIRED")
         sec = security.dec_text(u["totp_secret_enc"])
-        if not security.totp_verify(sec, b.totp):
+        if not security.totp_consume(u["id"], sec, b.totp):
             security.throttle_fail(key, limit=5)
+            security.throttle_fail(ip_key, limit=20)
             db.ex("INSERT INTO audit(username,action,ip) VALUES (%s,'login.2fa_failed',%s)", (u["username"], cip))
             raise HTTPException(401, "Invalid 6-digit authenticator code")
     security.throttle_ok(key)
@@ -325,6 +342,8 @@ def me(u=R):
 def me_2fa_setup(u=R):
     if u["via"] != "session":
         raise HTTPException(400, "Session login required")
+    if u.get("totp_enabled"):
+        raise HTTPException(409, "2FA is already on. Disable it first to change the authenticator app.")
     sec = security.totp_new_secret()
     return {"secret": sec, "uri": security.totp_uri(sec, u["username"], settings.get("app_title") or "NODE")}
 
@@ -338,6 +357,8 @@ class TwoFaEnable(BaseModel):
 def me_2fa_enable(b: TwoFaEnable, request: Request, u=R):
     if u["via"] != "session":
         raise HTTPException(400, "Session login required")
+    if u.get("totp_enabled"):  # otherwise anyone at an unlocked browser could swap the authenticator for their own
+        raise HTTPException(409, "2FA is already on. Disable it first to change the authenticator app.")
     if not security.totp_verify(b.secret, b.code):
         raise HTTPException(400, "Invalid 6-digit code. Check your authenticator app time and try again.")
     db.ex("UPDATE users SET totp_secret_enc=%s WHERE id=%s", (security.enc_text(b.secret.strip().upper()), u["id"]))
@@ -353,9 +374,13 @@ class TwoFaDisable(BaseModel):
 def me_2fa_disable(b: TwoFaDisable, request: Request, u=R):
     if u["via"] != "session":
         raise HTTPException(400, "Session login required")
+    pkey = f"pw:{u['id']}"
+    security.throttle_check(pkey)
     row = db.q1("SELECT pw_hash FROM users WHERE id=%s", (u["id"],))
     if not row or not security.check_pw(b.password, row["pw_hash"]):
+        security.throttle_fail(pkey, limit=5)
         raise HTTPException(400, "Current password is wrong")
+    security.throttle_ok(pkey)
     db.ex("UPDATE users SET totp_secret_enc='' WHERE id=%s", (u["id"],))
     audit(request, "2fa.disable", u["username"])
     return {"ok": True}
@@ -383,17 +408,18 @@ def change_pw(b: Pw, request: Request, response: Response, u=R):
         raise HTTPException(400, "Tokens have no password")
     pkey = f"pw:{u['id']}"
     security.throttle_check(pkey)
-    row = db.q1("SELECT pw_hash FROM users WHERE id=%s", (u["id"],))
+    row = db.q1("SELECT pw_hash, coalesce(session_epoch,1) session_epoch FROM users WHERE id=%s", (u["id"],))
     if not security.check_pw(b.old, row["pw_hash"]):
         security.throttle_fail(pkey, limit=5)
         raise HTTPException(400, "Current password is wrong")
     security.throttle_ok(pkey)
-    if len(b.new) < 8:
-        raise HTTPException(400, "New password needs at least 8 characters")
+    security.check_pw_strength(b.new)
+    if b.new == b.old:
+        raise HTTPException(400, "The new password must differ from the current one")
     new_hash = security.hash_pw(b.new)
     db.ex("UPDATE users SET pw_hash=%s, must_change=false WHERE id=%s", (new_hash, u["id"]))
     # every other session of this user dies with the old hash; this one gets a fresh cookie
-    response.set_cookie(security.COOKIE, security.make_cookie(u["id"], new_hash), httponly=True, samesite="lax", secure=config.COOKIE_SECURE,
+    response.set_cookie(security.COOKIE, security.make_cookie(u["id"], new_hash, row["session_epoch"]), httponly=True, samesite="lax", secure=config.COOKIE_SECURE,
                         max_age=int(settings.get("session_hours")) * 3600)
     audit(request, "password.change")
     return {"ok": True}
@@ -494,7 +520,7 @@ def add_device(b: DevIn, request: Request, u=Depends(need("admin"))):
                   (b.name, b.ip, b.role, b.site, b.vendor, b.model, b.os_profile, b.snmp_cred, b.ssh_cred, b.ssh_port, b.telnet_port, b.web_url, b.enabled, b.notes,
                    b.category, b.check_port or DEFAULT_PORT.get(b.category), b.rdp_port, b.mac, b.vlan))
     except Exception as e:
-        raise HTTPException(400, "Name already exists" if "unique" in str(e).lower() else str(e)[:200])
+        raise HTTPException(400, db_error(e))
     audit(request, "device.add", b.name, f"{b.category}/{b.role} {b.ip} site={b.site}")
     return r
 
@@ -525,9 +551,21 @@ def edit_device(did: int, b: dict, request: Request, u=A):
     safe_url(str(f.get("web_url", "")))
     if "ip" in f and f["ip"] and not netutil.valid_host(str(f["ip"])):
         raise HTTPException(400, "Invalid address")
-    db.ex(f"UPDATE devices SET {','.join(k + '=%s' for k in f)} WHERE id=%s", (*f.values(), did))
+    try:
+        db.ex(f"UPDATE devices SET {','.join(k + '=%s' for k in f)} WHERE id=%s", (*f.values(), did))
+    except Exception as e:
+        raise HTTPException(400, db_error(e))
     audit(request, "device.edit", old["name"], ipam.diff(old, f))
     return {"ok": True}
+
+
+@api.post("/devices/{did}/reset-hostkey")
+def reset_hostkey(did: int, request: Request, u=A):
+    """Forget the pinned SSH host key after a device was replaced or reinstalled; the next connection pins the new one."""
+    d = dev_or_404(did)
+    db.ex("UPDATE devices SET ssh_host_key='' WHERE id=%s", (did,))
+    audit(request, "device.hostkey_reset", d["name"], "had a pinned key" if d.get("ssh_host_key") else "no key was pinned")
+    return {"ok": True, "had_key": bool(d.get("ssh_host_key"))}
 
 
 @api.delete("/devices/{did}")
@@ -599,12 +637,16 @@ def _probe_device_snmp(d: dict, creds: list):
             }
         except snmp.SnmpError as e:
             last_err = str(e)
-    db.ex("UPDATE devices SET snmp_cred=NULL WHERE id=%s", (d["id"],))
+    # A device that answers nothing at all proves nothing about its credential: keep it, so a short outage does not end SNMP monitoring for good.
+    alive = netutil.ping(d["ip"], 2, 1)[0]
+    kept = d.get("snmp_cred") if not alive else None
+    if alive:
+        db.ex("UPDATE devices SET snmp_cred=NULL WHERE id=%s", (d["id"],))
     s = poller.poll_now(d["id"]) or {}
     return {
         "device_id": d["id"], "name": d["name"], "ip": d["ip"],
         "mode": "ping_port", "snmp_ok": False,
-        "snmp_cred": None, "snmp_cred_name": "",
+        "snmp_cred": kept, "snmp_cred_name": "",
         "reachable": bool(s.get("reachable", False)),
         "ping_ms": s.get("ping_ms"),
         "check_port": d.get("check_port"),
@@ -812,6 +854,8 @@ def scan(b: Scan, request: Request, u=Depends(need("operator"))):
         n = len(seen)
     except ValueError as e:
         raise HTTPException(400, f"Invalid target: {e}")
+    if b.creds and u["role"] != "admin" and not discovery.all_documented(seen):
+        raise HTTPException(403, "SNMP credentials may only be sent to networks that are registered in IPAM. Register the subnet first, or scan without a credential.")
     audit(request, "discovery.scan", ", ".join(t)[:200], f"{n} addresses, record={b.record}")
     return {"job": discovery.start_scan(t, b.creds, b.record, u["username"], site=own), "addresses": n}
 
@@ -828,9 +872,9 @@ def job(jid: str, u=R):
 @api.get("/alerts")
 def alerts(state: str = "active", limit: int = 200, u=R):
     w = {"active": "a.state<>'resolved'", "resolved": "a.state='resolved'", "all": "true"}.get(state, "true")
-    rows = db.q(f"SELECT a.*, d.name device, d.site FROM alerts a LEFT JOIN devices d ON d.id=a.device_id WHERE {w} AND a.kind<>'siem' ORDER BY (a.state='resolved'), a.opened_at DESC LIMIT %s", (min(limit, 500),))
     own = scoped(u)
-    return [r for r in rows if r["site"] == own] if own else rows
+    return db.q(f"SELECT a.*, d.name device, d.site FROM alerts a LEFT JOIN devices d ON d.id=a.device_id WHERE {w} AND a.kind<>'siem'{' AND d.site=%s' if own else ''} "
+                "ORDER BY (a.state='resolved'), a.opened_at DESC LIMIT %s", ([own] if own else []) + [max(1, min(limit, 500))])
 
 
 def alert_or_404(aid: int, u) -> dict:
@@ -1004,11 +1048,24 @@ class SnmpTestIn(BaseModel):
     cred: dict | None = None
 
 
-@api.post("/snmp/test")
-def snmp_test(b: SnmpTestIn, u=O):
-    host = (b.host or "").strip()
+def test_host(raw: str, u) -> str:
+    """Address for a credential test. NODE signs in there with a stored secret, so below admin only registered devices of the caller's site
+    qualify: with a free address anyone could point the test at their own machine and read the secret."""
+    host = (raw or "").strip()
     if not netutil.valid_host(host):
         raise HTTPException(400, "Invalid address")
+    if netutil.is_blocked_host(host):
+        raise HTTPException(400, "Target host is not allowed (loopback or link-local address)")
+    if security.RANK[u["role"]] < security.RANK["admin"] or u.get("scope") == "own":
+        if not any(security.site_ok(u, d["site"]) for d in db.q("SELECT site FROM devices WHERE ip=%s", (host,))):
+            raise HTTPException(403, "Only an admin may test an address that is not a registered device")
+    return host
+
+
+@api.post("/snmp/test")
+def snmp_test(b: SnmpTestIn, request: Request, u=O):
+    host = test_host(b.host, u)
+    audit(request, "snmp.test", host, f"credential={b.cred_id or 'typed'}")
     if b.cred_id:
         row = db.q1("SELECT data_enc FROM credentials WHERE id=%s AND kind='snmp'", (b.cred_id,))
         if not row:
@@ -1045,12 +1102,11 @@ class SshTestIn(BaseModel):
 
 
 @api.post("/ssh/test")
-def ssh_test(b: SshTestIn, u=O):
+def ssh_test(b: SshTestIn, request: Request, u=O):
     """Test an SSH credential against a host/port and report auth status, latency, and remote SSH banner."""
     import time as _t
-    host = (b.host or "").strip()
-    if not netutil.valid_host(host):
-        raise HTTPException(400, "Invalid address")
+    host = test_host(b.host, u)
+    audit(request, "ssh.test", host, f"credential={b.cred_id or '-'}")
     port = int(b.port or 22)
     if not 1 <= port <= 65535:
         raise HTTPException(400, "SSH port must be between 1 and 65535")
@@ -1063,7 +1119,9 @@ def ssh_test(b: SshTestIn, u=O):
         c = security.dec(row["data_enc"])
     except Exception:
         raise HTTPException(400, "SSH credential cannot be decrypted (SECRET_KEY changed?). Re-enter it in Admin > Credentials.")
-    dev = {"id": b.device_id, "ip": host, "ssh_port": port, "ssh_cred": b.cred_id}
+    # pin the host key on a device only when the test really goes to that device
+    did = b.device_id if b.device_id and db.q1("SELECT 1 FROM devices WHERE id=%s AND ip=%s", (b.device_id, host)) else None
+    dev = {"id": did, "ip": host, "ssh_port": port, "ssh_cred": b.cred_id}
     t0 = _t.monotonic()
     cli = None
     try:
@@ -1158,12 +1216,21 @@ def config_drift(u=R):
     return configure.drift_report(site=scoped(u))
 
 
+def config_text(sealed: str, u) -> str:
+    """A stored configuration, with passwords, keys and communities masked for read-only roles."""
+    try:
+        txt = security.dec_text(sealed)
+    except Exception:
+        raise HTTPException(409, "This snapshot was encrypted with another SECRET_KEY and cannot be read here")
+    return txt if security.RANK[u["role"]] >= 2 else configure.redact(txt)
+
+
 @api.get("/config/snapshots/{sid}")
 def snap(sid: int, u=R):
     r = db.q1("SELECT s.*, d.name device, d.site device_site FROM config_snapshots s JOIN devices d ON d.id=s.device_id WHERE s.id=%s", (sid,))
     if not r or not security.site_ok(u, r.pop("device_site")):
         raise HTTPException(404, "Not found")
-    r["content"] = security.dec_text(r["content"])  # stored encrypted: device configs hold passwords and SNMP communities
+    r["content"] = config_text(r["content"], u)  # stored encrypted: device configs hold passwords and SNMP communities
     return r
 
 
@@ -1192,7 +1259,7 @@ def config_search(q: str = "", u=R):
     out = []
     for r in rows:
         try:
-            txt = security.dec_text(r["content"])
+            txt = config_text(r["content"], u)
         except Exception:
             continue
         matches = []
@@ -1377,6 +1444,12 @@ def users(u=A):
     return db.q("SELECT u.id,u.username,u.full_name,u.role,u.role_key,u.site,u.active,u.last_login,r.label role_label FROM users u LEFT JOIN roles r ON r.key=u.role_key ORDER BY u.username")
 
 
+def keep_one_admin(uid: int):
+    """Refuse a change that would leave nobody able to manage the system."""
+    if not db.q1("SELECT 1 FROM users WHERE role='admin' AND active AND id<>%s LIMIT 1", (uid,)) and db.q1("SELECT 1 FROM users WHERE id=%s AND role='admin' AND active", (uid,)):
+        raise HTTPException(400, "This is the last active admin account. Create another admin first.")
+
+
 @api.post("/admin/users")
 def user_save(b: UserIn, request: Request, u=A):
     r = db.q1("SELECT base,scope FROM roles WHERE key=%s", (b.role_key or b.role,))
@@ -1385,16 +1458,18 @@ def user_save(b: UserIn, request: Request, u=A):
     b.role_key, b.role = b.role_key or b.role, r["base"]  # the role decides the permission level
     if r["scope"] == "own" and not b.site:
         raise HTTPException(400, "This role is limited to one site. Fill in the site.")
+    if not b.username.strip():
+        raise HTTPException(400, "A username is required")
     ex_ = db.q1("SELECT id FROM users WHERE lower(username)=lower(%s)", (b.username,))
+    if b.password or not ex_:
+        security.check_pw_strength(b.password)
     if ex_:
-        if b.password and len(b.password) < 8:
-            raise HTTPException(400, "Password needs at least 8 characters")
+        if b.role != "admin" or not b.active:
+            keep_one_admin(ex_["id"])
         db.ex("UPDATE users SET full_name=%s, role=%s, role_key=%s, site=%s, active=%s WHERE id=%s", (b.full_name, b.role, b.role_key, b.site, b.active, ex_["id"]))
         if b.password:
             db.ex("UPDATE users SET pw_hash=%s, must_change=true WHERE id=%s", (security.hash_pw(b.password), ex_["id"]))
     else:
-        if len(b.password) < 8:
-            raise HTTPException(400, "Password needs at least 8 characters")
         db.ex("INSERT INTO users(username,full_name,pw_hash,role,role_key,site,active,must_change) VALUES (%s,%s,%s,%s,%s,%s,%s,true)", (b.username, b.full_name, security.hash_pw(b.password), b.role, b.role_key, b.site, b.active))
     audit(request, "user.save", b.username, f"role={b.role_key} (level {b.role}) site={b.site or '-'} active={b.active}{' password reset' if b.password else ''}")
     return {"ok": True}
@@ -1404,8 +1479,12 @@ def user_save(b: UserIn, request: Request, u=A):
 def user_del(uid: int, request: Request, u=A):
     if uid == u["id"]:
         raise HTTPException(400, "You cannot delete your own account")
-    db.ex("DELETE FROM users WHERE id=%s", (uid,))
-    audit(request, "user.delete", str(uid))
+    keep_one_admin(uid)
+    r = db.q1("DELETE FROM users WHERE id=%s RETURNING username", (uid,))
+    if not r:
+        raise HTTPException(404, "User not found")
+    mine.clear_session_ssh(uid)
+    audit(request, "user.delete", r["username"], f"id={uid}")
     return {"ok": True}
 
 
@@ -1443,7 +1522,7 @@ def cred_del(cid: int, request: Request, u=A):
     return {"ok": True}
 
 
-_SECRET_SETTINGS = {"oidc_client_secret", "telegram_bot_token", "ticket_webhook_auth"}
+_SECRET_SETTINGS = {"oidc_client_secret", "telegram_bot_token", "ticket_webhook_auth", "soc_ai_key"}
 
 
 def _mask_settings(d: dict) -> dict:
@@ -1615,7 +1694,7 @@ def admin_system(u=A):
 
 @api.post("/admin/db/optimize")
 def admin_db_optimize(request: Request, u=A):
-    targets = ("events", "metrics", "flows", "interfaces", "alerts", "config_snapshots")
+    targets = ("events", "soc_events", "metrics", "flows", "interfaces", "alerts", "config_snapshots")
     for t in targets:
         db.ex(f"ANALYZE {t}")
     audit(request, "db.optimize", ",".join(targets))
@@ -1677,22 +1756,30 @@ async def terminal(ws: WebSocket, did: int, proto: str = "ssh"):
     origin, host = ws.headers.get("origin"), ws.headers.get("host")
     if origin and urllib.parse.urlparse(origin).netloc != host:
         return await ws.close(code=4403)
+
+    def may_use(u):
+        menus = (u or {}).get("menus") or ["*"]
+        return bool(u) and security.RANK[u["role"]] >= 2 and not u.get("must_change") and ("*" in menus or "ssh" in menus)
+
     u = security.user_from_request(ws)
-    menus = (u or {}).get("menus") or ["*"]
-    if not u or security.RANK[u["role"]] < 2 or u.get("must_change") or ("*" not in menus and "ssh" not in menus):
+    if not may_use(u):
         return await ws.close(code=4401)
     d = db.q1("SELECT * FROM devices WHERE id=%s", (did,))
     if not d or not security.site_ok(u, d["site"]):
         return await ws.close(code=4404)
+
+    def still():
+        n = security.user_from_request(ws)
+        return may_use(n) and security.site_ok(n, d["site"])
     await ws.accept()
     cip = ws.client.host if ws.client else ""
     db.ex("INSERT INTO audit(username,action,target,detail,ip) VALUES (%s,'terminal.open',%s,%s,%s)",
           (u["username"], d["name"], proto, cip))
     try:
         if proto == "telnet":
-            await ssh.telnet_bridge(ws, d, u["username"])
+            await security.run_while(ws, still, ssh.telnet_bridge(ws, d, u["username"]))
         else:
-            await ssh.ssh_bridge(ws, d, u["username"], u["id"] if u.get("via") == "session" else 0, cip, u.get("session_epoch", 1))
+            await security.run_while(ws, still, ssh.ssh_bridge(ws, d, u["username"], u["id"] if u.get("via") == "session" else 0, cip, u.get("session_epoch", 1)))
     except Exception as e:
         with contextlib.suppress(Exception):
             await ws.send_text(f"\r\n\x1b[31m{str(e)[:200]}\x1b[0m\r\n")
@@ -1702,7 +1789,7 @@ async def terminal(ws: WebSocket, did: int, proto: str = "ssh"):
 
 
 app.websocket("/ws/desktop")(desktop.ws_desktop)
-for r_ in (analyzer.router, chatops.router, sso.router, ipam.router, duty.router, desktop.router, people.router, feed.router, reports.router, importer.router, app_backup.router, cmdb.router, siem.router, soc.router, flow.router, monitor.router, maint.router, bulk.router, sites.router, ifaces.router, dashboards.router, clients.router, integrations.router, mine.router):
+for r_ in (analyzer.router, chatops.router, sso.router, ipam.router, duty.router, desktop.router, people.router, feed.router, reports.router, importer.router, app_backup.router, cmdb.router, siem.router, soc.router, logdaily.router, flow.router, monitor.router, maint.router, bulk.router, sites.router, ifaces.router, dashboards.router, clients.router, integrations.router, mine.router):
     api.include_router(r_)
 app.include_router(api, prefix="/api")
 app.include_router(api, prefix="/api/v1", include_in_schema=False)

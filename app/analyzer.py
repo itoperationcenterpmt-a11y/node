@@ -283,7 +283,9 @@ def global_trace(q: str = "", u=R):
         "interfaces": db.q(f"""SELECT i.id, i.device_id, d.name device, d.site, i.name, i.mac, i.alias, i.purpose, i.oper_up
                                FROM interfaces i JOIN devices d ON d.id=i.device_id
                                WHERE (i.mac ILIKE %s OR i.alias ILIKE %s OR i.purpose ILIKE %s) {'AND d.site=%s' if own else ''} LIMIT 20""", [like, like, like] + sa),
-        "ipam": db.q("SELECT host(ip) ip, hostname, mac, status, note FROM ips WHERE host(ip) ILIKE %s OR hostname ILIKE %s OR mac ILIKE %s LIMIT 20", [like, like, like]),
+        "ipam": db.q(f"""SELECT host(i.ip) ip, i.hostname, i.mac, i.status, i.note FROM ips i WHERE (host(i.ip) ILIKE %s OR i.hostname ILIKE %s OR i.mac ILIKE %s)
+                         {"AND (EXISTS (SELECT 1 FROM subnets n WHERE n.site=%s AND i.ip <<= n.cidr) OR EXISTS (SELECT 1 FROM devices d WHERE d.id=i.device_id AND d.site=%s))" if own else ""} LIMIT 20""",
+                     [like, like, like] + sa * 2),
     }
 
 
@@ -528,6 +530,7 @@ def live_parse(did: int, b: LiveParseIn, request: Request, u=O):
             db.ex("INSERT INTO config_snapshots(device_id,taken_by,source,sha,size,content) VALUES (%s,%s,'live-ssh',%s,%s,%s)",
                   (did, u["username"], sha, len(body), security.enc_text(body)))
             saved_snap = True
+            audit(request, "config.snapshot.live", d["name"], f"sha={sha} source={source}")
 
     if b.sync_ipam:
         for v in parsed["vlans"]:
@@ -624,6 +627,7 @@ class HandoverIn(BaseModel):
     ongoing: str = ""
     actions: str = ""
     priority: str = "normal"
+    alert_ids: list[int] = []
 
 
 @router.post("/handovers")
@@ -632,11 +636,27 @@ def handover_add(b: HandoverIn, request: Request, u=O):
         raise HTTPException(400, "Summary is required")
     pri = b.priority if b.priority in ("normal", "urgent") else "normal"
     s = _site(u) or b.site.strip()[:80]
-    r = db.q1("""INSERT INTO shift_handovers(site,shift,author,summary,ongoing,actions,priority)
-                 VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
-              (s, b.shift.strip()[:40], u["username"], b.summary.strip()[:500], b.ongoing.strip()[:2000], b.actions.strip()[:2000], pri))
+    # the alerts are copied as they are now: the note must still make sense after they are resolved
+    items = db.q("""SELECT a.id, a.title, a.severity, coalesce(d.name,'') device, coalesce(d.site,'') site, coalesce(a.ack_by,'') ack_by, a.opened_at::text opened_at
+                    FROM alerts a LEFT JOIN devices d ON d.id=a.device_id WHERE a.id = ANY(%s) AND a.state<>'resolved' AND (%s='' OR d.site=%s) ORDER BY a.id LIMIT 200""", (b.alert_ids[:200], s, s))
+    r = db.q1("""INSERT INTO shift_handovers(site,shift,author,summary,ongoing,actions,priority,items)
+                 VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+              (s, b.shift.strip()[:40], u["username"], b.summary.strip()[:500], b.ongoing.strip()[:2000], b.actions.strip()[:2000], pri, db.J(items)))
     audit(request, "handover.add", s or "all", b.summary.strip()[:120])
     return r
+
+
+@router.post("/handovers/{hid}/read")
+def handover_read(hid: int, request: Request, u=O):
+    h = db.q1("SELECT site, author, read_by FROM shift_handovers WHERE id=%s", (hid,))
+    if not h or (_site(u) and h["site"] != _site(u)):
+        raise HTTPException(404, "Handover not found")
+    if h["author"] == u["username"]:
+        raise HTTPException(400, "Someone of the next shift confirms this note, not its author")
+    if not h["read_by"]:
+        db.ex("UPDATE shift_handovers SET read_by=%s, read_at=now() WHERE id=%s AND read_by=''", (u["username"], hid))
+        audit(request, "handover.read", str(hid))
+    return {"ok": True}
 
 
 @router.delete("/handovers/{hid}")

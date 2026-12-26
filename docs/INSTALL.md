@@ -32,6 +32,16 @@ Hanya hal yang dibutuhkan untuk menyalakan aplikasi yang memakai variabel lingku
 
 ADMIN_USER dan ADMIN_PASSWORD hanya dipakai saat tabel pengguna masih kosong. Mengubahnya sesudah itu tidak berpengaruh.
 
+## Membuka NODE dari komputer lain
+
+Bawaannya NODE menerima koneksi di semua alamat server: buka `http://<IP server>:8989`. Bila tidak terbuka dari komputer lain:
+
+1. Pastikan `BIND` di `.env` kosong atau `0.0.0.0`.
+2. Izinkan port 8989 di firewall server. Di Windows, dari PowerShell sebagai administrator: `New-NetFirewallRule -DisplayName "NODE 8989" -Direction Inbound -Protocol TCP -LocalPort 8989 -Action Allow`
+3. Beri server IP tetap, supaya alamatnya tidak berubah.
+
+Untuk pemakaian sehari-hari oleh banyak orang, pakai HTTPS (lihat `KEAMANAN.md`).
+
 ## Pindah ke produksi
 
 1. Ubah `DB_PASSWORD` dan `ADMIN_PASSWORD` di `.env`. Kalau database sudah terlanjur dibuat dengan kata sandi lama, hapus volume dengan `docker compose down -v` sebelum start ulang.

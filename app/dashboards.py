@@ -41,6 +41,8 @@ DEFAULTS = [
     )),
 ]
 
+SUMMARY_COVERS = ("ops_kpi", "host_avail", "problems_sev", "problems")
+
 
 def seed():
     if not db.q1("SELECT 1 FROM dashboards LIMIT 1"):
@@ -70,6 +72,14 @@ def seed():
             if len(ws) != len(d["widgets"] or []):
                 db.ex("UPDATE dashboards SET widgets=%s WHERE id=%s", (db.J(ws), d["id"]))
         db.ex("INSERT INTO settings(key,value) VALUES ('dash_no_onduty_v1','true')")
+    if not db.q1("SELECT 1 FROM settings WHERE key='dash_v27'"):
+        # The dashboard now opens with a summary (devices, alerts, branches, duty). The widgets that repeat it leave the two built-in dashboards.
+        # The layouts from before are kept in the setting dash_before_v27; every widget can still be added again with Edit dashboard.
+        old = db.q("SELECT id,name,widgets FROM dashboards WHERE name = ANY(%s)", ([n for n, _, _ in DEFAULTS],))
+        db.ex("INSERT INTO settings(key,value) VALUES ('dash_before_v27',%s) ON CONFLICT (key) DO NOTHING", (db.J(old),))
+        for x in old:
+            db.ex("UPDATE dashboards SET widgets=%s WHERE id=%s", (db.J([w for w in x["widgets"] if w.get("type") not in SUMMARY_COVERS]), x["id"]))
+        db.ex("INSERT INTO settings(key,value) VALUES ('dash_v27','true')")
 
 
 class DashIn(BaseModel):

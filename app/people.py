@@ -8,7 +8,7 @@ from .security import audit, need
 router = APIRouter()
 R, O, A = Depends(need("viewer")), Depends(need("operator")), Depends(need("admin"))
 # Menu keys a role can open. Same keys as the tabs in the UI (static/core.js), "*" = all.
-MENUS = ["overview", "devices", "topology", "discovery", "alerts", "insights", "duty", "people", "ipam", "ssh", "desktop", "remote", "configure", "reports", "import", "backup", "cmdb", "services", "apps", "servers", "traffic", "siem", "siemrules", "maintenance", "map", "sites", "ifaces", "reference", "utilities", "clients", "wifi"]
+MENUS = ["overview", "devices", "topology", "discovery", "alerts", "insights", "duty", "people", "ipam", "ssh", "desktop", "remote", "configure", "reports", "import", "backup", "cmdb", "services", "apps", "servers", "traffic", "siem", "siemrules", "maintenance", "map", "sites", "ifaces", "reference", "utilities", "clients", "wifi", "soc", "socanalyst", "geomap", "sla", "sshlog", "handover"]
 ROLES = [  # key, label, description, base, menus, scope. Adapted from the itoc-engine seed.
     ("admin", "Super Admin", "System administrator. Every menu, settings, roles and users.", "admin", ["*"], "all"),
     ("coordinator", "ITOC Coordinator", "Shift coordinator. Every menu except Admin; may change devices, IPAM and push configuration.", "operator", ["*"], "all"),

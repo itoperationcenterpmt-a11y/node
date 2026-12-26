@@ -5,10 +5,11 @@
 - Provides KQL-style search & structured telemetry for the SOC Monitoring Dashboard."""
 import csv, datetime as dt, hashlib, io, ipaddress, json, random, re, threading, time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel
-from . import config, db, security, settings
+from . import cache, config, db, netutil, security, settings
 from .security import audit, need
 
 log = config.log
@@ -23,8 +24,6 @@ _eps_ring: deque[float] = deque(maxlen=200_000)
 _soc_cache_lock = threading.Lock()
 _soc_meta_cache: dict[tuple, tuple[float, object]] = {}
 _SOC_CACHE_TTL = 60.0
-_soc_dash_lock = threading.Lock()
-_soc_queue_lock = threading.Lock()
 
 
 def _cache_get(key: tuple, ttl: float = _SOC_CACHE_TTL):
@@ -47,6 +46,14 @@ def _cache_set(key: tuple, val):
 def _clear_soc_cache():
     with _soc_cache_lock:
         _soc_meta_cache.clear()
+    cache.clear("soc")
+
+
+def _parallel(**jobs) -> dict:
+    """Run independent read queries side by side instead of one after another."""
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        futs = {k: ex.submit(f) for k, f in jobs.items()}
+        return {k: f.result() for k, f in futs.items()}
 
 # Country centroids (lat, lon) for the GeoIP Threat Map
 COUNTRY_COORDS: dict[str, tuple[float, float]] = {
@@ -509,9 +516,12 @@ def store_batch(rows: list[dict]):
     _record_eps(len(rows))
 
 
-def purge():
-    days = max(1, int(settings.get("siem_retention_days") or 30))
-    low_days = min(days, 7)
+LOW_DAYS = 7  # low-severity and traffic rows are the bulk and are kept shorter
+
+
+def purge(grace: int = 0):
+    days = max(1, int(settings.get("siem_retention_days") or 30)) + grace
+    low_days = min(days, LOW_DAYS + grace)
     n1 = db.purge_batched("soc_events", "ts < now() - (%s * interval '1 day') AND (severity='low' OR log_type='traffic')", (low_days,))
     n2 = db.purge_batched("soc_events", "ts < now() - (%s * interval '1 day')", (days,))
     if n1 + n2 > 0:
@@ -629,13 +639,8 @@ def compile_kql(q: str) -> tuple[str, list]:
     return "(" + " OR ".join(or_sqls) + ")", params
 
 
-def _location_observers(hours: int = 24) -> dict[str, list[str]]:
-    """Map each site/location name to its Panorama firewall/observer hostnames (cached 60s)."""
-    h_win = max(hours, 24)
-    ck = ("loc_obs", h_win)
-    cached = _cache_get(ck)
-    if cached is not None:
-        return cached
+def observer_sites(observers) -> dict[str, str]:
+    """Site of each firewall name; names that match no site are left out."""
     devs = db.q("SELECT name, sys_name, site FROM devices WHERE enabled AND site <> ''")
     dmap: dict[str, str] = {}
     for d in devs:
@@ -644,13 +649,8 @@ def _location_observers(hours: int = 24) -> dict[str, list[str]]:
         if d["sys_name"]:
             dmap[d["sys_name"].lower()] = d["site"]
     sites = [r["name"] for r in db.q("SELECT name FROM sites WHERE name <> '' AND lower(name) <> 'default' ORDER BY name")]
-    obs_rows = db.q(
-        "SELECT DISTINCT observer FROM soc_events WHERE ts >= now() - (%s * interval '1 hour') AND observer <> '' AND observer <> '0' ORDER BY 1 LIMIT 120",
-        (h_win,),
-    )
-    loc_obs: dict[str, list[str]] = {}
-    for r in obs_rows:
-        obs = r["observer"]
+    out: dict[str, str] = {}
+    for obs in observers:
         ol = obs.lower()
         site_name = dmap.get(ol, "")
         if not site_name:
@@ -669,7 +669,24 @@ def _location_observers(hours: int = 24) -> dict[str, list[str]]:
                             site_name = sn
                             break
         if site_name:
-            loc_obs.setdefault(site_name, []).append(obs)
+            out[obs] = site_name
+    return out
+
+
+def _location_observers(hours: int = 24) -> dict[str, list[str]]:
+    """Map each site/location name to its Panorama firewall/observer hostnames (cached 60s)."""
+    h_win = max(hours, 24)
+    ck = ("loc_obs", h_win)
+    cached = _cache_get(ck)
+    if cached is not None:
+        return cached
+    obs_rows = db.q(
+        "SELECT DISTINCT observer FROM soc_events WHERE ts >= now() - (%s * interval '1 hour') AND observer <> '' AND observer <> '0' ORDER BY 1 LIMIT 120",
+        (h_win,),
+    )
+    loc_obs: dict[str, list[str]] = {}
+    for obs, site_name in observer_sites([r["observer"] for r in obs_rows]).items():
+        loc_obs.setdefault(site_name, []).append(obs)
     return _cache_set(ck, loc_obs)
 
 
@@ -722,23 +739,25 @@ def _build_where(hours: int, host: str = "", zone: str = "", action: str = "", q
     return " AND ".join(w), a
 
 
+_FOLD = ("total", "threats", "critical", "high", "medium", "low", "denied", "blocked", "vpn_ok", "auth_fail", "failed_auth", "allowed_crit_high")
+
+
+def own_observers(u, hours: int = 24) -> list[str] | None:
+    """Firewalls a site-limited role may see, or None when there is no limit."""
+    own = security.site_of(u)
+    return (_location_observers(hours).get(own) or []) if own else None
+
+
 # ---------- API Endpoints ----------
 @router.get("/soc/dashboard")
 def soc_dashboard(hours: int = 24, site: str = "", host: str = "", zone: str = "", action: str = "", q: str = "", u=R):
     hours = max(1, min(hours, 720))
-    dk = ("dash", hours, site, host, zone, action, q)
-    cached = _cache_get(dk, ttl=12.0)
-    if cached is not None:
-        return cached
-    with _soc_dash_lock:
-        cached = _cache_get(dk, ttl=12.0)
-        if cached is not None:
-            return cached
-        res = _soc_dashboard_compute(hours, site, host, zone, action, q)
-        return _cache_set(dk, res)
+    own = security.site_of(u)
+    site = own or site
+    return cache.swr(("soc.dash", hours, own, site, host, zone, action, q), cache.window_ttl(hours), lambda: _soc_dashboard_compute(hours, site, host, zone, action, q, own))
 
 
-def _soc_dashboard_compute(hours: int, site: str, host: str, zone: str, action: str, q: str):
+def _soc_dashboard_compute(hours: int, site: str, host: str, zone: str, action: str, q: str, own: str = ""):
     loc_obs = _location_observers(hours)
     wh, args = _build_where(hours, host, zone, action, q, site=site, loc_obs=loc_obs)
     wh_prev, args_prev = _build_where(hours, host, zone, action, q, offset_hours=hours, site=site, loc_obs=loc_obs)
@@ -751,7 +770,9 @@ def _soc_dashboard_compute(hours: int, site: str, host: str, zone: str, action: 
 
     # Time bucket step for trends & KPI totals (computed in a single pass over {wh}; avoid regexes on millions of rows)
     bucket_sec = 300 if hours <= 2 else 1800 if hours <= 12 else 7200 if hours <= 48 else 21600 if hours <= 168 else 86400
-    trends = db.q(f"""SELECT to_timestamp(floor(extract(epoch FROM ts) / %s) * %s) AS t,
+    # One parallel scan folds millions of rows into a small table; every breakdown below is summed from it instead of scanning again.
+    deny = list(DENY_ACTIONS)
+    folded = lambda: db.q(f"""WITH agg AS MATERIALIZED (SELECT to_timestamp(floor(extract(epoch FROM ts) / %s) * %s) AS t, app, url_category, src_country, observer,
         count(*) total,
         count(*) FILTER (WHERE log_type IN ('threat','url') OR severity IN ('critical','high')) threats,
         count(*) FILTER (WHERE severity='critical') critical,
@@ -759,11 +780,56 @@ def _soc_dashboard_compute(hours: int, site: str, host: str, zone: str, action: 
         count(*) FILTER (WHERE severity='medium') medium,
         count(*) FILTER (WHERE severity NOT IN ('critical','high','medium')) low,
         count(*) FILTER (WHERE action = ANY(%s)) denied,
+        count(*) FILTER (WHERE lower(action) = ANY(%s)) blocked,
         count(*) FILTER (WHERE log_type='globalprotect' AND action IN ('allow','success','succeeded') AND lower(subtype) = ANY(%s)) vpn_ok,
         count(*) FILTER (WHERE action = 'auth-failed' OR (log_type='globalprotect' AND action LIKE '%%fail%%')) auth_fail,
         count(*) FILTER (WHERE action = 'auth-failed' OR (log_type='globalprotect' AND (action LIKE '%%fail%%' OR severity IN ('critical','high')))) failed_auth,
         count(*) FILTER (WHERE severity IN ('critical','high') AND log_type NOT IN ('system','config') AND action IN ('allow','allowed','alert')) allowed_crit_high
-        FROM soc_events WHERE {wh} GROUP BY 1 ORDER BY 1""", [bucket_sec, bucket_sec, list(DENY_ACTIONS), list(GP_GATEWAY_TUNNEL_SUBTYPES)] + args)
+        FROM soc_events WHERE {wh} GROUP BY 1, 2, 3, 4, 5)
+        SELECT GROUPING(t, app, url_category, src_country, observer) g, t, app, url_category, src_country, observer,
+            {', '.join(f'sum({c})::bigint {c}' for c in _FOLD)}
+        FROM agg GROUP BY GROUPING SETS ((t), (app), (url_category), (src_country), (observer))""", [bucket_sec, bucket_sec, deny, deny, list(GP_GATEWAY_TUNNEL_SUBTYPES)] + args)
+
+    # GlobalProtect & IPSec VPN status (list & count only users whose latest real gateway/tunnel event is active, excluding portal-only, prelogin & logout)
+    gp_session_subs = list(GP_GATEWAY_TUNNEL_SUBTYPES) + ["gateway-logout", "gateway-config-release"]
+    pk = ("prev", hours, site, host, zone, action, q)
+    got = _parallel(
+        folded=folded,
+        # The previous window is historical; cached for 5 minutes to avoid rescanning on every refresh
+        prev=lambda: _cache_get(pk, ttl=300.0) or _cache_set(pk, db.q1(f"""SELECT
+            count(*) FILTER (WHERE log_type IN ('threat','url') OR severity IN ('critical','high')) threats,
+            count(*) FILTER (WHERE action = ANY(%s)) denied,
+            count(*) FILTER (WHERE action = 'auth-failed' OR (log_type='globalprotect' AND (action LIKE '%%fail%%' OR severity IN ('critical','high')))) failed_auth
+            FROM soc_events WHERE {wh_prev}""", [deny] + args_prev)),
+        vpn_users=lambda: db.q(f"""SELECT username, src_ip, src_country, observer, dst_ip, subtype, ts FROM (
+            SELECT DISTINCT ON (username) username, src_ip, src_country, observer, dst_ip, subtype, action, ts
+            FROM soc_events
+            WHERE {wh} AND log_type='globalprotect' AND username <> ''
+              AND lower(subtype) = ANY(%s)
+            ORDER BY username, ts DESC
+        ) latest
+        WHERE lower(action) IN ('allow','success','succeeded')
+          AND lower(subtype) NOT IN ('gateway-logout', 'gateway-config-release')
+        ORDER BY ts DESC LIMIT 200""", args + [gp_session_subs]),
+        vpn_tunnels=lambda: db.q1(f"""SELECT
+            count(DISTINCT observer) FILTER (WHERE lower(action) IN ('allow','success','succeeded') AND lower(subtype) = ANY(%s)) up_n,
+            count(DISTINCT src_ip) FILTER (WHERE lower(action) LIKE '%%fail%%') fail_n
+            FROM soc_events WHERE {wh} AND log_type='globalprotect'""", [list(GP_GATEWAY_TUNNEL_SUBTYPES)] + args),
+        top_threat=lambda: db.q1(f"""SELECT COALESCE(NULLIF(threat_name,''), NULLIF(rule,''), app, log_type) AS name,
+                COALESCE(NULLIF(src_zone,''), NULLIF(dst_zone,''), 'untrust') AS zone,
+                severity, count(*) AS n
+            FROM soc_events WHERE {wh} AND severity IN ('critical','high')
+            GROUP BY 1, 2, 3
+            ORDER BY CASE severity WHEN 'critical' THEN 1 ELSE 2 END, n DESC LIMIT 1""", args),
+        facets=lambda: _soc_facets(hours),
+        correlations=lambda: _compute_correlations(hours),
+        sla=lambda: _compute_sla(hours),
+    )
+    by_set: dict[int, list] = {}
+    for r in got["folded"]:
+        by_set.setdefault(r["g"], []).append(r)
+    trends = [{"t": r["t"], **{c: r[c] for c in _FOLD if c != "blocked"}} for r in sorted(by_set.get(15, []), key=lambda r: r["t"])]  # bit set = column folded away
+    prev = got["prev"]
 
     kpi = {
         "total_events": sum(r["total"] for r in trends),
@@ -777,52 +843,23 @@ def _soc_dashboard_compute(hours: int, site: str, host: str, zone: str, action: 
         "allowed_crit_high": sum(r["allowed_crit_high"] for r in trends),
     }
 
-    # Previous window (24h-48h ago) is historical; cache for 5 minutes to avoid rescanning on every refresh
-    pk = ("prev", hours, site, host, zone, action, q)
-    prev = _cache_get(pk, ttl=300.0)
-    if prev is None:
-        prev = db.q1(f"""SELECT
-            count(*) FILTER (WHERE log_type IN ('threat','url') OR severity IN ('critical','high')) threats,
-            count(*) FILTER (WHERE action = ANY(%s)) denied,
-            count(*) FILTER (WHERE action = 'auth-failed' OR (log_type='globalprotect' AND (action LIKE '%%fail%%' OR severity IN ('critical','high')))) failed_auth
-            FROM soc_events WHERE {wh_prev}""", [list(DENY_ACTIONS)] + args_prev)
-        _cache_set(pk, prev)
-
     def pct_delta(cur_v: int, prev_v: int) -> float | None:
         if not prev_v:
             return None
         return round(((cur_v - prev_v) / prev_v) * 100.0, 1)
 
     # Top App-ID & Blocked Applications
-    top_apps = db.q(f"""SELECT app, count(*) n, count(*) FILTER (WHERE lower(action) = ANY(%s)) blocked
-        FROM soc_events WHERE {wh} AND app <> '' GROUP BY 1 ORDER BY 2 DESC LIMIT 8""", [list(DENY_ACTIONS)] + args)
+    top = lambda g, col, n: sorted((r for r in by_set.get(g, []) if r[col]), key=lambda r: -r["total"])[:n]
+    top_apps = [{"app": r["app"], "n": r["total"], "blocked": r["blocked"]} for r in top(23, "app", 8)]
 
     # Blocked URL Categories
-    url_cats = db.q(f"""SELECT url_category AS category, count(*) n
-        FROM soc_events WHERE {wh} AND url_category <> '' GROUP BY 1 ORDER BY 2 DESC LIMIT 7""", args)
+    url_cats = [{"category": r["url_category"], "n": r["total"]} for r in top(27, "url_category", 7)]
 
-    # GlobalProtect & IPSec VPN status (list & count only users whose latest real gateway/tunnel event is active, excluding portal-only, prelogin & logout)
-    gp_session_subs = list(GP_GATEWAY_TUNNEL_SUBTYPES) + ["gateway-logout", "gateway-config-release"]
-    vpn_user_rows = db.q(f"""SELECT username, src_ip, src_country, observer, dst_ip, subtype, ts FROM (
-            SELECT DISTINCT ON (username) username, src_ip, src_country, observer, dst_ip, subtype, action, ts
-            FROM soc_events
-            WHERE {wh} AND log_type='globalprotect' AND username <> ''
-              AND lower(subtype) = ANY(%s)
-            ORDER BY username, ts DESC
-        ) latest
-        WHERE lower(action) IN ('allow','success','succeeded')
-          AND lower(subtype) NOT IN ('gateway-logout', 'gateway-config-release')
-        ORDER BY ts DESC LIMIT 200""", args + [gp_session_subs])
+    vpn_user_rows, vpn_tunnels = got["vpn_users"], got["vpn_tunnels"]
     vpn_users = len(vpn_user_rows)
-    vpn_tunnels = db.q1(f"""SELECT
-        count(DISTINCT observer) FILTER (WHERE lower(action) IN ('allow','success','succeeded') AND lower(subtype) = ANY(%s)) up_n,
-        count(DISTINCT src_ip) FILTER (WHERE lower(action) LIKE '%%fail%%') fail_n
-        FROM soc_events WHERE {wh} AND log_type='globalprotect'""", [list(GP_GATEWAY_TUNNEL_SUBTYPES)] + args)
 
     # GeoIP Threat Map (top source countries with coords & ISO code)
-    geo_rows = db.q(f"""SELECT src_country AS country, count(*) n,
-        count(*) FILTER (WHERE severity IN ('critical','high')) hi_n
-        FROM soc_events WHERE {wh} AND src_country <> '' GROUP BY 1 ORDER BY 2 DESC LIMIT 12""", args)
+    geo_rows = [{"country": r["src_country"], "n": r["total"], "hi_n": r["critical"] + r["high"]} for r in top(29, "src_country", 12)]
     geo_tot = sum(r["n"] for r in geo_rows) or 1
     geo = []
     for r in geo_rows:
@@ -877,16 +914,9 @@ def _soc_dashboard_compute(hours: int, site: str, host: str, zone: str, action: 
         ORDER BY sr, ts DESC LIMIT 90""", args * 4)
 
     # Top Threat highlight & Top Firewalls for Hero topology card
-    top_threat_row = db.q1(f"""SELECT COALESCE(NULLIF(threat_name,''), NULLIF(rule,''), app, log_type) AS name,
-            COALESCE(NULLIF(src_zone,''), NULLIF(dst_zone,''), 'untrust') AS zone,
-            severity, count(*) AS n
-        FROM soc_events WHERE {wh} AND severity IN ('critical','high')
-        GROUP BY 1, 2, 3
-        ORDER BY CASE severity WHEN 'critical' THEN 1 ELSE 2 END, n DESC LIMIT 1""", args)
-    top_fws = db.q(f"""SELECT observer, count(*) AS n,
-            count(*) FILTER (WHERE severity='critical') AS crit
-        FROM soc_events WHERE {wh} AND observer <> ''
-        GROUP BY 1 ORDER BY crit DESC, n DESC LIMIT 3""", args)
+    top_threat_row = got["top_threat"]
+    top_fws = [{"observer": r["observer"], "n": r["total"], "crit": r["critical"]}
+               for r in sorted((r for r in by_set.get(30, []) if r["observer"]), key=lambda r: (-r["critical"], -r["total"]))[:3]]
 
     # Enrich each triage row with real branch/location mapping and persistent L2 triage status
     obs_to_site = {}
@@ -911,7 +941,13 @@ def _soc_dashboard_compute(hours: int, site: str, host: str, zone: str, action: 
     recent = enriched_recent
 
     # Facets for dropdowns (cached 60s)
-    hosts, zones, actions = _soc_facets(hours)
+    hosts, zones, actions = got["facets"]
+    correlations, locations = got["correlations"], sorted(loc_obs.keys())
+    if own:  # a role limited to one site sees neither the other firewalls nor the Panorama address
+        mine_obs = loc_obs.get(own) or []
+        hosts, locations, pan_src = [h for h in hosts if h in mine_obs], [own], None
+        correlations = [c for c in correlations if c["observer"] in mine_obs]
+        fw_total, obs_cnt = len(mine_obs), len(mine_obs)
 
     # Ingestion health & EPS average
     eps_live = current_eps()
@@ -962,8 +998,8 @@ def _soc_dashboard_compute(hours: int, site: str, host: str, zone: str, action: 
             "allowed_crit_high": kpi["allowed_crit_high"],
             "total_events": kpi["total_events"],
         },
-        "correlations": _compute_correlations(hours),
-        "sla": _compute_sla(hours),
+        "correlations": correlations,
+        "sla": got["sla"],
         "top_threat": dict(top_threat_row) if top_threat_row else None,
         "top_firewalls": [
             {
@@ -985,23 +1021,23 @@ def _soc_dashboard_compute(hours: int, site: str, host: str, zone: str, action: 
         },
         "geo": geo,
         "recent": recent,
-        "facets": {"locations": sorted(loc_obs.keys()), "hosts": hosts, "zones": zones, "actions": actions},
+        "facets": {"locations": locations, "hosts": hosts, "zones": zones, "actions": actions},
     }
 
 
 @router.get("/soc/events")
 def soc_events(hours: int = 24, site: str = "", host: str = "", zone: str = "", action: str = "", q: str = "", limit: int = 200, offset: int = 0, format: str = "", u=R):
     hours = max(1, min(hours, 720))
-    wh, args = _build_where(hours, host, zone, action, q, site=site)
+    wh, args = _build_where(hours, host, zone, action, q, site=security.site_of(u) or site)
     rows = db.q(f"""SELECT id, ts, source, log_type, subtype, observer, src_ip, dst_ip, src_port, dst_port,
         src_zone, dst_zone, src_country, app, url_category, rule, threat_name, username, severity, action, bytes, raw
-        FROM soc_events WHERE {wh} ORDER BY ts DESC LIMIT %s OFFSET %s""", args + [min(limit, 5000 if format == "csv" else 500), offset])
+        FROM soc_events WHERE {wh} ORDER BY ts DESC LIMIT %s OFFSET %s""", args + [max(1, min(limit, 5000 if format == "csv" else 500)), max(0, offset)])
     if format == "csv":
         buf = io.StringIO()
         w = csv.writer(buf)
         w.writerow(["timestamp", "observer", "log_type", "subtype", "src_ip", "dst_ip", "src_zone", "dst_zone", "src_country", "application", "url_category", "threat_or_rule", "username", "severity", "action"])
         for r in rows:
-            w.writerow([r["ts"].isoformat(), r["observer"], r["log_type"], r["subtype"], r["src_ip"], r["dst_ip"], r["src_zone"], r["dst_zone"], r["src_country"], r["app"], r["url_category"], r["threat_name"] or r["rule"], r["username"], r["severity"], r["action"]])
+            w.writerow([netutil.csv_safe(x) for x in [r["ts"].isoformat(), r["observer"], r["log_type"], r["subtype"], r["src_ip"], r["dst_ip"], r["src_zone"], r["dst_zone"], r["src_country"], r["app"], r["url_category"], r["threat_name"] or r["rule"], r["username"], r["severity"], r["action"]]])
         return Response(buf.getvalue(), media_type="text/csv", headers={"Content-Disposition": "attachment; filename=soc-events.csv"})
     return rows
 
@@ -1015,9 +1051,10 @@ class SocIngestIn(BaseModel):
 @router.post("/soc/ingest")
 def soc_ingest(b: SocIngestIn, request: Request, u=O):
     """Accept PAN-OS HTTP Log Forwarding JSON payloads or raw PAN-OS CSV syslog lines."""
+    security.require_all_scope(u)
     rows = []
     if b.syslog:
-        for line in b.syslog.splitlines():
+        for line in b.syslog.splitlines()[:5000]:
             p = parse_pan_syslog(line.strip())
             if p:
                 p["source"] = b.source[:30]
@@ -1037,6 +1074,7 @@ def soc_ingest(b: SocIngestIn, request: Request, u=O):
 def soc_panorama_sync(request: Request, u=O):
     """Trigger immediate log sync for all enabled Panorama integrations."""
     from . import integrations
+    security.require_all_scope(u)
     srcs = db.q("SELECT * FROM integrations WHERE kind='panorama' AND enabled ORDER BY id")
     if not srcs:
         raise HTTPException(400, "No Panorama integration is configured yet. Click 'Configure Panorama' first.")
@@ -1784,19 +1822,12 @@ def soc_analyst_queue(hours: int = 24, category: str = "security", q: str = "", 
     """Prioritized deduplicated security incident queue for SOC Analyst L2.
     Default category='security' focuses on real security threats/blocks/auth failures (excluding operational system/config noise)."""
     hours = max(1, min(hours, 720))
-    qk = ("queue", hours, (category or "security").lower(), q.strip()[:120], min(limit, 100))
-    cached = _cache_get(qk, ttl=12.0)
-    if cached is not None:
-        return cached
-    with _soc_queue_lock:
-        cached = _cache_get(qk, ttl=12.0)
-        if cached is not None:
-            return cached
-        res = _soc_analyst_queue_compute(hours, category, q, limit)
-        return _cache_set(qk, res)
+    obs = own_observers(u, hours)
+    key = ("soc.queue", hours, (category or "security").lower(), q.strip()[:120], max(1, min(limit, 100)), security.site_of(u))
+    return cache.swr(key, cache.window_ttl(hours), lambda: _soc_analyst_queue_compute(hours, category, q, limit, obs))
 
 
-def _soc_analyst_queue_compute(hours: int, category: str, q: str, limit: int):
+def _soc_analyst_queue_compute(hours: int, category: str, q: str, limit: int, observers: list[str] | None = None):
     cat_map = {
         "security": ("threat", "url", "globalprotect", "traffic"),
         "threat": ("threat",),
@@ -1807,6 +1838,9 @@ def _soc_analyst_queue_compute(hours: int, category: str, q: str, limit: int):
     }
     types = list(cat_map.get((category or "security").lower(), cat_map["security"]))
     extra_w, extra_p = [], []
+    if observers is not None:
+        extra_w.append("observer = ANY(%s)")
+        extra_p.append(observers)
     if q.strip():
         pat = _like_pat(q.strip()[:120], wrap=True)
         extra_w.append("(observer ILIKE %s OR src_ip ILIKE %s OR dst_ip ILIKE %s OR app ILIKE %s OR threat_name ILIKE %s OR rule ILIKE %s)")
@@ -1865,7 +1899,7 @@ def _soc_analyst_queue_compute(hours: int, category: str, q: str, limit: int):
     FROM grouped g
     JOIN candidate_pool p ON p.id = g.id
     ORDER BY g.prio_rank ASC, g.hits DESC, g.last_ts DESC
-    LIMIT %s""", [hours, types] + extra_p + [hours, types, list(DENY_ACTIONS)] + extra_p + [min(limit, 100)])
+    LIMIT %s""", [hours, types] + extra_p + [hours, types, list(DENY_ACTIONS)] + extra_p + [max(1, min(limit, 100))])
     items = []
     fps = []
     for r in rows:
@@ -1906,13 +1940,15 @@ def soc_analyst_analyze(b: SocAnalyzeIn, u=R):
         ev = db.q1("""SELECT id, ts, source, log_type, subtype, observer, device_id, src_ip, dst_ip, src_port, dst_port,
             src_zone, dst_zone, src_country, app, url_category, rule, threat_name, username, severity, action, bytes, raw
             FROM soc_events WHERE id=%s""", (b.event_id,))
-        if not ev:
+        obs = own_observers(u, 720)
+        if not ev or (obs is not None and ev["observer"] not in obs):
             raise HTTPException(404, "Event tidak ditemukan")
         ev = dict(ev)
         if isinstance(ev.get("ts"), dt.datetime):
             ev["ts"] = ev["ts"].isoformat()
     else:
-        ev = _parse_arbitrary_log(b.raw_log)
+        security.require_all_scope(u)  # the correlation of a pasted log looks at every site
+        ev = _parse_arbitrary_log(b.raw_log[:20000])
     ctx = _correlate_event(ev)
     res = _analyze_l2_rules(ev, ctx)
     fp = _incident_fp(ev)
@@ -1924,7 +1960,7 @@ def soc_analyst_analyze(b: SocAnalyzeIn, u=R):
         "updated_by": tr["updated_by"] if tr else "",
         "updated_at": tr["updated_at"].isoformat() if tr and tr.get("updated_at") else None,
     }
-    if b.use_ai:
+    if b.use_ai and security.RANK[u["role"]] >= 2:  # sends event data to an outside service, so not for read-only accounts
         llm_txt = _call_optional_llm(ev, ctx)
         if llm_txt:
             res["engine"] = f"ai-llm ({settings.get('soc_ai_model') or 'custom'})"
@@ -1942,6 +1978,7 @@ class SocTriageIn(BaseModel):
 @router.post("/soc/analyst/triage")
 def soc_analyst_triage(b: SocTriageIn, request: Request, u=O):
     """Record L2 analyst incident triage disposition (reviewed, escalated, false_positive, or open)."""
+    security.require_all_scope(u)
     st = (b.status or "open").strip().lower()
     if st not in ("open", "reviewed", "escalated", "false_positive"):
         raise HTTPException(400, "Invalid triage status")
@@ -2163,7 +2200,8 @@ def _compute_sla(hours: int = 24) -> dict:
 
 @router.get("/soc/correlations")
 def soc_correlations(hours: int = 24, u=R):
-    return {"items": _compute_correlations(max(1, min(hours, 720)))}
+    items, obs = _compute_correlations(max(1, min(hours, 720))), own_observers(u, hours)
+    return {"items": items if obs is None else [c for c in items if c["observer"] in obs]}
 
 
 @router.get("/soc/firewalls")
@@ -2180,6 +2218,9 @@ def soc_firewalls(hours: int = 24, u=R):
         FROM soc_events
         WHERE ts >= now() - (%s * interval '1 hour') AND observer <> ''
         GROUP BY observer ORDER BY events_n DESC""", (hours,))
+    own, obs = security.site_of(u), own_observers(u, hours)
+    if own:
+        inv, rep_rows = [d for d in inv if d["site"] == own], [r for r in rep_rows if r["observer"] in obs]
     rep_by_low = {r["observer"].lower(): dict(r) for r in rep_rows}
     matched_obs = set()
     reporting, silent = [], []
@@ -2239,15 +2280,31 @@ def _norm_edl_ip(raw_ip: str) -> str:
         raise HTTPException(400, f"Invalid IP address or CIDR: {s}")
 
 
+def edl_guard(ip: str):
+    """Firewalls obey this list without asking, so an entry that would cut off the company itself is refused."""
+    net = ipaddress.ip_network(ip, strict=False)
+    if net.prefixlen < (8 if net.version == 4 else 32):
+        raise HTTPException(400, "This range is too wide for a block list (IPv4 /8 or IPv6 /32 is the widest)")
+    if net.is_loopback or net.is_unspecified or net.is_multicast or net.is_link_local:
+        raise HTTPException(400, "This address cannot be blocked")
+    hit = db.q1("SELECT name FROM devices WHERE CASE WHEN ip ~ '^[0-9]+([.][0-9]+){3}$' THEN ip::inet <<= %s::inet ELSE false END LIMIT 1", (str(net),))
+    if hit:
+        raise HTTPException(400, f"This would block a registered device: {hit['name']}")
+
+
 @router.get("/soc/edl")
 def soc_edl_list(u=R):
+    if security.site_of(u):
+        return {"items": [], "count": 0}
     rows = db.q("SELECT ip, reason, added_by, added_at, expires_at FROM soc_edl WHERE expires_at IS NULL OR expires_at > now() ORDER BY added_at DESC LIMIT 1000")
     return {"items": rows, "count": len(rows)}
 
 
 @router.post("/soc/edl")
 def soc_edl_add(b: SocEdlIn, request: Request, u=O):
+    security.require_all_scope(u)  # the list blocks traffic on every firewall that reads it
     ip_str = _norm_edl_ip(b.ip)
+    edl_guard(ip_str)
     who = (u.get("full_name") or u.get("username") or "analyst")[:80]
     reason = (b.reason or "Blocked via SOC Threat Analyst").strip()[:300]
     exp = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=b.ttl_hours)) if b.ttl_hours and b.ttl_hours > 0 else None
@@ -2262,6 +2319,7 @@ def soc_edl_add(b: SocEdlIn, request: Request, u=O):
 
 @router.delete("/soc/edl/{ip:path}")
 def soc_edl_delete(ip: str, request: Request, u=O):
+    security.require_all_scope(u)
     ip_str = _norm_edl_ip(ip)
     db.ex("DELETE FROM soc_edl WHERE ip=%s", (ip_str,))
     _clear_soc_cache()
@@ -2272,6 +2330,7 @@ def soc_edl_delete(ip: str, request: Request, u=O):
 @router.get("/soc/edl/blocklist.txt")
 def soc_edl_txt(auto_bf: int = 0, u=R):
     """Plain-text IP blocklist formatted for Palo Alto Panorama External Dynamic List (EDL)."""
+    security.require_all_scope(u)
     ips = [r["ip"] for r in db.q("SELECT ip FROM soc_edl WHERE expires_at IS NULL OR expires_at > now() ORDER BY added_at DESC LIMIT 5000")]
     seen = set(ips)
     if auto_bf:

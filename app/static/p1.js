@@ -195,6 +195,7 @@ async function deviceForm(d) {
       <div class="row" style="gap:8px;flex-wrap:nowrap">
         <select name="ssh_cred" id="dssh" style="flex:1;min-width:0"><option value="">-</option>${opt(cr.filter(c => c.kind === "ssh"), d.ssh_cred, x => [x.id, x.name])}</select>
         <button type="button" class="btn sm" id="dsshTest" style="flex:none" ${d.ssh_cred ? "" : "disabled"}>${t("Test SSH")}</button>
+        ${d.id && S.user.role === "admin" ? html`<button type="button" class="btn sm" id="dhkReset" style="flex:none" title="${t("Use this after the device was replaced or reinstalled")}">${t("Reset host key")}</button>` : ""}
       </div>
       <div class="snmp-res hide" id="dsshRes"></div>
     </div>
@@ -228,6 +229,9 @@ async function deviceForm(d) {
       }
     };
   }
+  if ($("#dhkReset", m)) $("#dhkReset", m).onclick = () => confirmBox(t("Forget the saved SSH host key of this device? The next connection will trust the key it presents."), async () => {
+    const r = await post(`/devices/${d.id}/reset-hostkey`); toast(r.had_key ? t("Host key reset") : t("No host key was saved"));
+  });
   const roles = () => { const c = $("#dcat", m).value; $("#drole", m).innerHTML = NODE.CATS[c].map(x => `<option value="${x}" ${x === d.role ? "selected" : ""}>${esc(t("role_" + x))}</option>`).join("") };
   $("#dcat", m).onchange = roles; roles();
   $("#df", m).onsubmit = async e => {

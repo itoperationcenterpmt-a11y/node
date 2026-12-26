@@ -14,8 +14,12 @@ _tg_offset = 0
 _started = False
 
 
-def execute_command(text: str, actor: str = "chatops") -> str:
+def execute_command(text: str, actor: str = "chatops", u: dict | None = None) -> str:
     """Parse and run a ChatOps command, returning concise plain text suitable for Telegram/Teams/WhatsApp."""
+    u = u or {"scope": "all"}  # the Telegram bot: its allowed chats are chosen by an admin
+    own = security.site_of(u)
+    lim, la = (" AND site=%s", (own,)) if own else ("", ())
+    al_lim = " AND device_id IN (SELECT id FROM devices WHERE site=%s)" if own else ""
     parts = (text or "").strip().split()
     if not parts:
         return "Send /help for available NODE commands."
@@ -34,20 +38,20 @@ def execute_command(text: str, actor: str = "chatops") -> str:
 
     if cmd == "/status":
         if arg:
-            d = db.q1("SELECT * FROM devices WHERE name ILIKE %s OR ip=%s LIMIT 1", (f"%{arg}%", arg))
+            d = db.q1(f"SELECT * FROM devices WHERE (name ILIKE %s OR ip=%s){lim} LIMIT 1", (f"%{arg}%", arg, *la))
             if not d:
                 return f"Device not found: {arg}"
             al = db.q1("SELECT count(*) n FROM alerts WHERE device_id=%s AND state<>'resolved'", (d["id"],))["n"]
             return f"{d['name']} ({d['ip']})\nStatus: {d['status'].upper()} | Site: {d['site']} | Role: {d['role']}\nOpen alerts: {al} | Vendor: {d.get('vendor','')} {d.get('model','')}"
-        st = db.q("SELECT status, count(*) n FROM devices WHERE enabled GROUP BY 1")
+        st = db.q(f"SELECT status, count(*) n FROM devices WHERE enabled{lim} GROUP BY 1", la or None)
         m = {r["status"]: r["n"] for r in st}
-        al = db.q1("SELECT count(*) FILTER (WHERE severity='critical') c, count(*) FILTER (WHERE severity='warning') w FROM alerts WHERE state<>'resolved'")
+        al = db.q1(f"SELECT count(*) FILTER (WHERE severity='critical') c, count(*) FILTER (WHERE severity='warning') w FROM alerts WHERE state<>'resolved'{al_lim}", la or None)
         return f"NODE Status Summary\nDevices: {m.get('up',0)} UP | {m.get('down',0)} DOWN | {m.get('warn',0)} WARN\nActive Alerts: {al['c']} Critical | {al['w']} Warning"
 
     if cmd == "/alerts":
-        rows = db.q("""SELECT a.id, a.severity, a.state, a.title, d.name dev FROM alerts a
+        rows = db.q(f"""SELECT a.id, a.severity, a.state, a.title, d.name dev FROM alerts a
                        LEFT JOIN devices d ON d.id=a.device_id
-                       WHERE a.state<>'resolved' ORDER BY CASE a.severity WHEN 'critical' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END, a.opened_at DESC LIMIT 10""")
+                       WHERE a.state<>'resolved'{' AND d.site=%s' if own else ''} ORDER BY CASE a.severity WHEN 'critical' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END, a.opened_at DESC LIMIT 10""", la or None)
         if not rows:
             return "All clear: 0 active alerts."
         lines = [f"Active Alerts ({len(rows)}):"]
@@ -59,7 +63,7 @@ def execute_command(text: str, actor: str = "chatops") -> str:
         if not arg.isdigit():
             return "Usage: /ack <alert_id>"
         aid = int(arg)
-        a = db.q1("SELECT id, state, title FROM alerts WHERE id=%s", (aid,))
+        a = db.q1(f"SELECT id, state, title FROM alerts WHERE id=%s{al_lim}", (aid, *la))
         if not a:
             return f"Alert #{aid} not found."
         db.ex("UPDATE alerts SET state='ack', ack_by=%s WHERE id=%s AND state='open'", (actor[:60], aid))
@@ -69,7 +73,7 @@ def execute_command(text: str, actor: str = "chatops") -> str:
     if cmd == "/trace":
         if len(arg) < 2:
             return "Usage: /trace <ip_or_mac>"
-        res = analyzer.global_trace(arg, {"scope": "all"})
+        res = analyzer.global_trace(arg, u)
         out = [f"Trace results for '{arg}':"]
         for d in res["devices"][:5]:
             out.append(f"[Device] {d['name']} ({d['ip']}) · {d['site']} · {d['status']}")
@@ -81,7 +85,7 @@ def execute_command(text: str, actor: str = "chatops") -> str:
 
     if cmd == "/sla":
         days = int(arg) if arg.isdigit() else 30
-        b = reports.sla_board(days=days, site="", target=99.9, u={"scope": "all"})
+        b = reports.sla_board(days=days, site="", target=99.9, u=u)
         lines = [f"NODE SLA Summary ({b['days']}d, target {b['target']}%):"]
         lines.append(f"Overall: {b['overall_sla'] if b['overall_sla'] is not None else '-'}% | Meeting: {b['meeting_sla']}/{b['total_devices']} | Below: {b['below_sla']}")
         for s in b["sites"][:5]:
@@ -98,7 +102,7 @@ class ChatOpsIn(BaseModel):
 @router.post("/chatops/command")
 def chatops_command(b: ChatOpsIn, request: Request, u=O):
     """Run an interactive ChatOps command (also used by the Admin ChatOps Console & webhooks)."""
-    reply = execute_command(b.command, actor=u["username"])
+    reply = execute_command(b.command, actor=u["username"], u=u)
     audit(request, "chatops.cmd", b.command[:80])
     return {"ok": True, "reply": reply}
 

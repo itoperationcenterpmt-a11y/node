@@ -199,7 +199,11 @@ async def ws_desktop(ws: WebSocket, sid: str = ""):
     LIVE[u["username"]] = LIVE.get(u["username"], 0) + 1
     db.ex("INSERT INTO audit(username,action,target,ip) VALUES (%s,'desktop.open',%s,%s)", (u["username"], pend["label"], ws.client.host if ws.client else ""))
     try:
-        await bridge(ws, pend["params"])
+        def still():
+            n = security.user_from_request(ws)
+            m = (n or {}).get("menus") or ["*"]
+            return bool(n) and security.RANK[n["role"]] >= 2 and not n.get("must_change") and ("*" in m or "desktop" in m)
+        await security.run_while(ws, still, bridge(ws, pend["params"]))
     except Exception as e:
         with contextlib.suppress(Exception):
             await ws.send_text(enc("error", str(e)[:200], "515"))

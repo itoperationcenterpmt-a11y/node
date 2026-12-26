@@ -2,7 +2,7 @@
 import csv, datetime as dt, io
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
-from . import db, duty, netutil
+from . import db, duty, logdaily, netutil
 from .security import audit, need
 
 router = APIRouter()
@@ -227,6 +227,8 @@ REPORTS = {  # key: (title, runner, needs period, admin only)
     "people": ("Personnel list", rep_people, False, False), "roster": ("Team and shift roster", rep_roster, True, False), "audit": ("Audit log (all changes)", rep_audit, True, True),
     "clients": ("Clients online per site", rep_clients, False, False), "interfaces": ("Bandwidth per flagged interface", rep_interfaces, True, False), "cmdb": ("CMDB: configuration items", rep_cmdb, False, False), "warranty": ("Warranty and lifecycle", rep_warranty, False, False), "siem": ("Security events per source", rep_siem, True, False),
     "apps": ("Application availability", rep_apps, True, False), "servers": ("Server health (latest)", rep_servers, False, False), "flow": ("Top talkers (NetFlow)", rep_flow, True, False),
+    "security_daily": ("Security summary per day", logdaily.rep_daily, True, False), "security_monthly": ("Security summary per month and site", logdaily.rep_monthly, True, False),
+    "security_top": ("Top threats, sources and applications", logdaily.rep_top, True, False),
 }
 
 
@@ -281,8 +283,9 @@ def run(key: str, request: Request, date_from: str = "", date_to: str = "", site
         frm = _parse_utc(date_from) if date_from else to - dt.timedelta(days=7)
     except ValueError:
         raise HTTPException(400, "Dates use the form 2026-11-01")
-    if frm >= to or (to - frm).days > 400:
-        raise HTTPException(400, "The period must be 1 to 400 days")
+    limit = 1100 if key.startswith("security_") else 400  # daily summaries reach back years
+    if frm >= to or (to - frm).days > limit:
+        raise HTTPException(400, f"The period must be 1 to {limit} days")
     if u.get("scope") == "own":
         site = u.get("site") or "-none-"
     cols, rows = REPORTS[key][1]({"from": frm, "to": to, "site": site, "category": category, "shift": shift, "user": u})

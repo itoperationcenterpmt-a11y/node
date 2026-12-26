@@ -259,45 +259,37 @@ NODE.pages.utilities = async v => {
 
 /* ================= Shift Handover & Runbook Log ================= */
 NODE.pages.handover = async v => {
-  const op = canOp();
+  const op = canOp(), me = S.user.username, q = S.site ? "?site=" + encodeURIComponent(S.site) : "";
   const draw = async () => {
-    const rows = await api("/handovers" + (S.site ? "?site=" + encodeURIComponent(S.site) : ""));
-    v.innerHTML = html`
-      ${op ? html`<form id="hof" class="card" style="margin-bottom:14px">
-        <div class="hd"><h3>${t("New Shift Handover Note")}</h3><span class="mute sm right">${t("Log ongoing incidents, pending tasks, and notes for the incoming NOC shift")}</span></div>
-        <div class="grid g3">
-          <label class="f"><span>${t("Site")}</span><select name="site" style="width:100%"><option value="">${t("All sites")}</option>${(S.sites || []).map(x => html`<option ${x === S.site ? "selected" : ""}>${x}</option>`)}</select></label>
-          <label class="f"><span>${t("Shift")}</span><input name="shift" placeholder="e.g. Shift 1 / Night Shift"></label>
-          <label class="f"><span>${t("Priority")}</span><select name="priority" style="width:100%"><option value="normal">${t("Normal")}</option><option value="urgent">${t("Urgent / Escalation")}</option></select></label>
-        </div>
-        <label class="f"><span>${t("Summary")}</span><input name="summary" required placeholder="${t("Brief handover headline (e.g. Core SW uplink maintenance completed, monitoring packet loss on Branch A)")}"></label>
-        <div class="grid g2">
-          <label class="f"><span>${t("Ongoing Incidents / Watchlist")}</span><textarea name="ongoing" style="min-height:70px" placeholder="${t("Open alerts, flapping links, devices under observation…")}"></textarea></label>
-          <label class="f"><span>${t("Pending Actions for Next Shift")}</span><textarea name="actions" style="min-height:70px" placeholder="${t("Follow-up tickets, ISP callbacks, scheduled changes…")}"></textarea></label>
-        </div>
-        <button class="btn pri">${t("Post Handover Note")}</button>
-      </form>` : ""}
-      <div class="card">
-        <div class="hd"><h3>${t("Recent Shift Handovers")}</h3><span class="mute sm right">${rows.length} ${t("notes")}</span></div>
-        ${rows.length ? rows.map(h => html`<div class="item">
-          <span class="sev ${h.priority === "urgent" ? "critical" : "info"}"></span>
-          <div class="bd">
-            <div class="row sm"><b>${h.summary}</b>${h.priority === "urgent" ? chip("down", t("Urgent")) : ""}${h.site ? html`<span class="chip c-unknown">${h.site}</span>` : ""}${h.shift ? html`<span class="mute">${h.shift}</span>` : ""}
-              <span class="mute right">${h.author} · ${dt(h.created_at)}</span>
-              ${(S.user.role === "admin" || S.user.username === h.author) ? html`<button class="btn sm dng" data-hd="${h.id}">${t("Delete")}</button>` : ""}</div>
-            ${h.ongoing ? html`<div class="sm" style="margin-top:6px"><b class="mute">${t("Ongoing")}:</b> ${h.ongoing}</div>` : ""}
-            ${h.actions ? html`<div class="sm" style="margin-top:4px"><b class="mute">${t("Next Shift")}:</b> ${h.actions}</div>` : ""}
-          </div>
-        </div>`) : html`<div class="empty">${t("No shift handover notes yet.")}</div>`}
-      </div>`.s;
+    const [rows, al, dy] = await Promise.all([api("/handovers" + q), op ? api("/alerts?state=active").catch(() => []) : [], api("/duty").catch(() => null)]);
+    const open = al.filter(a => !a.suppressed_by && (!S.site || a.site === S.site)).slice(0, 50), wait = rows.find(h => !h.read_by && h.author !== me);
+    const items = h => (h.items || []).length ? html`<ul class="ev">${h.items.map(x => html`<li>${x.title}${x.site ? html` <span class="mute">${x.site}</span>` : ""}</li>`)}</ul>` : "";
+    const note = h => html`<article class="hn"><div class="row"><b>${h.summary}</b>${h.priority === "urgent" ? chip("critical", t("Urgent")) : ""}</div>
+      <p class="mute sm">${[h.author, h.shift, h.site || t("All sites"), dt(h.created_at)].filter(Boolean).join(" · ")}</p>${items(h)}
+      ${h.ongoing ? html`<p><span class="mute">${t("Watch")}:</span> ${h.ongoing}</p>` : ""}${h.actions ? html`<p><span class="mute">${t("To do")}:</span> ${h.actions}</p>` : ""}
+      <div class="row">${h.read_by ? html`<span class="tx-good sm">${t("Read by")} ${h.read_by}, ${dt(h.read_at)}</span>` : op && h.author !== me ? html`<button class="btn sm pri" data-hr="${h.id}">${t("I have read this")}</button>` : html`<span class="mute sm">${t("Not read yet")}</span>`}${S.user.role === "admin" || me === h.author ? html`<button class="btn sm ghost right" data-hd="${h.id}">${t("Delete")}</button>` : ""}</div></article>`;
+    v.innerHTML = html`${wait && op ? html`<p class="note warn" role="status">${ic("bell")}<span><b>${wait.author}</b> ${t("left a note you have not confirmed")}: ${wait.summary}</span><button class="btn sm right" data-hr="${wait.id}">${t("I have read this")}</button></p>` : ""}
+      <div class="ho2 ${op ? "" : "one"}">${op ? html`<form id="hof" class="card"><div class="hd"><h3>${t("Hand over to the next shift")}</h3></div>
+        <fieldset class="hal"><legend>${t("Open alerts to pass on")} (${open.length})</legend>${open.length ? open.map(a => html`<label><input type="checkbox" name="al" value="${a.id}" checked><i class="sevd ${a.severity}"></i><span class="lt"><b>${a.title}</b><small>${[a.site, ago(a.opened_at)].filter(Boolean).join(" · ")}</small></span></label>`) : html`<p class="mute">${t("No open alerts.")}</p>`}</fieldset>
+        <label class="f"><span>${t("What the next shift must know")}</span><input name="summary" required maxlength="500" placeholder="${t("Example: LINTASARTA link in Bumiharjo is still down, provider informed at 16:30")}"></label>
+        <label class="f"><span>${t("To do")}</span><textarea name="actions" maxlength="2000"></textarea></label>
+        <details class="f"><summary>${t("More")}</summary><label class="f"><span>${t("Watch")}</span><textarea name="ongoing" maxlength="2000"></textarea></label></details>
+        <div class="grid g3">${S.user.scope === "own" ? "" : html`<label class="f"><span>${t("Site")}</span><select name="site" style="width:100%"><option value="">${t("All sites")}</option>${(S.sites || []).map(x => html`<option ${x === S.site ? "selected" : ""}>${x}</option>`)}</select></label>`}
+          <label class="f"><span>${t("Shift")}</span><input name="shift" maxlength="40" value="${dy ? [dy.team?.label, dy.shift?.name].filter(Boolean).join(", ") : ""}"></label>
+          <label class="f"><span>${t("Priority")}</span><select name="priority" style="width:100%"><option value="normal">${t("Normal")}</option><option value="urgent">${t("Urgent")}</option></select></label></div>
+        <button class="btn pri">${t("Send handover")}</button></form>` : ""}
+      <section class="card"><div class="hd"><h3>${t("Earlier notes")}</h3><span class="mute right">${rows.length}</span></div>${rows.length ? rows.map(note) : html`<p class="mute">${t("No shift handover notes yet.")}</p>`}</section></div>`.s;
     $("#hof", v)?.addEventListener("submit", async e => {
-      e.preventDefault();
-      try { await post("/handovers", Object.fromEntries(new FormData(e.target))); toast(t("Handover posted")); draw() } catch (er) { fail(er) }
+      e.preventDefault(); const f = new FormData(e.target), b = Object.fromEntries(f), btn = $("button.pri", e.target); delete b.al; b.alert_ids = f.getAll("al").map(Number); btn.disabled = true;
+      try { await post("/handovers", b); toast(t("Handover sent")); draw() } catch (er) { fail(er); btn.disabled = false }
     });
+    $$("[data-hr]", v).forEach(b => b.onclick = async () => { b.disabled = true; try { await post(`/handovers/${b.dataset.hr}/read`); draw() } catch (e) { fail(e); b.disabled = false } });
     $$("[data-hd]", v).forEach(b => b.onclick = () => confirmBox(t("Delete this handover note?"), async () => { await api("/handovers/" + b.dataset.hd, { method: "DELETE" }).catch(fail); draw() }));
   };
   await draw();
 };
+Object.assign(NODE.ID, { "No shift handover notes yet.": "Belum ada catatan serah terima.", "Delete this handover note?": "Hapus catatan ini?", "Watch": "Perlu dipantau", "To do": "Yang harus dikerjakan", "Read by": "Dibaca oleh", "I have read this": "Sudah saya baca", "Not read yet": "Belum dibaca", "left a note you have not confirmed": "meninggalkan catatan yang belum Anda konfirmasi", "Hand over to the next shift": "Serah terima ke shift berikutnya", "Open alerts to pass on": "Alert terbuka yang diteruskan", "What the next shift must know": "Yang harus diketahui shift berikutnya",
+  "Example: LINTASARTA link in Bumiharjo is still down, provider informed at 16:30": "Contoh: link LINTASARTA di Bumiharjo masih mati, penyedia sudah diberi tahu pukul 16.30", "More": "Lainnya", "Send handover": "Kirim serah terima", "Handover sent": "Serah terima terkirim", "Earlier notes": "Catatan sebelumnya", "Urgent": "Mendesak", "Priority": "Prioritas", "Normal": "Normal" });
 
 Object.assign(NODE.ID, { "answers": "menjawab", "no answer": "tidak menjawab", "Open the terminal of the switch that sees this client": "Buka terminal switch yang melihat klien ini", "Clients": "Klien", "IP, MAC or vendor": "IP, MAC atau vendor", "Sites with a source": "Lokasi dengan sumber data", "Sites without a source": "Lokasi tanpa sumber data", "Last update": "Pembaruan terakhir", "every 5 minutes": "tiap 5 menit", "Per site": "Per lokasi", "Over time": "Dari waktu ke waktu", "Sources": "Sumber",
   "Seen on": "Terlihat di", "First seen": "Pertama terlihat", "No clients match": "Tidak ada klien yang cocok", "Reference": "Referensi", "Utilities": "Utilitas", "Search commands": "Cari perintah", "Configuration recipes": "Contoh konfigurasi", "Copy": "Salin", "Copied": "Tersalin", "No command matches": "Tidak ada perintah yang cocok",

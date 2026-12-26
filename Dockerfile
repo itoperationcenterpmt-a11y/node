@@ -24,5 +24,9 @@ EXPOSE 8989
 HEALTHCHECK --interval=30s --timeout=5s --start-period=40s \
   CMD python -c "import urllib.request,os;urllib.request.urlopen('http://127.0.0.1:'+os.environ.get('PORT','8989')+'/api/health',timeout=4)"
 
-# Runs as root on purpose: ICMP ping needs raw sockets. See docs/KEAMANAN.md.
+RUN useradd --system --create-home --uid 10001 node
+COPY entrypoint.sh /usr/local/bin/entrypoint.sh
+RUN chmod 755 /usr/local/bin/entrypoint.sh
+# The process itself runs as the unprivileged user `node`. See docs/KEAMANAN.md.
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT} --proxy-headers --forwarded-allow-ips=${FORWARDED_ALLOW_IPS:-127.0.0.1}"]

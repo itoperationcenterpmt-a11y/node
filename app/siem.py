@@ -6,7 +6,7 @@ from collections import defaultdict, deque
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel
-from . import alerting, config, db, netutil, settings, soc
+from . import alerting, cache, config, db, logdaily, netutil, security, settings, soc
 from .security import audit, need
 
 log = config.log
@@ -320,8 +320,19 @@ def start():
 
 
 def purge():
-    db.purge_batched("events", "ts < now() - (%s * interval '1 day')", (int(settings.get("siem_retention_days")),))
-    soc.purge()
+    """Summarise first, delete after. When a day cannot be summarised its logs get a few days of grace, but the disk must not fill up for ever."""
+    grace = 0
+    try:
+        logdaily.run()
+        logdaily.purge()
+    except Exception:
+        log.warning("daily log summary failed, raw logs are kept 3 days longer: %s", traceback.format_exc())
+        grace = 3
+    db.purge_batched("events", "ts < now() - (%s * interval '1 day')", (int(settings.get("siem_retention_days")) + grace,))
+    pan = int(settings.get("siem_panorama_days") or 0)
+    if pan > 0:  # the SOC tables hold the same firewall logs in full, so this copy may be kept shorter; 0 = like the rest
+        db.purge_batched("events", "source='panorama' AND ts < now() - (%s * interval '1 day')", (pan + grace,))
+    soc.purge(grace)
 
 
 # ---------- API ----------
@@ -397,8 +408,9 @@ def rule_del(rid: int, request: Request, u=A):
 
 
 @router.post("/siem/rules/test")
-def rule_test(b: RuleIn, u=R):
+def rule_test(b: RuleIn, u=O):
     """How often would this rule have matched in the last 24 hours? Helps tune thresholds before saving."""
+    security.require_all_scope(u)
     check_rule(b)
     w, a = [], []
     if b.pattern:
@@ -455,7 +467,7 @@ def events(q: str = "", regex: bool = False, sev: int | None = None, device_id: 
         except re.error as e:
             raise HTTPException(400, f"Invalid regular expression: {e}")
     where, a = _filter(u, q, regex, sev, device_id, src, source, min(hours, 24 * 90), date_from, date_to)
-    lim = 20000 if format == "csv" else min(limit, 1000)
+    lim, offset = 20000 if format == "csv" else max(1, min(limit, 1000)), max(0, offset)
     try:
         rows = db.q(f"SELECT e.id,e.ts,e.src_ip,e.source,e.severity,e.host,e.app,e.message,e.device_id,d.name device FROM events e LEFT JOIN devices d ON d.id=e.device_id WHERE {where} ORDER BY e.ts DESC, e.id DESC LIMIT %s OFFSET %s", a + [lim, offset])
     except Exception as e:
@@ -479,12 +491,22 @@ def groups(q: str = "", regex: bool = False, sev: int | None = None, device_id: 
             re.compile(q)
         except re.error as e:
             raise HTTPException(400, f"Invalid regular expression: {e}")
-    where, a = _filter(u, q, regex, sev, device_id, src, source, min(hours, 24 * 90), date_from, date_to)
+    where, a = _filter(u, q, regex, sev, device_id, src, source, max(1, min(hours, 24 * 90)), date_from, date_to)
+    key = ("siem.groups", q, regex, sev, device_id, src, source, hours, date_from, date_to, site_of(u))
+    return cache.swr(key, cache.window_ttl(hours) * 2, lambda: _groups(where, a))
+
+
+GROUP_CAP = 300_000  # folding rewrites every message text, so a long window is grouped over its newest events only
+
+
+def _groups(where, a):
     try:
-        return db.q(f"""SELECT count(*) n, min(e.severity) worst, min(e.ts) first, max(e.ts) last, e.source, e.app, count(DISTINCT coalesce(d.name, nullif(e.host,''), e.src_ip)) sources,
+        rows = db.q(f"""SELECT count(*) n, min(e.severity) worst, min(e.ts) first, max(e.ts) last, e.source, e.app, count(DISTINCT coalesce(d.name, nullif(e.host,''), e.src_ip)) sources,
                         (array_agg(coalesce(d.name, nullif(e.host,''), e.src_ip) ORDER BY e.ts DESC))[1] top_source, (array_agg(e.device_id ORDER BY e.ts DESC))[1] device_id, (array_agg(e.message ORDER BY e.ts DESC))[1] sample
-                        FROM events e LEFT JOIN devices d ON d.id=e.device_id WHERE {where}
+                        FROM (SELECT e.* FROM events e LEFT JOIN devices d ON d.id=e.device_id WHERE {where} ORDER BY e.ts DESC LIMIT {GROUP_CAP}) e LEFT JOIN devices d ON d.id=e.device_id
                         GROUP BY e.source, e.app, regexp_replace(e.message, '[0-9]+', '#', 'g') ORDER BY min(e.severity) <= 3 DESC, n DESC LIMIT 100""", a)
+        capped = db.q1(f"SELECT count(*) n FROM (SELECT 1 FROM events e LEFT JOIN devices d ON d.id=e.device_id WHERE {where} LIMIT {GROUP_CAP + 1}) x", a)["n"] > GROUP_CAP
+        return [{**r, "capped": GROUP_CAP if capped else 0} for r in rows]
     except Exception as e:
         raise HTTPException(400, f"Search rejected: {str(e)[:120]}")
 
@@ -493,17 +515,33 @@ def groups(q: str = "", regex: bool = False, sev: int | None = None, device_id: 
 def summary(hours: int = 24, u=R):
     hours = max(1, min(hours, 24 * 30))
     s = site_of(u)
+    return {**cache.swr(("siem.summary", hours, s), cache.window_ttl(hours), lambda: _summary(hours, s)),
+            "receiver": {**STAT, "queue": Q.qsize(), "syslog_port": config.SYSLOG_PORT, "trap_port": config.TRAP_PORT}}
+
+
+def _summary(hours, s):
     j, w, a = "LEFT JOIN devices d ON d.id=e.device_id", "e.ts > now() - (%s * interval '1 hour')" + (" AND d.site=%s" if s else ""), [hours] + ([s] if s else [])
     step = "1 minute" if hours <= 1 else "10 minutes" if hours <= 6 else "1 hour" if hours <= 72 else "1 day"
-    return {"hours": hours, "total": db.q1(f"SELECT count(*) n FROM events e {j} WHERE {w}", a)["n"],
-            "by_severity": db.q(f"SELECT e.severity, count(*) n FROM events e {j} WHERE {w} GROUP BY 1 ORDER BY 1", a),
-            "series": db.q(f"SELECT date_bin(%s::interval, e.ts, TIMESTAMPTZ '2000-01-01') t, count(*) n, count(*) FILTER (WHERE e.severity <= 3) bad FROM events e {j} WHERE {w} GROUP BY 1 ORDER BY 1", [step] + a),
-            "top_sources": db.q(f"SELECT e.src_ip, e.device_id, coalesce(d.name, max(e.host)) device, count(*) n, min(e.severity) worst FROM events e {j} WHERE {w} GROUP BY e.src_ip, e.device_id, d.name ORDER BY n DESC LIMIT 10", a),
+    # one scan: the four figures below are sums over this small table
+    base = db.q(f"""SELECT date_bin(%s::interval, e.ts, TIMESTAMPTZ '2000-01-01') t, e.severity sv, e.src_ip, e.device_id, d.name, max(e.host) host, count(*) n
+                    FROM events e {j} WHERE {w} GROUP BY 1, 2, 3, 4, 5""", [step] + a)
+    sev, series, srcs = {}, {}, {}
+    for r in base:
+        sev[r["sv"]] = sev.get(r["sv"], 0) + r["n"]
+        b = series.setdefault(r["t"], {"t": r["t"], "n": 0, "bad": 0})
+        b["n"] += r["n"]
+        b["bad"] += r["n"] if r["sv"] <= 3 else 0
+        x = srcs.setdefault((r["src_ip"], r["device_id"]), {"src_ip": r["src_ip"], "device_id": r["device_id"], "device": r["name"] or "", "n": 0, "worst": 7})
+        x["device"], x["n"], x["worst"] = r["name"] or max(x["device"], r["host"] or ""), x["n"] + r["n"], min(x["worst"], r["sv"])
+    al = " AND device_id IN (SELECT id FROM devices WHERE site=%s)" if s else ""
+    return {"hours": hours, "total": sum(sev.values()),
+            "by_severity": [{"severity": k, "n": sev[k]} for k in sorted(sev)],
+            "series": [series[k] for k in sorted(series)],
+            "top_sources": sorted(srcs.values(), key=lambda x: -x["n"])[:10],
             "unregistered": [] if s else db.q("SELECT src_ip, count(*) n, max(ts) last, (array_agg(host ORDER BY ts DESC))[1] host FROM events e WHERE device_id IS NULL AND ts > now() - (%s * interval '1 hour') GROUP BY 1 ORDER BY n DESC LIMIT 15", (hours,)),
             "rules": db.q("SELECT id,name,hits,last_hit,enabled,alert_sev FROM siem_rules ORDER BY hits DESC LIMIT 8"),
-            "latest": db.q1("SELECT max(ts) t FROM events")["t"],
-            "open_alerts": db.q1("SELECT count(*) n FROM alerts WHERE kind='siem' AND state<>'resolved'")["n"],
-            "receiver": {**STAT, "queue": Q.qsize(), "syslog_port": config.SYSLOG_PORT, "trap_port": config.TRAP_PORT}}
+            "latest": db.q1("SELECT max(ts) t FROM events WHERE ts > now() - interval '30 days'" + al, (s,) if s else None)["t"],
+            "open_alerts": db.q1("SELECT count(*) n FROM alerts WHERE kind='siem' AND state<>'resolved'" + al, (s,) if s else None)["n"]}
 
 
 class Ingest(BaseModel):
@@ -513,11 +551,12 @@ class Ingest(BaseModel):
 @router.post("/siem/ingest")
 def ingest(b: Ingest, request: Request, u=Depends(need("operator", agent_ok=True))):
     """For agents and log shippers that cannot send syslog: [{"host","app","severity" (0-7 or name),"message"}]."""
-    n = 0
+    n, agent = 0, u.get("token_scope") == "agent"
     for e in b.events[:1000]:
         sv = e.get("severity", 6)
         sv = SEV.index(sv) if sv in SEV else int(sv) if str(sv).isdigit() and 0 <= int(sv) <= 7 else 6
         if str(e.get("message", "")).strip():
-            push(str(e.get("ip") or request.client.host), "api", sv, str(e.get("host", "")), str(e.get("app", "")), str(e["message"]))
+            # an agent speaks for its own machine only; relays that forward for others use a write token
+            push(request.client.host if agent else str(e.get("ip") or request.client.host), "api", sv, str(e.get("host", "")), str(e.get("app", "")), str(e["message"]))
             n += 1
     return {"accepted": n}

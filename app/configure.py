@@ -25,6 +25,23 @@ def norm(text: str) -> str:
     return "\n".join(l.rstrip() for l in text.splitlines() if l.strip()) + "\n"
 
 
+_SECRET_CFG = re.compile(r"(?im)\b((?:password|passwd|secret|passphrase|pre-shared-key|psk|auth-key|priv-key|authentication-key|private-key|phash|api-key|community(?:\s+(?:read|write|ro|rw))?|key-string|"
+                         r"(?:authentication|privacy)-(?:password|mode\s+\S+)|snmp-server\s+community)(?:\s+(?:cipher|simple|hash|irreversible-cipher|encrypted|sha\d*|md5|\d))*\s*[=:]?\s+)(\S+)")
+
+
+def redact(text: str) -> str:
+    """Mask the value after any keyword that introduces a secret."""
+    return _SECRET_CFG.sub(r"\1********", text or "")
+
+
+def readable(sealed: str):
+    """Decrypted snapshot, or None when it was written with another SECRET_KEY (a restored backup)."""
+    try:
+        return security.dec_text(sealed)
+    except Exception:
+        return None
+
+
 def profile(dev):
     return db.q1("SELECT * FROM os_profiles WHERE key=%s", (dev["os_profile"],)) or db.q1("SELECT * FROM os_profiles WHERE key='generic'")
 
@@ -50,7 +67,7 @@ def take(dev, user="system", source="manual"):
     r = db.q1("INSERT INTO config_snapshots(device_id,taken_by,source,sha,size,content) VALUES (%s,%s,%s,%s,%s,%s) RETURNING id", (dev["id"], user, source, sha, len(body), security.enc_text(body)))
     n = 0
     if last:
-        n = sum(1 for l in difflib.unified_diff(security.dec_text(last["content"]).splitlines(), body.splitlines(), lineterm="", n=0) if l[:1] in "+-" and l[:3] not in ("+++", "---"))
+        n = sum(1 for l in difflib.unified_diff((readable(last["content"]) or "").splitlines(), body.splitlines(), lineterm="", n=0) if l[:1] in "+-" and l[:3] not in ("+++", "---"))
         if source not in ("pre-push",):
             db.ex("INSERT INTO device_events(device_id,kind,detail,data) VALUES (%s,'config_changed',%s,%s)", (dev["id"], f"Running configuration changed ({n} lines)", db.J({"lines": n, "snapshot": r["id"]})))
     return {"changed": True, "id": r["id"], "lines": n}
@@ -159,7 +176,9 @@ def compliance(site: str = ""):
            "JOIN LATERAL (SELECT content,taken_at FROM config_snapshots WHERE device_id=d.id ORDER BY taken_at DESC LIMIT 1) s ON true"
            + (" WHERE d.site=%s" if site else ""))
     for d in db.q(sql, (site,) if site else None):
-        text = security.dec_text(d["content"])
+        text = readable(d["content"])
+        if text is None:
+            continue
         for r in rules:
             if r["os_profile"] and r["os_profile"] != d["os_profile"]:
                 continue
@@ -196,7 +215,8 @@ def drift_report(site: str = ""):
         drifted = r["golden_sha"] != r["latest_sha"]
         lines = 0
         if drifted:
-            lines = drift_lines_count(security.dec_text(r["golden_content"]), security.dec_text(r["latest_content"]))
+            a, b = readable(r["golden_content"]), readable(r["latest_content"])
+            lines = drift_lines_count(a, b) if a is not None and b is not None else 0
         out.append({
             "device_id": r["id"],
             "device": r["name"],

@@ -10,6 +10,8 @@ Kredensial SNMP dan SSH, rahasia channel notifikasi (password SMTP, header Autho
 
 Berkas backup tidak lagi memuat kunci enkripsi, jadi backup yang bocor tidak bisa dibuka sendirian. Simpan `SECRET_KEY` (atau `data/secret.key`) terpisah dan aman; memulihkan backup di mesin baru butuh kunci yang sama. Pakai `SECRET_KEY` acak minimal 32 karakter.
 
+Menu yang dicentang pada sebuah peran juga diperiksa di server, bukan hanya disembunyikan di tampilan. Kode 2FA hanya berlaku satu kali. Admin aktif terakhir tidak bisa dinonaktifkan atau diturunkan. Pada login SSO, akun admin dan akun ber-2FA tidak ditautkan otomatis.
+
 Peran yang dibatasi satu site (`scope = own`) hanya bisa mengakses perangkat, metrik, konfigurasi, compliance, maintenance, interface, CMDB, laporan, feed, terminal, dan perintah di site miliknya sendiri. Hasil push konfigurasi hanya terlihat oleh operator. Mengganti password mengakhiri semua sesi lama pengguna itu, dan `logout` mencabut cookie sesi di sisi server serta memutus sesi RDP/VNC aktif di browser. Respons membawa header CSP ketat, `X-Frame-Options`, `Permissions-Policy`, `HSTS` (saat `COOKIE_SECURE=true`), dan `nosniff`; dokumentasi API interaktif mati kecuali `ENABLE_API_DOCS=true`.
 
 Token API punya tiga cakupan: `read` (viewer), `write` (operator), dan `agent`. Token `agent` hanya boleh mengirim laporan agen dan log; pakai ini untuk agen di server yang dipantau lewat `NODE_TOKEN` atau `--token-file`, jangan pakai `write`.
@@ -22,7 +24,11 @@ Terminal web memeriksa peran operator dan memeriksa bahwa asal WebSocket (`Origi
 
 ## Yang perlu Anda ketahui
 
-Kontainer berjalan sebagai root karena ping ICMP memerlukan raw socket. Kalau Anda tidak butuh ping ICMP, tambahkan `user:` di compose dan terima bahwa pengecekan jatuh ke probe TCP.
+Kontainer mulai sebagai root hanya untuk menyesuaikan pemilik folder `/data`, lalu aplikasi berjalan sebagai pengguna biasa `node` (uid 10001) tanpa capability Linux. Ping ICMP dan traceroute tetap berfungsi. Jangan hapus `NET_RAW` dari `cap_add` di compose.
+
+Pengujian kredensial SNMP/SSH oleh operator hanya boleh ke perangkat terdaftar di site-nya, supaya kredensial tersimpan tidak bisa dikirim ke alamat lain. Pemeriksaan aplikasi (TCP, TLS) menolak alamat loopback dan link-local, termasuk server NODE sendiri.
+
+Setelah perangkat diganti atau diinstal ulang, admin memakai tombol **Reset host key** di form perangkat.
 
 Host key SSH perangkat menerapkan **TOFU (Trust-On-First-Use)**: sidik jari host key disimpan pada kolom `devices.ssh_host_key` saat koneksi pertama, dan koneksi berikutnya ditolak jika host key berubah (mencegah MITM). Sertifikat TLS untuk RDP dan integrasi diverifikasi secara bawaan (`verify_tls=true`, `ignore_cert=false`).
 
@@ -35,6 +41,30 @@ Telnet mengirim kata sandi tanpa enkripsi. Pakai hanya bila perangkat tidak puny
 Aplikasi melayani HTTP biasa. Letakkan di belakang reverse proxy HTTPS dan set `COOKIE_SECURE=true`.
 
 Menyimpan `SECRET_KEY` di berkas `.env` berarti siapa pun yang bisa membaca berkas itu bisa mendekripsi kredensial dari cadangan database. Batasi izin berkasnya.
+
+## HTTPS bawaan (Caddy)
+
+Isi `.env`, lalu jalankan `docker compose --profile https up -d`:
+
+```
+NODE_DOMAIN=10.10.10.5          # nama domain atau IP server
+NODE_TLS=internal               # atau alamat email untuk sertifikat publik
+BIND=127.0.0.1                  # port 8989 hanya untuk server itu sendiri
+COOKIE_SECURE=true
+FORWARDED_ALLOW_IPS=*           # aman karena port 8989 sudah tertutup dari luar
+```
+
+Dengan `NODE_TLS=internal`, browser memperingatkan sampai sertifikat akar Caddy dipasang di komputer pengguna. Jangan isi `COOKIE_SECURE=true` selama NODE masih dibuka lewat `http://`, karena login akan gagal.
+
+## Mengganti password database yang sudah berjalan
+
+Mengubah `DB_PASSWORD` di `.env` saja tidak cukup, karena PostgreSQL menyimpan password lamanya. Urutannya:
+
+1. `docker compose exec db psql -U node -d node`, lalu `\password node` dan ketik password baru.
+2. Isi `DB_PASSWORD` di `.env` dengan password yang sama (huruf dan angka saja).
+3. `docker compose up -d`
+
+NODE menulis peringatan di log selama password bawaan masih dipakai.
 
 ## Contoh Nginx
 

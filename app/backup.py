@@ -1,7 +1,7 @@
 """Backup and restore of NODE itself: every table as CSV inside one zip (excluding SECRET_KEY / data/secret.key for security).
 Scheduled (settings: db_backup_interval_hours, db_backup_keep) and on demand. Restore replaces the data, and takes a safety backup first.
 shortcut: logical backup through COPY, fine up to a few GB. For a very large metrics table switch to pg_dump and WAL archiving."""
-import datetime as dt, io, re, time, zipfile
+import datetime as dt, re, time, zipfile
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
 from . import config, db, settings
@@ -22,14 +22,14 @@ def make(label: str = "manual", with_metrics: bool = False) -> dict:
     skip = set() if with_metrics else {"metrics"}
     with zipfile.ZipFile(DIR() / name, "w", zipfile.ZIP_DEFLATED) as z, db.pool.connection() as c:
         z.writestr("manifest.txt", f"NODE backup\ncreated={dt.datetime.now(dt.timezone.utc).isoformat()}\nmetrics={'yes' if with_metrics else 'no'}\ntables={','.join(t for t in tables() if t not in skip)}\n")
+        c.execute("SET LOCAL statement_timeout = 0")  # large tables take longer than the server's per-statement limit
         for t in tables():
             if t in skip:
                 continue
-            buf = io.BytesIO()
-            with c.cursor() as cur, cur.copy(f'COPY "{t}" TO STDOUT WITH (FORMAT csv, HEADER)') as cp:
+            # written straight into the zip: holding a multi-GB table in memory runs past the container limit
+            with z.open(f"{t}.csv", "w", force_zip64=True) as out, c.cursor() as cur, cur.copy(f'COPY "{t}" TO STDOUT WITH (FORMAT csv, HEADER)') as cp:
                 for chunk in cp:
-                    buf.write(bytes(chunk))
-            z.writestr(f"{t}.csv", buf.getvalue())
+                    out.write(bytes(chunk))
         # The encryption key is deliberately NOT in the zip. Credentials, configuration snapshots and channel secrets inside are encrypted with it,
         # so a stolen backup is useless alone. Keep SECRET_KEY (or data/secret.key) somewhere safe and separate: restoring needs the same key.
     _private(DIR() / name)
@@ -70,6 +70,7 @@ def restore(path):
         total_read = 0
         with db.tx() as c:
             c.execute("SET LOCAL session_replication_role = replica")
+            c.execute("SET LOCAL statement_timeout = 0")  # COPY of the events table alone can take several minutes
             for t in names:
                 c.execute(f'TRUNCATE "{t}" RESTART IDENTITY CASCADE')
             for t in names:

@@ -148,7 +148,8 @@ def test_robust_z_handles_all_zero_values_with_zero_floor():
     assert res is not None and res[0] == 0.0
 
 
-def test_snmp_cred_validation_and_cookie_revocation():
+def test_snmp_cred_validation_and_cookie_revocation(monkeypatch):
+    monkeypatch.setattr(security.settings, "get", lambda k, d=None: 12)
     from app import snmp
     snmp.validate_cred({"version": "2c", "community": "pub", "port": 161})
     with pytest.raises(ValueError):

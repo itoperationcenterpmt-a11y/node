@@ -1,0 +1,15 @@
+# HTTPS for NODE, used by `docker compose --profile https up -d`.
+# NODE_TLS=internal  a certificate of Caddy's own authority (internal name or no internet; browsers warn until the authority is trusted)
+# NODE_TLS=you@company.com  a free public certificate (NODE_DOMAIN must be reachable from the internet on ports 80 and 443)
+# default_sni lets people open https://<server IP> as well: browsers send no name when the address is an IP.
+{
+	default_sni {$NODE_DOMAIN:localhost}
+}
+{$NODE_DOMAIN:localhost} {
+	tls {$NODE_TLS:internal}
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+	reverse_proxy app:8989
+}

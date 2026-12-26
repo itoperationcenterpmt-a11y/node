@@ -77,9 +77,12 @@ def pan_get(src, sec, **params):
             continue
         if len(body) >= _MAX_RESP_BYTES:
             raise RuntimeError(f"PAN-OS XML response reached the {_MAX_RESP_BYTES // (1024 * 1024)} MB cap and may be truncated; lower PAGE or narrow the sync window.")
-        if _XML_UNSAFE.search(body[:4096]):
+        html = re.match(rb"\s*<!doctype\s+html", body[:200], re.I)  # not XML at all: handled below as "busy", and retried
+        if not html and _XML_UNSAFE.search(body[:4096]):
             raise RuntimeError("Refused unsafe XML payload containing DOCTYPE/ENTITY declaration.")
         try:
+            if html:
+                raise ET.ParseError("HTML page")
             try:
                 root = ET.fromstring(body)
             except ET.ParseError:  # threat logs can carry raw bytes (U+FFFF, control characters) that XML 1.0 forbids: drop those characters and parse again

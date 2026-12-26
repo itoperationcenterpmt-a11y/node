@@ -1416,6 +1416,12 @@
           `;
         };
 
+        const risky = it => (it.severity === "critical" || it.severity === "high") && /^(allow|allowed|alert)$/i.test(it.action || "") && !["system", "config"].includes(it.log_type);
+        const renderIncidents = () => iqLoading && !iqItems.length ? html`<p class="mute">${t("Loading")}…</p>` : iqItems.length ? iqItems.slice(0, 12).map(it => html`<button class="lrow" data-q-open="${it.id}"><i class="sevd ${it.severity === "critical" ? "critical" : it.severity === "high" ? "warning" : "info"}"></i><span class="lt"><b>${it.threat_name || it.rule || it.log_type}</b>
+          <small>${[num(it.hits) + "×", (it.distinct_ips > 1 ? it.distinct_ips + " " + t("sources") : it.src_ip || "") + (it.src_country ? " (" + it.src_country + ")" : ""), it.branch || it.observer, ago(it.last_ts)].filter(Boolean).join(" · ")}</small></span>${risky(it) ? chip("critical", t("Let through")) : html`<span class="mute sm">${/deny|drop|block|reset/i.test(it.action || "") ? t("Blocked") : cap(it.action || "")}</span>`}${ic("next")}</button>`) : html`<p class="mute">${t("No incidents in this period.")}</p>`;
+        const renderBars = (l, key, kql) => (l || []).length ? html`<div class="bars">${l.slice(0, 5).map(x => html`<button type="button" data-kq="${kql}:${x[key]}"><span>${x[key]}</span><b>${num(x.n)}</b><i style="width:${Math.max(2, Math.round(x.n / Math.max(...l.map(y => y.n)) * 100))}%"></i></button>`)}</div>` : html`<p class="mute">${t("None")}</p>`;
+        const head = !k.total_events ? ["warn", t("No security logs in this period")] : k.allowed_crit_high ? ["bad", `${num(k.allowed_crit_high)} ${t("serious threats were let through")}`] : (d.sla?.open_aging_15m || 0) ? ["warn", `${num(d.sla.open_aging_15m)} ${t("serious threats wait for a check, all blocked")}`] : ["good", t("No serious threat got through")];
+
         shell.innerHTML = html`
           <!-- TV MODE TOP BAR (Visible only in Fullscreen / TV Mode — 60px Full HD Wallboard Bar) -->
           <div class="soc-slide-bar" id="socSlideBar">
@@ -1472,169 +1478,47 @@
             <div class="soc-slide-prog"><i id="socSlideProg"></i></div>
           </div>
 
-          <!-- NORMAL MODE CONTENT (Unified with 1920x1080 Slide 1 Design) -->
+          <!-- NORMAL MODE: same look as the rest of the app. TV mode keeps its own slides. -->
           <div class="soc-normal-wrap">
-            <!-- COMPACT COMMAND HEADER -->
-            <header class="soc-tv-card soc-simple-hdr">
-              <div class="soc-sh-left">
-                <div class="row" style="gap:12px;flex-wrap:wrap">
-                  <div class="soc-tv-brand">
-                    <div class="soc-tv-brand-ic">
-                      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#d9f94b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
-                    </div>
-                    <div>
-                      <div class="soc-tv-brand-nm">Panorama<b style="color:#d9f94b">SOC</b></div>
-                      <div class="soc-tv-brand-sub">LIVE MONITORING · 1080P · SYNCED ${lastSyncStr}</div>
-                    </div>
-                  </div>
-                  ${st.has_sample ? html`<span class="soc-demo-tag">DEMO</span>` : ""}
-                  <div class="soc-tv-clk-pill">
-                    <i class="soc-dot-p live"></i>
-                    <span class="mute">Live</span>
-                    <b class="mono soc-live-clk">${nowTime}</b>
-                    <span class="mute">WIB</span>
-                  </div>
-                </div>
-              </div>
+            <div class="row sochd"><div class="ovs-h ${head[0]}">${ic(head[0] === "good" ? "admin" : "bell")}<h2>${head[1]}</h2></div>
+              <div class="row right"><span class="mute sm">${t("Updated")} ${lastSyncStr}, ${t("next in")} <span id="socCd">${refreshSec === 0 ? "OFF" : `${countdownSec}s`}</span></span>
+                <select id="socAutoSel" aria-label="${t("Refresh")}">${REFRESH_OPTS.map(([sec, lbl]) => html`<option value="${sec}" ${refreshSec === sec ? "selected" : ""}>${lbl}</option>`)}</select>
+                ${canOpNow && st.panorama ? html`<button type="button" class="btn" id="socSyncBtn">${ic("refresh")}${t("Fetch now")}</button>` : ""}
+                ${isAdmin ? html`<button type="button" class="btn" data-open-pan="1">${ic("cfg")}${t("Log sources")}</button>` : ""}
+                <button type="button" class="btn" id="socFsBtn"></button></div></div>
+            ${st.has_sample ? html`<p class="note warn">${ic("bell")}<span>${t("Example data is mixed in. It is not from your firewalls.")}</span>${isAdmin ? html`<button type="button" class="btn sm" id="socDemoClr">${t("Remove example data")}</button>` : ""}</p>` : ""}
+            ${!st.panorama && !k.total_events ? html`<p class="note">${ic("cfg")}<span><b>${t("Panorama is not connected yet.")}</b> ${t("Connect it, or send PAN-OS syslog to")} <span class="mono">${location.hostname}:514</span>.</span>${isAdmin ? html`<button type="button" class="btn sm pri" id="socPanCfg2">${t("Connect Panorama")}</button><button type="button" class="btn sm" id="socDemoLoad2">${t("Show example data")}</button>` : ""}</p>` : ""}
+            <div class="strip">
+              <button data-kq="(severity:critical OR severity:high) AND (action:allow OR action:alert)"><span class="mute sm">${t("Serious threats let through")}</span><strong class="${k.allowed_crit_high ? "tx-bad" : ""}">${num(k.allowed_crit_high || 0)}</strong><span class="mute sm">${num(k.critical)} ${t("critical")}, ${num(k.high)} ${t("high in total")}</span></button>
+              <button data-kq="action:deny OR action:drop OR action:block-url OR action:reset-both"><span class="mute sm">${t("Blocked")}</span><strong>${num(k.denied)}</strong><span class="mute sm">${deniedPct}% ${t("of all events")}</span></button>
+              <button data-kq="category:globalprotect OR action:auth-failed"><span class="mute sm">${t("Failed sign-ins")}</span><strong class="${k.failed_auth >= 500 ? "tx-warn" : ""}">${num(k.failed_auth)}</strong><span class="mute sm">${t("from")} ${num(d.vpn.tunnels_fail)} ${t("addresses")}</span></button>
+              <button id="socFwCovPill"><span class="mute sm">${t("Firewalls reporting")}</span><strong class="${st.firewalls_reporting < st.firewalls_total ? "tx-warn" : ""}">${st.firewalls_reporting}<small> / ${st.firewalls_total}</small></strong><span class="mute sm">${st.firewalls_total - st.firewalls_reporting > 0 ? (st.firewalls_total - st.firewalls_reporting) + " " + t("silent") : t("All send logs")}</span></button>
+              <button id="socEdlPill"><span class="mute sm">${t("Block list")}</span><strong>${num(d.sla?.edl_count || 0)}</strong><span class="mute sm">${t("addresses blocked by us")}</span></button></div>
 
-              <div class="soc-sh-right">
-                <div class="soc-pill soc-status-strip">
-                  <button type="button" class="soc-st-btn" id="socPanCfg" title="Configure Panorama XML API">
-                    <i class="soc-dot-p ${st.state === "error" ? "bad" : st.state === "standby" ? "warn" : ""}"></i>XML API
-                  </button>
-                  <button type="button" class="soc-st-btn" data-open-pan="1" title="Syslog 514">
-                    <i class="soc-dot-p"></i>Syslog
-                  </button>
-                  <button type="button" class="soc-st-btn" data-open-pan="1" title="HTTP Log Forwarding">
-                    <i class="soc-dot-p"></i>HTTP
-                  </button>
-                </div>
-                <div class="soc-pill soc-ref-pill">
-                  <select id="socAutoSel" aria-label="Auto-Refresh">
-                    ${REFRESH_OPTS.map(([sec, lbl]) => html`<option value="${sec}" ${refreshSec === sec ? "selected" : ""}>${lbl}</option>`)}
-                  </select>
-                  <span class="mono soc-cd-txt" id="socCd">${refreshSec === 0 ? "OFF" : `${countdownSec}s`}</span>
-                </div>
-                ${canOpNow && st.panorama ? html`<button type="button" class="soc-pill soc-btn-ic" id="socSyncBtn" title="Manual Panorama Sync">${ic("refresh")}</button>` : ""}
-                <button type="button" class="soc-pill soc-btn-sm" id="socEdlBtn" title="Panorama EDL IP Blocklist">EDL (${num(d.sla?.edl_count || 0)})</button>
-                ${isAdmin ? html`<button type="button" class="soc-pill soc-btn-ic" data-open-pan="1" title="Configure Panorama">${ic("cfg")}</button>` : ""}
-                <button type="button" class="soc-lime-btn sm soc-tv-cta" id="socFsBtn" title="TV Mode (2 Slides)">${ic("tv")}<span>TV Mode</span></button>
-              </div>
-            </header>
+            <form class="fpanel" id="socFltForm" style="margin:0">
+              <label class="fq">${ic("search")}<input id="socQ" value="${f.q || ""}" maxlength="300" placeholder="${t("Search, for example severity:critical")}" aria-label="${t("Search")}" autocomplete="off"></label>
+              <select id="socHours" aria-label="${t("Time")}">${[[1, "Last hour"], [6, "Last 6 hours"], [24, "Last 24 hours"], [168, "Last 7 days"], [720, "Last 30 days"]].map(([h, lbl]) => html`<option value="${h}" ${f.hours == h ? "selected" : ""}>${t(lbl)}</option>`)}</select>
+              <select id="socSite" aria-label="${t("Site")}" class="${f.site ? "is-set" : ""}"><option value="">${t("All sites")}</option>${(d.facets.locations || []).map(loc => html`<option value="${loc}" ${f.site === loc ? "selected" : ""}>${loc}</option>`)}</select>
+              <select id="socZone" aria-label="${t("Zone")}" class="${f.zone ? "is-set" : ""}"><option value="">${t("All zones")}</option>${(d.facets.zones || []).map(z => html`<option value="${z}" ${f.zone === z ? "selected" : ""}>${z}</option>`)}</select>
+              <select id="socAct" aria-label="${t("Action")}" class="${f.action ? "is-set" : ""}"><option value="">${t("All actions")}</option>${(d.facets.actions || []).map(a => html`<option value="${a}" ${f.action === a ? "selected" : ""}>${a}</option>`)}</select>
+              <button type="button" class="btn ghost" id="socKqlHelpBtn">${t("Search help")}</button><a class="btn ghost" href="/api/soc/events?${qs()}&format=csv">${t("Export CSV")}</a>
+              ${activeChips.length ? html`<button type="button" class="btn ghost" id="socClr">${t("Reset")}</button>` : ""}
+              <div class="tx-bad sm" id="socKqlErr" role="alert" hidden></div>
+              ${f.host ? html`<span class="chip c-unknown">${f.host} <button type="button" class="lnk" data-rmf="host" aria-label="${t("Remove")}">×</button></span>` : ""}</form>
 
-            <!-- SOC OPERATIONS SLA & CORRELATION STRIP -->
-            <div class="soc-ops-strip">
-              <div class="soc-ops-pill ${(k.allowed_crit_high || 0) > 0 ? "is-bad" : "is-ok"} click" data-kq="(severity:critical OR severity:high) AND (action:allow OR action:alert)">
-                <span>Actionable Allowed (Crit/High)</span>
-                <b class="mono">${num(k.allowed_crit_high || 0)}</b>
-              </div>
-              <div class="soc-ops-pill ${(d.sla?.open_aging_15m || 0) > 0 ? "is-warn" : "is-ok"}">
-                <span>Open Aging &gt;15m</span>
-                <b class="mono">${num(d.sla?.open_aging_15m || 0)}</b>
-              </div>
-              <div class="soc-ops-pill">
-                <span>L2 Triaged (${f.hours}h)</span>
-                <b class="mono">${num(d.sla?.reviewed || 0)} rev · ${num(d.sla?.escalated || 0)} esc · ${num(d.sla?.false_positive || 0)} fp</b>
-              </div>
-              <button type="button" class="soc-ops-pill click ${(st.firewalls_total - st.firewalls_reporting) > 0 ? "is-warn" : "is-ok"}" id="socFwCovPill">
-                <span>Silent Firewalls</span>
-                <b class="mono">${num(Math.max(0, (st.firewalls_total || 0) - (st.firewalls_reporting || 0)))}</b>
-              </button>
-              <button type="button" class="soc-ops-pill click" id="socEdlPill">
-                <span>Panorama EDL Blocklist</span>
-                <b class="mono" style="color:#d9f94b">${num(d.sla?.edl_count || 0)} IPs →</b>
-              </button>
-            </div>
+            <div class="ovs-two">
+              <section class="card"><div class="hd"><h3>${t("Incidents to check")} <span class="mute" id="socIqCnt">${iqItems.length}</span></h3><button type="button" class="lnk right" id="socOpenAnalyst">${t("Open Threat Analyst")}</button></div>
+                <div id="socIqList">${renderIncidents()}</div></section>
+              <div class="socside">
+                <section class="card"><div class="hd"><h3>${t("Threats over time")}</h3><span class="mute sm right"><span id="socNormPeak">${normTrend.peak}</span></span></div>
+                  <div class="soclg">${["critical", "high", "medium", "low"].map(x => html`<button type="button" class="${trendHidden.has(x) ? "off" : ""}" data-sev-toggle="${x}"><i style="background:${SEV_META[x].color}"></i>${t(cap(x))} <b>${num(k[x])}</b></button>`)}</div><div id="socTrendBox">${normTrend.body}</div></section>
+                ${(d.correlations || []).length ? html`<section class="card"><div class="hd"><h3>${t("Patterns found")}</h3><span class="mute right">${d.correlations.length}</span></div>${d.correlations.slice(0, 4).map(c => html`<div class="lrow"><i class="sevd ${c.severity === "critical" ? "critical" : "warning"}"></i><span class="lt"><b>${c.title}</b><small>${c.detail}</small></span><button type="button" class="btn sm" data-kq="${c.kql}">${t("Show logs")}</button>${canOpNow && c.src_ip ? html`<button type="button" class="btn sm dng" data-edl-quick="${c.src_ip}" data-edl-rsn="${c.title}">${t("Block")}</button>` : ""}</div>`)}</section>` : ""}
+                <section class="card"><div class="hd"><h3>${t("Most seen applications")}</h3></div>${renderBars(d.top_apps, "app", "app")}</section>
+                <section class="card"><div class="hd"><h3>${t("Blocked web categories")}</h3></div>${renderBars(d.url_categories, "category", "url")}</section>
+                <section class="card"><div class="hd"><h3>VPN</h3><button type="button" class="lnk right" id="socVpnUsersBtn">${t("Show users")}</button></div><p>${num(d.vpn.active_users)} ${t("users connected")}${vpnTotalAll ? `, ${vpnSuccessPct}% ${t("of sign-ins succeeded")}` : ""}</p></section>
+              </div></div>
 
-            ${(d.correlations || []).length ? html`
-              <section class="soc-corr-strip">
-                <div class="soc-corr-hd">
-                  <span class="soc-chip" style="color:#f87171;background:rgba(239,68,68,.18);font-weight:700">P1 CORRELATED DETECTIONS (${d.correlations.length})</span>
-                  <span class="sm mute">High-fidelity multi-event alerts requiring immediate L2 verification</span>
-                </div>
-                <div class="soc-corr-list">
-                  ${d.correlations.slice(0, 4).map(c => html`
-                    <div class="soc-corr-item is-${c.severity}">
-                      <div style="min-width:0;flex:1">
-                        <div class="soc-corr-ttl">${c.title}</div>
-                        <div class="soc-corr-det sm mute">${c.detail}</div>
-                      </div>
-                      <div class="row" style="gap:6px;flex:none">
-                        <button type="button" class="soc-pill soc-btn-sm" data-kq="${c.kql}">Investigate</button>
-                        ${canOpNow && c.src_ip ? html`<button type="button" class="soc-pill soc-btn-exit" data-edl-quick="${c.src_ip}" data-edl-rsn="${c.title}">Block EDL</button>` : ""}
-                      </div>
-                    </div>`)}
-                </div>
-              </section>` : ""}
-
-            <!-- CLEAN FILTER STRIP -->
-            <section class="soc-flt-neo">
-              <form class="soc-flt-row" id="socFltForm">
-                <label class="soc-pill soc-flt-sel">
-                  <span>Time</span>
-                  <select id="socHours">
-                    ${[[1, "1h"], [6, "6h"], [24, "24h"], [168, "7d"], [720, "30d"]].map(([h, lbl]) => html`<option value="${h}" ${f.hours == h ? "selected" : ""}>${lbl}</option>`)}
-                  </select>
-                </label>
-                <label class="soc-pill soc-flt-sel">
-                  <span>Location</span>
-                  <select id="socSite">
-                    <option value="">All</option>
-                    ${(d.facets.locations || []).map(loc => html`<option value="${loc}" ${f.site === loc ? "selected" : ""}>${loc}</option>`)}
-                  </select>
-                </label>
-                <label class="soc-pill soc-flt-sel">
-                  <span>Zone</span>
-                  <select id="socZone">
-                    <option value="">All</option>
-                    ${(d.facets.zones || []).map(z => html`<option value="${z}" ${f.zone === z ? "selected" : ""}>${z}</option>`)}
-                  </select>
-                </label>
-                <label class="soc-pill soc-flt-sel">
-                  <span>Action</span>
-                  <select id="socAct">
-                    <option value="">All</option>
-                    ${(d.facets.actions || []).map(a => html`<option value="${a}" ${f.action === a ? "selected" : ""}>${a}</option>`)}
-                  </select>
-                </label>
-                <div class="soc-pill soc-kql-pill">
-                  <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4-4"/></svg>
-                  <input id="socQ" value="${f.q || ""}" maxlength="300" placeholder="Filter KQL (e.g. severity:critical)" autocomplete="off">
-                  ${f.q ? html`<button type="button" class="soc-kql-x" id="socQClr" title="Clear KQL">×</button>` : ""}
-                </div>
-                <button type="submit" class="soc-search-btn">Search</button>
-                <button type="button" class="soc-pill soc-btn-sm" id="socKqlHelpBtn" title="KQL Cheat-Sheet">?</button>
-                <a class="soc-pill soc-btn-sm" href="/api/soc/events?${qs()}&format=csv" title="Export CSV">CSV</a>
-                ${isAdmin && !k.total_events ? html`<button type="button" class="soc-pill soc-btn-sm" id="socDemoLoad">Demo</button>` : ""}
-                ${isAdmin && st.has_sample ? html`<button type="button" class="soc-pill soc-btn-exit" id="socDemoClr">Clear Demo</button>` : ""}
-              </form>
-              <div class="soc-kql-err sm" id="socKqlErr" hidden></div>
-              ${activeChips.length ? html`
-                <div class="soc-act-chips">
-                  <span class="sm mute">Active Filters:</span>
-                  ${activeChips.map(([ck, cl]) => html`<span class="soc-fchip">${cl}<button type="button" data-rmf="${ck}" title="Remove filter">×</button></span>`)}
-                  <button type="button" class="soc-reset-lnk" id="socClr">Reset all</button>
-                </div>` : ""}
-            </section>
-
-            ${!st.panorama && !k.total_events ? html`
-              <div class="soc-onboard-neo">
-                <div>
-                  <b>Palo Alto Panorama is not connected yet</b>
-                  <div class="sm mute">Configure Panorama XML API credentials or forward PAN-OS Syslog to <span class="mono">${location.hostname}:514</span>.</div>
-                </div>
-                <div class="row" style="gap:8px">
-                  ${isAdmin ? html`<button type="button" class="soc-lime-btn sm" id="socPanCfg2">Configure Panorama</button><button type="button" class="soc-pill soc-btn-sm" id="socDemoLoad2">Load Demo Data</button>` : ""}
-                </div>
-              </div>` : ""}
-
-            <!-- 1920x1080 SLIDE 1 DECK (Unified with TV Mode Slide 1) -->
-            <div class="soc-norm-stage">
-              ${renderSlide1Deck(false)}
-            </div>
-
-            <!-- FULL-WIDTH LIVE THREAT FEED (Bottom Section, Same Full View as TV Slide 2) -->
-            <section class="soc-tv-card soc-live-feed-bottom" id="socBottomFeed">
+            <section class="card soc-live-feed-bottom" id="socBottomFeed">
               ${renderFullLiveFeed("socNormTbody")}
             </section>
           </div>
@@ -1682,7 +1566,7 @@
           const ft1 = $("#socIqFoot", shell), ft2 = $("#socTvIqFoot", shell);
           const qHtml = html`${renderTvQueueCards(9)}`.s;
           const ftTxt = `Showing top ${Math.min(9, iqItems.length)} of ${iqItems.length} active`;
-          if (l1) l1.innerHTML = qHtml;
+          if (l1) l1.innerHTML = html`${renderIncidents()}`.s;
           if (l2) l2.innerHTML = qHtml;
           if (ft1) ft1.textContent = ftTxt;
           if (ft2) ft2.textContent = ftTxt;
@@ -2653,3 +2537,9 @@
     every(45, checkNewCritical);
   };
 })();
+
+Object.assign(NODE.ID, { "Updated": "Diperbarui", "next in": "berikutnya", "Fetch now": "Ambil sekarang", "Log sources": "Sumber log", "Example data is mixed in. It is not from your firewalls.": "Ada data contoh yang tercampur. Data itu bukan dari firewall Anda.", "Remove example data": "Hapus data contoh", "Panorama is not connected yet.": "Panorama belum terhubung.", "Connect it, or send PAN-OS syslog to": "Hubungkan, atau kirim syslog PAN-OS ke", "Connect Panorama": "Hubungkan Panorama", "Show example data": "Tampilkan data contoh",
+  "Serious threats let through": "Ancaman serius yang lolos", "high in total": "tinggi seluruhnya", "Blocked": "Diblokir", "of all events": "dari semua event", "Failed sign-ins": "Gagal masuk", "from": "dari", "addresses": "alamat", "Firewalls reporting": "Firewall yang melapor", "silent": "diam", "All send logs": "Semua mengirim log", "Block list": "Daftar blokir", "addresses blocked by us": "alamat kita blokir",
+  "Search, for example severity:critical": "Cari, misalnya severity:critical", "Last hour": "1 jam terakhir", "Last 6 hours": "6 jam terakhir", "Last 7 days": "7 hari terakhir", "Last 30 days": "30 hari terakhir", "All zones": "Semua zona", "All actions": "Semua aksi", "Search help": "Bantuan pencarian", "Export CSV": "Ekspor CSV", "Incidents to check": "Insiden yang perlu dicek", "Open Threat Analyst": "Buka Threat Analyst", "Threats over time": "Ancaman dari waktu ke waktu", "peak": "puncak",
+  "Patterns found": "Pola yang ditemukan", "Show logs": "Lihat log", "Block": "Blokir", "Most seen applications": "Aplikasi terbanyak", "Blocked web categories": "Kategori web diblokir", "Show users": "Lihat pengguna", "users connected": "pengguna tersambung", "of sign-ins succeeded": "percobaan masuk berhasil", "sources": "sumber", "Let through": "Lolos", "No incidents in this period.": "Tidak ada insiden pada periode ini.", "Loading": "Memuat",
+  "No security logs in this period": "Tidak ada log keamanan pada periode ini", "serious threats were let through": "ancaman serius lolos", "serious threats wait for a check, all blocked": "ancaman serius menunggu dicek, semuanya diblokir", "No serious threat got through": "Tidak ada ancaman serius yang lolos", "High": "Tinggi", "Medium": "Sedang", "Low": "Rendah" });

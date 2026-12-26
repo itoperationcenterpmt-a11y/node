@@ -56,7 +56,7 @@ def probe(c):
             return ok, ms(), f"HTTP {code}" + ("" if ok or not e or e.isdigit() else f", text '{e}' not found") + (f", expected {e}" if not ok and e.isdigit() else ""), None
         if c["kind"] == "tcp":
             h, p = _hostport(c["target"], 0)
-            socket.create_connection((h, p), timeout=to).close()
+            socket.create_connection((host_ok(h), p), timeout=to).close()
             return True, ms(), f"port {p} open", None
         if c["kind"] == "dns":
             ips = sorted({x[4][0] for x in socket.getaddrinfo(c["target"].strip(), None)})
@@ -67,7 +67,7 @@ def probe(c):
             h, p = _hostport(c["target"], 443)
             ctx = ssl.create_default_context()
             ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
-            with socket.create_connection((h, p), timeout=to) as s, ctx.wrap_socket(s, server_hostname=h) as w:
+            with socket.create_connection((host_ok(h), p), timeout=to) as s, ctx.wrap_socket(s, server_hostname=h) as w:
                 cert = x509.load_der_x509_certificate(w.getpeercert(True))
             end = getattr(cert, "not_valid_after_utc", None) or cert.not_valid_after.replace(tzinfo=__import__("datetime").timezone.utc)
             days = (end - __import__("datetime").datetime.now(__import__("datetime").timezone.utc)).days
@@ -153,7 +153,14 @@ class CheckIn(BaseModel):
     enabled: bool = True
 
 
-def valid_check(b: CheckIn):
+def host_ok(host: str):
+    """The NODE server itself and cloud metadata addresses are not something to probe from here."""
+    if netutil.is_blocked_host(host):
+        raise ValueError("Target host is not allowed (loopback or link-local address)")
+    return host
+
+
+def valid_check(b: CheckIn, u=None):
     if b.kind not in ("http", "tcp", "dns", "tls") or not b.name.strip() or not b.target.strip():
         raise HTTPException(400, "A name, a type (http, tcp, dns, tls) and a target are required")
     if b.kind == "http":
@@ -163,9 +170,15 @@ def valid_check(b: CheckIn):
             raise HTTPException(400, str(e))
     if b.kind == "tcp" and not _hostport(b.target, 0)[1]:
         raise HTTPException(400, "A TCP target looks like 10.0.0.5:3306")
+    if b.kind in ("tcp", "tls"):
+        try:
+            host_ok(_hostport(b.target, 443)[0])
+        except ValueError as e:
+            raise HTTPException(400, str(e))
     if not (10 <= b.interval_s <= 86400 and 1 <= b.timeout_s <= 60 and b.timeout_s < b.interval_s and b.warn_ms >= 1):
         raise HTTPException(400, "Interval is 10-86400 s, timeout 1-60 s (must be less than interval)")
-    if not db.q1("SELECT 1 FROM devices WHERE id=%s", (b.device_id,)):
+    d = db.q1("SELECT site FROM devices WHERE id=%s", (b.device_id,))
+    if not d or (u is not None and site_of(u) and d["site"] != site_of(u)):
         raise HTTPException(400, "Choose a registered device that runs this application")
 
 
@@ -180,7 +193,7 @@ def apps(u=R):
 
 @router.post("/apps")
 def app_add(b: CheckIn, request: Request, u=O):
-    valid_check(b)
+    valid_check(b, u)
     try:
         r = db.q1("""INSERT INTO app_checks(name,device_id,kind,target,expect,verify_tls,interval_s,timeout_s,warn_ms,enabled) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
                   (b.name.strip(), b.device_id, b.kind, b.target.strip(), b.expect, b.verify_tls, b.interval_s, b.timeout_s, b.warn_ms, b.enabled))
@@ -193,7 +206,7 @@ def app_add(b: CheckIn, request: Request, u=O):
 @router.put("/apps/{cid}")
 def app_edit(cid: int, b: CheckIn, request: Request, u=O):
     check_in_scope(cid, u)
-    valid_check(b)
+    valid_check(b, u)
     old = db.q1("SELECT * FROM app_checks WHERE id=%s", (cid,))
     if not old:
         raise HTTPException(404, "Unknown check")

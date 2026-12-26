@@ -205,31 +205,34 @@ NODE.pages.overview = async v => {
       }
     }
   };
-  const renderCritBanner = async () => {
-    const box = $("#ovCritBanner", v);
-    if (!box) return;
-    try {
-      const ov = await (ovc[S.site] ||= api("/overview" + (S.site ? "?site=" + encodeURIComponent(S.site) : "")));
-      const crit = ov?.alerts?.critical || 0, down = ov?.status?.down ?? ov?.counts?.down ?? 0;
-      if (!crit && !down) { box.hidden = true; box.innerHTML = ""; return }
-      const parts = [];
-      if (down > 0) parts.push(`${down} ${down === 1 ? "Device Down" : "Devices Down"}`);
-      if (crit > 0) parts.push(`${crit} Critical ${crit === 1 ? "Alert" : "Alerts"}`);
-      box.hidden = false;
-      box.innerHTML = html`
-        <div class="ov-crit-left">
-          <span class="ov-crit-dot" aria-hidden="true"></span>
-          <b>▲ CRITICAL INCIDENT ACTIVE</b>
-          <span class="ov-crit-sep">·</span>
-          <span class="mono">${parts.join(" · ")}</span>
-          <span class="ov-crit-site">${S.site || t("All sites")}</span>
-        </div>
-        <div class="row">
-          ${down > 0 ? html`<button type="button" class="btn sm" data-go="devices" data-f='{"status":"down"}'>${t("View Down Devices")}</button>` : ""}
-          <button type="button" class="btn sm dng" data-go="alerts" data-f='{"sev":"critical"}'>${t("Investigate Alerts")}</button>
-        </div>
-      `.s;
-    } catch { }
+  /* The answer first: is anything wrong, what, where, and who is on duty. The widgets below give the detail. */
+  const renderSummary = async () => {
+    const box = $("#ovSum", v);
+    if (!box || edit) return;
+    const q = S.site ? "?site=" + encodeURIComponent(S.site) : "", no = () => null;
+    const [ov, map, al, dy, ho] = await Promise.all([ovc[S.site] ||= api("/overview" + q), S.site ? null : api("/map/overview").catch(no), menuOk("alerts") ? api("/alerts?state=active").catch(no) : null, api("/overview/duty" + q).catch(no), menuOk("handover") ? api("/handovers" + (q ? q + "&" : "?") + "limit=1").catch(no) : null]);
+    if (!box.isConnected) return;
+    const total = ov.devices || 0, up = ov.status?.up || 0, down = ov.status?.down || 0, other = Math.max(0, total - up - down);
+    const list = (al || []).filter(a => !a.suppressed_by && (!S.site || a.site === S.site)).sort((a, b) => (a.severity === "critical" ? 0 : 1) - (b.severity === "critical" ? 0 : 1) || new Date(b.opened_at) - new Date(a.opened_at));
+    const crit = list.filter(a => a.severity === "critical").length;
+    const br = (map?.sites || []).filter(s => s.devices > 0).sort((a, b) => b.down - a.down || b.degraded - a.degraded || a.name.localeCompare(b.name)), hit = br.filter(s => s.down || s.degraded);
+    const kpi = (go, f, val, label, sub, cls = "") => html`<button ${raw(go ? `data-go="${go}" data-f='${esc(JSON.stringify(f || {}))}'` : "disabled")}><span class="mute sm">${label}</span><strong class="${cls}">${val}</strong><span class="mute sm">${sub}</span></button>`;
+    const head = down ? `${down} ${t(down === 1 ? "device is down" : "devices are down")}` + (hit.length ? ` ${t("in")} ${hit.length} ${t(hit.length === 1 ? "branch" : "branches")}` : "") : crit ? `${crit} ${t("critical alerts are open")}` : other ? `${other} ${t(other === 1 ? "device needs a look" : "devices need a look")}` : t("Everything is running normally");
+    const members = dy?.members || [], last = ho?.[0];
+    const next = html`<div class="ovs-h ${down || crit ? "bad" : other ? "warn" : "good"}">${ic(down || crit ? "bell" : other ? "pulse" : "admin")}<h2>${head}</h2></div>
+      <div class="strip">${kpi("devices", { status: down ? "down" : "" }, html`${up}<small> / ${total}</small>`, t("Devices online"), down || other ? [down ? down + " " + t("down") : "", other ? other + " " + t("with a problem") : ""].filter(Boolean).join(", ") : t("All online"), down ? "tx-bad" : "")}
+        ${kpi("alerts", {}, list.length, t("Open alerts"), crit ? crit + " " + t("critical") : t("None critical"), crit ? "tx-bad" : list.length ? "tx-warn" : "")}
+        ${map ? kpi("geomap", { view: "table" }, html`${br.length - hit.length}<small> / ${br.length}</small>`, t("Branches normal"), hit.length ? hit.length + " " + t("with a problem") : t("All normal"), hit.some(s => s.down) ? "tx-bad" : hit.length ? "tx-warn" : "") : kpi("ifaces", {}, num(ov.interfaces?.up), t("Interfaces up"), num(ov.interfaces?.down) + " " + t("down"))}
+        ${kpi("sla", {}, ov.avail_24h == null ? "-" : num(ov.avail_24h, 2) + "%", t("Availability"), t("Last 24 hours"))}
+        ${kpi("insights", {}, ov.health == null ? "-" : ov.health, t("Health score"), (ov.insights || []).length + " " + t("findings"))}</div>
+      <div class="ovs-two"><section class="card"><div class="hd"><h3>${t("Needs attention")}</h3>${list.length ? html`<button class="lnk right" data-go="alerts" data-f="{}">${t("All alerts")} (${list.length})</button>` : ""}</div>
+          ${list.length ? list.slice(0, 5).map(a => html`<button class="lrow" data-go="alerts" data-f='${JSON.stringify({ id: a.id, show: 1 })}'><i class="sevd ${a.severity}"></i><span class="lt"><b>${a.title}</b><small>${[a.site, ago(a.opened_at), a.state === "ack" ? t("Acknowledged") + (a.ack_by ? " (" + a.ack_by + ")" : "") : t("Nobody has taken it yet")].filter(Boolean).join(" · ")}</small></span>${ic("next")}</button>`) : html`<p class="mute">${t("No open alerts.")}</p>`}</section>
+        <section class="card"><div class="hd"><h3>${t("On duty now")}</h3>${menuOk("handover") ? html`<button class="lnk right" data-go="handover" data-f="{}">${t("Handover")}</button>` : ""}</div>
+          <p><b>${dy?.kind === "eos" ? t("EOS at") + " " + dy.site : dy?.team || "-"}</b>${dy?.kind === "eos" ? "" : html` <span class="mute">${t("shift")} ${dy?.shift || "-"}</span>`}</p>
+          <p class="mute sm">${members.length ? members.slice(0, 6).map(m => m.name).join(", ") : t("No people are registered for this team yet.")}</p>
+          ${last ? html`<div class="ovs-ho"><p class="mute sm">${t("Last handover")}, ${last.author}, ${ago(last.created_at)}</p><p>${last.summary}</p></div>` : ho ? html`<p class="mute sm ovs-ho">${t("No shift handover notes yet.")}</p>` : ""}</section></div>
+      ${br.length ? html`<section class="card"><div class="hd"><h3>${t("Branches")}</h3><button class="lnk right" data-go="geomap" data-f='{"view":"table"}'>${t("Internet links")}</button></div><div class="brs">${br.map(s => { const c = s.down ? "bad" : s.degraded ? "warn" : "good"; return html`<button class="br ${c}" data-go="devices" data-f='${JSON.stringify({ site: s.name })}'><b>${s.name}</b><small>${s.down ? s.down + " " + t("down") : s.degraded ? s.degraded + " " + t("with a problem") : s.up + " " + t("online")}</small></button>` })}</div></section>` : ""}`.s;
+    if (box._last !== next) { const fo = box.contains(document.activeElement) ? $$("button", box).indexOf(document.activeElement) : -1; box.innerHTML = box._last = next; if (fo >= 0) $$("button", box)[fo]?.focus() }
   };
   const showUndoToast = (removedIdx, removedWidget) => {
     const d = document.createElement("div");
@@ -563,10 +566,9 @@ NODE.pages.overview = async v => {
     Object.keys(feedc).forEach(k => delete feedc[k]);
     const ws = widgets(), sel = list.filter(d => ok(d) || d.id === cur.id);
     v.innerHTML = html`<div class="bar dtool ${edit ? "is-editing" : ""}"><select id="dsel" aria-label="${t("Dashboard")}">${sel.map(d => html`<option value="${d.id}" ${d.id === cur.id ? "selected" : ""}>${d.name}</option>`)}</select>
-      <span class="ov-ctx-chip" title="${t("Active Site & Time Range filter")}">${S.site || t("All Sites")} · ${rngLabel()}</span>
       <span class="live ${edit ? "paused" : ""}" id="ovLive" role="button" tabindex="0" title="${t("Widgets auto-refresh every 15 seconds. Click to refresh now.")}"><i class="pulse"></i><b id="ovLiveTxt">${edit ? t("Paused (Editing)") : t("Live")}</b> · <span class="mono" id="ovUpd">--:--:--</span><button type="button" class="btn sm ov-retry" id="ovRetry" hidden>${t("Retry")}</button></span>
       <span class="right row">${!edit ? html`<button type="button" class="btn" id="dslide" title="${t("Launch 1920×1080 TV Mode")} (F)">${ic("tv")}${t("TV Mode")}</button>` : ""}${op ? (edit ? html`<button class="btn" id="dadd">${ic("plus")}${t("Add widget")}</button><button class="btn" id="dset">${t("Dashboard settings")}</button><button class="btn pri" id="dsave">${t("Save")}</button><button class="btn" id="dcan">${t("Cancel")}</button>` : html`<button class="btn" id="dnew">${t("New dashboard")}</button><button class="btn" id="dedit">${ic("edit")}${t("Edit dashboard")}</button>`) : ""}</span></div>
-      <div class="ov-crit-banner" id="ovCritBanner" hidden></div>
+      ${edit ? "" : raw('<div id="ovSum" class="ovs"></div>')}
       <div class="dgrid ${edit ? "editing" : ""}">${ws.map((w, i) => { const T = WID[w.type], h = w.h ? `grid-row:span ${w.h}` : "", title = cfgOf(w).title || (T ? t(T.name) : w.type);
         return html`<section class="dw ${w.h ? "" : "auto"}" data-i="${i}" style="grid-column:span ${w.w};${h}"><div class="dwh">${edit ? html`<span class="ov-drag" aria-hidden="true" title="${t("Drag to reorder")}">⋮⋮</span>` : ""}${WID_PAGE[w.type] && !edit ? html`<a class="dwt" href="#/${WID_PAGE[w.type]}" title="Open ${title}">${title}</a>` : html`<b>${title}</b>`}${cfgOf(w).site ? html`<span class="ov-site-pin">${cfgOf(w).site}</span>` : ""}${edit ? html`<span class="dwc"><button class="btn sm ghost" data-m="-1" aria-label="${t("Move earlier")}">◀</button><button class="btn sm ghost" data-m="1" aria-label="${t("Move later")}">▶</button><button class="btn sm ghost" data-c aria-label="${t("Widget settings")}">${ic("cfg")}</button><button class="btn sm ghost" data-x aria-label="${t("Remove")}">${ic("x")}</button></span>` : ""}</div><div class="dwb">${raw(WID_SKEL(w.type))}</div></section>` })}</div>
       ${ws.length ? "" : html`<div class="empty">${t("This dashboard is empty. Edit it and add widgets.")}</div>`}`.s;
@@ -585,7 +587,7 @@ NODE.pages.overview = async v => {
     };
     let okCount = 0, errCount = 0;
     await Promise.all([
-      renderCritBanner(),
+      renderSummary().catch(() => { }),
       ...$$(".dw", v).map(async el => {
         const w = ws[+el.dataset.i], T = WID[w.type], b = $(".dwb", el);
         if (!T) { b.innerHTML = `<div class="empty">${esc(w.type)}</div>`; return }
@@ -660,7 +662,7 @@ NODE.pages.overview = async v => {
     Object.keys(feedc).forEach(k => delete feedc[k]);
     let okCount = 0, errCount = 0;
     await Promise.all([
-      renderCritBanner(),
+      renderSummary().catch(() => { }),
       ...$$(".dw", v).map(async el => {
         const w = cur.widgets[+el.dataset.i], T = WID[w?.type];
         if (!T || w.type === "clock") return;
@@ -701,3 +703,8 @@ Object.assign(NODE.ID, { "Up 99% or more": "Aktif 99% atau lebih", "below 95%": 
   "Paused (Editing)": "Dijeda (Mode Edit)", "Retry": "Coba lagi", "active incidents": "insiden aktif", "more active alerts": "alert aktif lainnya", "View all in Alerts": "Lihat semua di Alerts",
   "Copy phone": "Salin nomor", "Exit": "Keluar", "Slide duration": "Durasi slide", "Search widgets: traffic, cpu, map, alerts…": "Cari widget: traffic, cpu, map, alerts…",
   "No matching widgets": "Tidak ada widget yang cocok", "removed": "dihapus", "View Down Devices": "Lihat Perangkat Down", "Investigate Alerts": "Investigasi Alert" });
+Object.assign(NODE.ID, {
+  "device is down": "perangkat mati", "devices are down": "perangkat mati", "in": "di", "branch": "cabang", "branches": "cabang", "critical alerts are open": "alert kritis masih terbuka", "device needs a look": "perangkat perlu dicek", "devices need a look": "perangkat perlu dicek", "Everything is running normally": "Semua berjalan normal",
+  "down": "mati", "with a problem": "bermasalah", "All online": "Semua aktif", "critical": "kritis", "None critical": "Tidak ada yang kritis", "Branches normal": "Cabang normal", "All normal": "Semua normal", "Interfaces up": "Interface aktif", "Availability": "Ketersediaan", "Last 24 hours": "24 jam terakhir", "Health score": "Skor kesehatan", "findings": "temuan",
+  "Needs attention": "Perlu perhatian", "Nobody has taken it yet": "Belum ada yang menangani", "No open alerts.": "Tidak ada alert terbuka.", "On duty now": "Bertugas sekarang", "EOS at": "EOS di", "shift": "shift", "No people are registered for this team yet.": "Belum ada personel terdaftar untuk tim ini.", "Last handover": "Serah terima terakhir", "Branches": "Cabang", "Internet links": "Link internet", "online": "aktif",
+});

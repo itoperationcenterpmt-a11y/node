@@ -106,36 +106,26 @@ NODE.pages.configure = async (v, r) => {
   const T = {
     async backups(el) {
       let dev = "", q = "", searchMode = "table", goldenOnly = false;
+      const openCompare = async (a, b) => { try { const d = await api(`/config/diff?a=${a}&b=${b}`); modal(html`<h3>${d.a.device} → ${d.b.device}</h3><div class="mute sm">${dt(d.a.taken_at)} → ${dt(d.b.taken_at)}</div>${diffHtml(d.lines)}<div class="row" style="justify-content:flex-end;margin-top:10px"><button class="btn" data-act="closeModal">${t("Close")}</button></div>`) } catch (e) { fail(e) } };
       const devIp = Object.fromEntries(devs.map(d => [d.name, (d.ip || "").toLowerCase()]));
       const draw = async () => {
-        const [rows, allSnaps] = await Promise.all([
+        const [rows, allSnaps, drift] = await Promise.all([
           api("/config/snapshots" + (dev ? "?device_id=" + dev : "")),
           dev ? api("/config/snapshots") : Promise.resolve(null),
+          api("/config/drift").catch(() => []),
         ]);
         const covRows = allSnaps || rows;
         const backedIds = new Set(covRows.map(x => x.device_id));
         const goldenIds = new Set(covRows.filter(x => x.is_golden).map(x => x.device_id));
         const missingDevs = sshDevs.filter(d => !backedIds.has(d.id));
+        const changed = drift.filter(x => x.drifted && devs.some(d => d.id === x.device_id));
         const picked = new Set();
         el.innerHTML = html`
-          <div class="cfg-kpis">
-            <div class="card cfg-kpi ${missingDevs.length ? "is-warn" : "is-ok"}">
-              <div class="cfg-kpi-top"><span>${t("Backup Coverage")}</span><div class="cfg-kpi-ic" style="background:rgba(45,212,191,.12);color:#2dd4bf">${raw('<svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>')}</div></div>
-              <div class="cfg-kpi-bot"><b class="mono">${sshDevs.length - missingDevs.length}<small> / ${sshDevs.length}</small></b><span>${t("SSH devices backed up")}</span></div>
-            </div>
-            <div class="card cfg-kpi ${missingDevs.length ? "is-warn click" : "is-ok"}" id="bkMissTile">
-              <div class="cfg-kpi-top"><span>${t("Missing Backups")}</span><div class="cfg-kpi-ic" style="background:${missingDevs.length ? "rgba(249,115,67,.14);color:#f97343" : "rgba(45,212,191,.12);color:#2dd4bf"}">${raw('<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/></svg>')}</div></div>
-              <div class="cfg-kpi-bot"><b class="mono">${missingDevs.length}</b><span>${missingDevs.length ? t("Click to inspect & back up →") : t("100% covered")}</span></div>
-            </div>
-            <div class="card cfg-kpi">
-              <div class="cfg-kpi-top"><span>${t("Golden Baselines")}</span><div class="cfg-kpi-ic" style="background:rgba(217,249,75,.12);color:#d9f94b">${raw('<svg viewBox="0 0 24 24"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>')}</div></div>
-              <div class="cfg-kpi-bot"><b class="mono">${goldenIds.size}</b><span>${t("Drift detection baselines")}</span></div>
-            </div>
-            <div class="card cfg-kpi">
-              <div class="cfg-kpi-top"><span>${t("Snapshots Stored")}</span><div class="cfg-kpi-ic" style="background:rgba(96,165,250,.14);color:#60a5fa">${raw('<svg viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/></svg>')}</div></div>
-              <div class="cfg-kpi-bot"><b class="mono">${covRows.length}</b><span>${t("Encrypted revisions")}</span></div>
-            </div>
-          </div>
+          <section class="card cfgsum"><div class="ovs-h ${missingDevs.length || changed.length ? "warn" : "good"}">${ic(missingDevs.length || changed.length ? "bell" : "admin")}<h2>${missingDevs.length ? `${missingDevs.length} ${t(missingDevs.length === 1 ? "device has no backup" : "devices have no backup")}` : changed.length ? `${changed.length} ${t(changed.length === 1 ? "device changed since its approved configuration" : "devices changed since their approved configuration")}` : sshDevs.length ? t("Every device is backed up") : t("No device has an SSH credential yet")}</h2>
+              ${op && missingDevs.length ? html`<button class="btn pri right" id="bkRunMiss">${t("Back up these now")} (${missingDevs.length})</button>` : ""}</div>
+            <p class="mute">${sshDevs.length - missingDevs.length} ${t("of")} ${sshDevs.length} ${t("devices backed up")} · ${goldenIds.size} ${t("with an approved configuration")} · ${covRows.length} ${t("snapshots stored, encrypted")}</p>
+            ${changed.length ? html`<h3>${t("Changed since approved")}</h3>${changed.slice(0, 8).map(d => html`<div class="lrow"><i class="sevd warning"></i><span class="lt"><b>${d.device}</b><small>${d.site} · ${d.drift_lines} ${t("lines differ")} · ${ago(d.latest_at)}</small></span><button class="btn sm" data-dcmp="${d.golden_id}|${d.latest_id}">${t("Compare")}</button></div>`)}${changed.length > 8 ? html`<p class="mute sm">+${changed.length - 8}</p>` : ""}` : ""}
+            ${missingDevs.length ? html`<h3>${t("Without a backup")}</h3><div class="brs">${missingDevs.slice(0, 24).map(d => html`<button class="br warn" data-dp="${d.id}"><b>${d.name}</b><small>${d.site || d.ip}</small></button>`)}</div>${missingDevs.length > 24 ? html`<p class="mute sm">+${missingDevs.length - 24}</p>` : ""}` : ""}</section>
 
           <div class="cfg-toolbar">
             <form id="cfgUniForm" class="cfg-search-group">
@@ -165,28 +155,17 @@ NODE.pages.configure = async (v, r) => {
           <div id="cfgSRes"></div>
           <div class="tw"><table><thead><tr><th style="width:32px"></th><th>${t("Device")}</th><th>${t("Taken")}</th><th>${t("Source")}</th><th>${t("By")}</th><th>SHA</th><th style="text-align:right"></th></tr></thead><tbody id="bkTb"></tbody></table></div><div class="empty" id="bkEmpty" hidden>${t("No backups yet")}</div>`.s;
 
-        if (missingDevs.length) {
-          $("#bkMissTile", el).onclick = () => {
-            const m = modal(html`
-              <div class="row" style="margin-bottom:10px"><h3 style="margin:0">${t("Devices Missing Backup")} (${missingDevs.length})</h3><button type="button" class="btn sm right" data-act="closeModal">${ic("close")}</button></div>
-              <div class="tw" style="max-height:55vh;overflow:auto"><table><thead><tr><th>${t("Device")}</th><th>IP</th><th>${t("Site")}</th><th>${t("OS profile")}</th></tr></thead><tbody>
-                ${missingDevs.map(d => html`<tr><td><b>${d.name}</b></td><td class="mono">${d.ip || "-"}</td><td>${d.site || "-"}</td><td class="mono sm">${d.os_profile || "generic"}</td></tr>`)}
-              </tbody></table></div>
-              <div class="row" style="justify-content:flex-end;margin-top:12px;gap:8px">
-                <button type="button" class="btn" data-act="closeModal">${t("Close")}</button>
-                ${op ? html`<button type="button" class="btn pri" id="bkRunMiss">${t("Back up missing")} (${missingDevs.length})</button>` : ""}
-              </div>`);
-            $("#bkRunMiss", m)?.addEventListener("click", async e => {
-              e.target.disabled = true;
-              try {
-                const res = await post("/config/backup", { device_ids: missingDevs.map(x => x.id) });
-                const okN = res.filter(x => x.ok).length, bad = res.filter(x => !x.ok);
-                toast(bad.length ? `${okN} OK, ${bad.length} failed — ${bad[0].device}: ${bad[0].error || "failed"}` : `${okN} OK`, !!bad.length);
-                m.remove(); draw();
-              } catch (er) { fail(er); e.target.disabled = false }
-            });
-          };
-        }
+        $$("[data-dp]", el).forEach(b => b.onclick = () => NODE.devPanel(b.dataset.dp));
+        $$("[data-dcmp]", el).forEach(b => b.onclick = () => { const [a, c] = b.dataset.dcmp.split("|"); openCompare(a, c) });
+        $("#bkRunMiss", el)?.addEventListener("click", async e => {
+          e.target.disabled = true;
+          try {
+            const res = await post("/config/backup", { device_ids: missingDevs.map(x => x.id) });
+            const okN = res.filter(x => x.ok).length, bad = res.filter(x => !x.ok);
+            toast(bad.length ? `${okN} OK, ${bad.length} ${t("failed")}: ${bad[0].device}, ${bad[0].error || ""}` : `${okN} OK`, !!bad.length);
+            draw();
+          } catch (er) { fail(er); e.target.disabled = false }
+        });
 
         const syncCmpBar = () => {
           const bar = $("#bkCmpBar", el), txt = $("#bkCmpTxt", el), btn = $("#cmp", el);
@@ -254,7 +233,7 @@ NODE.pages.configure = async (v, r) => {
             draw();
           } catch (er) { fail(er); e.target.disabled = false }
         });
-        $("#cmp", el).onclick = async () => { const [a, b] = [...picked].sort((x, y) => x - y); const d = await api(`/config/diff?a=${a}&b=${b}`); modal(html`<h3>${d.a.device} → ${d.b.device}</h3><div class="mute sm">${dt(d.a.taken_at)} → ${dt(d.b.taken_at)}</div>${diffHtml(d.lines)}<div class="row" style="justify-content:flex-end;margin-top:10px"><button class="btn" data-act="closeModal">${t("Close")}</button></div>`) };
+        $("#cmp", el).onclick = () => openCompare(...[...picked].sort((x, y) => x - y));
       }; await draw();
     },
     async push(el) {
@@ -847,3 +826,6 @@ NODE.pages.admin = async (v, r) => {
   };
   await open(initTab, false, subTab);
 };
+Object.assign(NODE.ID, { "device has no backup": "perangkat belum punya cadangan", "devices have no backup": "perangkat belum punya cadangan", "device changed since its approved configuration": "perangkat berubah dari konfigurasi yang disetujui", "devices changed since their approved configuration": "perangkat berubah dari konfigurasi yang disetujui",
+  "Every device is backed up": "Semua perangkat sudah dicadangkan", "No device has an SSH credential yet": "Belum ada perangkat dengan kredensial SSH", "Back up these now": "Cadangkan sekarang", "devices backed up": "perangkat tercadangkan", "with an approved configuration": "punya konfigurasi yang disetujui", "snapshots stored, encrypted": "snapshot tersimpan, terenkripsi",
+  "Changed since approved": "Berubah sejak disetujui", "lines differ": "baris berbeda", "Without a backup": "Tanpa cadangan", "Compare": "Bandingkan", "failed": "gagal" });

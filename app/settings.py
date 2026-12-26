@@ -9,7 +9,7 @@ DEFAULTS = {
     "retention_days": 30, "backup_interval_hours": 24, "backup_stale_days": 7, "discovery_interval_hours": 6,
     "analysis_interval_min": 5, "db_backup_interval_hours": 24, "db_backup_keep": 14, "session_hours": 12, "notify_lang": "en",
     "snmp_timeout": 2, "snmp_retries": 1, "ssh_timeout": 10, "org_name": "",
-    "siem_retention_days": 30, "flow_retention_days": 7, "app_result_days": 14, "disk_warn": 85, "disk_crit": 95, "tls_warn_days": 14, "flow_spike_factor": 4, "port_scan_ports": 100, "agent_interval": 60,
+    "siem_retention_days": 30, "siem_panorama_days": 0, "log_summary_days": 1095, "flow_retention_days": 7, "app_result_days": 14, "disk_warn": 85, "disk_crit": 95, "tls_warn_days": 14, "flow_spike_factor": 4, "port_scan_ports": 100, "agent_interval": 60,
     "client_poll_seconds": 300, "client_exclude_purposes": "P2P Palo Core,Server,Network & Ap", "flag_poll_seconds": 15,
     "default_lang": "en", "default_theme": "dark", "topology_root_hint": "",
     "app_title": "NODE", "login_subtitle": "", "default_density": "normal",

@@ -18,12 +18,15 @@ const num = (v, d = 0) => v == null || isNaN(v) ? "-" : Number(v).toLocaleString
 const bps = v => { if (v == null) return "-"; const u = ["bps", "Kbps", "Mbps", "Gbps", "Tbps"]; let i = 0; v = +v; while (v >= 1000 && i < 4) { v /= 1000; i++ } return num(v, v < 10 ? 2 : 1) + " " + u[i] };
 const ago = ts => { if (!ts) return "-"; const s = Math.max(0, (Date.now() - new Date(ts)) / 1000); if (s < 60) return t("just now"); if (s < 3600) return Math.floor(s / 60) + " " + t("min ago"); if (s < 86400) return Math.floor(s / 3600) + " " + t("h ago"); return Math.floor(s / 86400) + " " + t("d ago") };
 const dt = ts => ts ? new Date(ts).toLocaleString(S.lang === "id" ? "id-ID" : "en-GB", { dateStyle: "medium", timeStyle: "short" }) : "-";
-const chip = (st, label) => html`<span class="chip c-${st}">${label ?? t(st)}</span>`;
+const cap = s => { s = String(s); return s.charAt(0).toUpperCase() + s.slice(1) };
+const chip = (st, label) => html`<span class="chip c-${st}">${label ?? (st === "warn" ? t("Warning") : cap(t(st)))}</span>`;
 const scoreCls = v => v == null ? "" : v >= 85 ? "s-good" : v >= 60 ? "s-mid" : "s-bad";
 const score = v => v == null ? raw("-") : html`<span class="score ${scoreCls(v)}">${v}</span>`;
 const pctCls = (v, w, c) => v >= c ? "bad" : v >= w ? "warn" : "ok";
 
 const ICON = {
+  search: "M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4",
+  shift: "M12.2 8a3.2 3.2 0 1 1-6.4 0 3.2 3.2 0 0 1 6.4 0zM3 20c0-3.3 2.7-6 6-6 1.3 0 2.5.4 3.5 1.1M21.5 16.5a4 4 0 1 1-8 0 4 4 0 0 1 8 0zM17.5 14.6v2l1.3.9",
   copy: "M9 9h11v11H9zM5 15H4V4h11v1",
   pin: "M12 21s7-6.2 7-11a7 7 0 0 0-14 0c0 4.8 7 11 7 11zM12 12.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z",
   map: "M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3V6zM9 3v15M15 6v15",
@@ -56,6 +59,15 @@ const ICON = {
   prev: "M15 6l-6 6 6 6", next: "M9 6l6 6-6 6", play: "M8 5l11 7-11 7V5z", pause: "M7 5h3v14H7zM14 5h3v14h-3z",
 };
 const ic = n => raw(`<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICON[n] || ""}"/></svg>`);
+
+/* Opened as http://<server IP>, a browser has no clipboard API (only localhost and HTTPS get it). Copy buttons then use the older way. */
+if (!navigator.clipboard) Object.defineProperty(navigator, "clipboard", { value: {
+  writeText: s => new Promise((ok, bad) => {
+    const a = document.createElement("textarea"), had = document.activeElement; a.value = s; a.setAttribute("readonly", ""); a.style.cssText = "position:fixed;top:0;left:0;opacity:0";
+    ($$(".modal").at(-1) || document.body).append(a); a.select(); const done = document.execCommand("copy"); a.remove(); had?.focus?.(); done ? ok() : bad(new Error("Copy failed"));
+  }),
+  readText: () => Promise.reject(new Error("Reading the clipboard needs HTTPS")),
+} });
 
 /* ---------- api ---------- */
 let busy = 0; // requests in flight: the bar under the top edge shows when one takes longer than a moment
@@ -243,43 +255,43 @@ function chartSvg(pts, o = {}) {
 }
 
 /* ---------- shell ---------- */
-/* Consolidated NOC/SOC menu: clean enterprise IT-standard English navigation. */
+/* Three groups follow the work: watch (Monitor), act (Operate), keep the records (Manage). Every page has exactly one place. */
 const NAV = [
   ["overview", "Dashboard", "grid", "overview", ""],
-  ["devices", "Devices", "dev", "devices", "Operations"],
-  ["geomap", "Network Map", "map", "geomap", "Operations"],
-  ["alerts", "Alerts", "bell", "alerts", "Operations"],
-  ["apps", "Monitoring", "pulse", "ifaces", "Operations"],
-  ["soc", "SOC", "soc", "soc", "Operations"],
-  ["siem", "SIEM Logs", "lock", "siem", "Operations"],
-  ["sites", "Asset Inventory", "inv", "sites", "Infrastructure"],
-  ["access", "Remote Access", "term", "ssh", "Tools & System"],
-  ["reports", "Reports", "dl", "reports", "Tools & System"],
-  ["configure", "Configuration", "cfg", "configure", "Tools & System"],
-  ["admin", "Administration", "admin", "admin", "Tools & System"],
+  ["alerts", "Alerts", "bell", "alerts", "Monitor"],
+  ["devices", "Devices", "dev", "devices", "Monitor"],
+  ["network", "Network", "map", "geomap", "Monitor"],
+  ["security", "Security", "soc", "soc", "Monitor"],
+  ["access", "Remote Access", "term", "ssh", "Operate"],
+  ["configure", "Configuration", "cfg", "configure", "Operate"],
+  ["shift", "Shift", "shift", "handover", "Operate"],
+  ["sites", "Inventory", "inv", "sites", "Manage"],
+  ["reports", "Reports", "dl", "reports", "Manage"],
+  ["admin", "Administration", "admin", "admin", "Manage"],
 ];
 const RANGES = [[15, "15 min"], [60, "1 h"], [360, "6 h"], [1440, "24 h"], [10080, "7 d"], [43200, "30 d"]], RANGE_PAGES = ["siem", "traffic", "ifaces", "overview"];
 NODE.range = (() => { try { return +localStorage.getItem("node.range") || 1440 } catch { return 1440 } })();
 const TABS = {
-  devices: [["devices", "Devices"], ["topology", "Topology"], ["discovery", "Discovery"]],
   alerts: [["alerts", "Active Alerts"], ["insights", "Insights"], ["maintenance", "Maintenance"]],
-  apps: [["ifaces", "Interfaces"], ["traffic", "Traffic"], ["apps", "Applications"], ["servers", "Servers"], ["clients", "Clients"], ["wifi", "Wireless"]],
-  soc: [["soc", "Live Monitoring"], ["socanalyst", "Threat Analyst"]],
-  siem: [["siem", "Security Events"], ["siemrules", "Detection Rules"]],
-  sites: [["sites", "Sites"], ["ipam", "IPAM"], ["cmdb", "CMDB"], ["services", "Services"]],
-  access: [["ssh", "SSH Console"], ["sshlog", "Session Audit"], ["desktop", "Remote Desktop"], ["remote", "Network Tools"]],
-  reports: [["reports", "Reports"], ["sla", "SLA Compliance"], ["import", "Data Import"]],
+  devices: [["devices", "Devices"], ["servers", "Servers"], ["apps", "Applications"], ["discovery", "Discovery"]],
+  network: [["geomap", "Branch Map"], ["topology", "Topology"], ["ifaces", "Interfaces"], ["traffic", "Traffic"], ["clients", "Clients"], ["wifi", "Wireless"]],
+  security: [["soc", "SOC Monitoring"], ["socanalyst", "Threat Analyst"], ["siem", "Event Logs"], ["siemrules", "Detection Rules"]],
+  access: [["ssh", "SSH Console"], ["desktop", "Remote Desktop"], ["remote", "Network Tools"], ["sshlog", "Session Audit"]],
+  shift: [["handover", "Handover"], ["duty", "Duty Roster"], ["people", "Personnel"]],
+  sites: [["sites", "Sites"], ["ipam", "IPAM"], ["cmdb", "CMDB"], ["services", "Services"], ["import", "Data Import"]],
+  reports: [["reports", "Reports"], ["sla", "SLA Compliance"]],
 };
 /* a role lists the pages it may open (S.user.menus, "*" = all). Admin is for the admin level only. */
 const menuOk = p => { const m = S.user.menus || ["*"]; return m.includes("*") || (p === "geomap" ? (m.includes("geomap") || m.includes("sites") || m.includes("topology")) : (p === "soc" || p === "socanalyst") ? (m.includes("soc") || m.includes("siem")) : m.includes(p === "device" ? "devices" : p === "sla" ? "reports" : p === "handover" ? "people" : p === "sshlog" ? "ssh" : p)) };
+const tabOk = x => menuOk(x[0]) && (x[0] !== "import" || S.user.role === "admin");
 const pagesOf = n => TABS[n[0]] ? TABS[n[0]].map(x => x[0]) : [n[3]];
 const entryOk = n => n[0] === "admin" ? S.user.role === "admin" : pagesOf(n).some(menuOk);
 const homeOf = n => pagesOf(n).find(menuOk) || n[3];
-const navOf = p => p === "device" ? "devices" : p === "map" ? "sites" : (p === "utilities" || p === "reference") ? "access" : Object.keys(TABS).find(k => TABS[k].some(x => x[0] === p)) || p;
+const navOf = p => p === "device" ? "devices" : p === "map" ? "network" : (p === "utilities" || p === "reference") ? "access" : Object.keys(TABS).find(k => TABS[k].some(x => x[0] === p)) || p;
 /* device classes: category -> roles, default service port that proves a device is alive when it drops ping */
 const CATS = { network: ["interchange", "edge", "management", "core", "distribution", "gate", "access", "firewall", "router", "ap", "other"], pc: ["pc", "server"], cctv: ["camera", "nvr"], iot: ["sensor", "gateway", "controller"], other: ["other"] };
 const CAT_PORT = { pc: 3389, cctv: 554, iot: 1883 };
-const BOTTOM = ["overview", "devices", "alerts", "sites"];
+const BOTTOM = ["overview", "alerts", "devices", "network"];
 let alertCount = 0;
 
 function setTheme(th) {
@@ -331,13 +343,6 @@ function applyBranding() {
   }
 }
 function setLang(l) { S.lang = l; lsSet("node.lang.v2", l); document.documentElement.lang = l }
-let _socOpen = false;
-function syncSocMenu() {
-  const wrap = $("#socSubWrap"), btn = $(".rail .nv[data-soc-toggle]");
-  if (wrap) wrap.hidden = !_socOpen;
-  if (btn) btn.classList.toggle("open", _socOpen);
-}
-
 NODE.onLogout = [];
 let _clkTimer = null, _lastCrit = -1, _alarmOn = false;
 function _beep() {
@@ -432,9 +437,7 @@ function render() {
   const initials = (S.user.full_name || S.user.username || "U").split(/\s+/).map(x => x[0]).join("").slice(0, 2).toUpperCase();
   const nv = n => {
     const subs = (TABS[n[0]] || []).map(x => t(x[1])).join(" ");
-    const subItems = n[0] === "soc" ? (TABS.soc || []).filter(x => menuOk(x[0])) : [];
-    const isSoc = n[0] === "soc";
-    return html`<button class="nv${isSoc && _socOpen ? " open" : ""}" data-nav="${homeOf(n)}" data-grp="${n[0]}" ${raw(isSoc ? 'data-soc-toggle="1"' : "")} data-kw="${(t(n[1]) + " " + subs + " " + n[0]).toLowerCase()}" title="${t(n[1])}">${ic(n[2])}<span>${t(n[1])}</span>${n[0] === "alerts" ? html`<b class="bd hide" id="bd1"></b>` : ""}${isSoc && subItems.length ? raw('<svg class="nv-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>') : ""}</button>${subItems.length ? html`<div class="nv-sub-wrap" id="socSubWrap" ${raw(_socOpen ? "" : "hidden")}>${subItems.map(([k, l]) => html`<button class="nv nv-sub" data-nav="${k}" data-subnav="${k}" data-kw="${(t(n[1]) + " " + t(l) + " " + k + " soc monitoring analyst triage").toLowerCase()}" title="${t(l)}">${ic(k === "soc" ? "socmon" : "socana")}<span>${t(l)}</span>${k === "socanalyst" ? html`<em class="nv-sub-tag">L2</em>` : ""}</button>`)}</div>` : ""}`;
+    return html`<button class="nv" data-nav="${homeOf(n)}" data-grp="${n[0]}" data-kw="${(t(n[1]) + " " + n[1] + " " + subs + " " + (TABS[n[0]] || []).map(x => x[0] + " " + x[1]).join(" ")).toLowerCase()}" title="${t(n[1])}">${ic(n[2])}<span>${t(n[1])}</span>${n[0] === "alerts" ? html`<b class="bd hide" id="bd1"></b>` : ""}</button>`;
   };
   const appTtl = S.boot.app_title || "NODE";
   const mini = lsGet("node.mini") === "1";
@@ -478,8 +481,13 @@ function render() {
     const q = e.target.value.trim().toLowerCase();
     $$(".rail .nv").forEach(b => { b.style.display = (!q || b.dataset.kw.includes(q)) ? "" : "none" });
     $$(".rail .grp").forEach(g => { g.style.display = q ? "none" : "" });
-    const sw = $("#socSubWrap");
-    if (sw) sw.hidden = q ? !$$(".nv-sub", sw).some(b => b.style.display !== "none") : !_socOpen;
+  };
+  $("#msearch").onkeydown = e => {  // Enter opens the page that matches, not only the first page of its section
+    const q = e.target.value.trim().toLowerCase();
+    if (e.key !== "Enter" || !q) return;
+    const all = items().flatMap(n => TABS[n[0]] ? TABS[n[0]].filter(tabOk) : [[n[3], n[1]]]);
+    const hit = all.find(x => (t(x[1]) + " " + x[1] + " " + x[0]).toLowerCase().includes(q)) || items().filter(n => (t(n[1]) + " " + n[1]).toLowerCase().includes(q)).map(n => [homeOf(n)])[0];
+    if (hit) { e.target.value = ""; e.target.oninput({ target: e.target }); e.target.blur(); location.hash = "#/" + hit[0] }
   };
   const tickClk = () => {
     const el = $("#clk"), wb = $("#wbClk");
@@ -501,11 +509,8 @@ async function route() {
   const r = parseHash(), key = NODE.pages[r.page] ? r.page : "overview", nav = navOf(key);
   if (key !== "admin" && !menuOk(key)) { const h = NAV.filter(entryOk).map(homeOf)[0]; if (h && h !== r.page) { location.hash = "#/" + h; return } }
   $$("[data-grp]").forEach(b => b.classList.toggle("on", b.dataset.grp === nav));
-  $$("[data-subnav]").forEach(b => b.classList.toggle("on", b.dataset.subnav === key));
-  if (nav !== "soc") _socOpen = false;
-  syncSocMenu();
   const n = NAV.find(x => x[0] === nav), tb = TABS[nav];
-  const visibleTabs = tb ? tb.filter(x => menuOk(x[0]) && (x[0] !== "backup" || S.user.role === "admin")) : [];
+  const visibleTabs = tb ? tb.filter(tabOk) : [];
   const sub = visibleTabs.find(([k]) => k === key);
   $("#ttl").textContent = key === "device" ? `${t("Devices")} › ${t("Device")}` : (sub && sub[1] !== (n && n[1]) ? `${t(n[1])} › ${t(sub[1])}` : t(n ? n[1] : "Overview"));
   $("#stabs").innerHTML = visibleTabs.length ? visibleTabs.map(([k, l]) => `<a href="#/${k}" class="${k === key || (key === "device" && k === "devices") ? "on" : ""}">${esc(t(l))}</a>`).join("") : ""; $("#stabs").hidden = !visibleTabs.length;
@@ -630,7 +635,7 @@ NODE.ACT.cmdp = async () => {
   const pages = [];
   NAV.filter(entryOk).forEach(n => {
     const tb = TABS[n[0]];
-    if (tb) tb.filter(x => menuOk(x[0])).forEach(([k, l]) => pages.push({ title: `${t(n[1])} › ${t(l)}`, sub: "#/" + k, href: "#/" + k, kw: (n[1] + " " + l + " " + k).toLowerCase() }));
+    if (tb) tb.filter(tabOk).forEach(([k, l]) => pages.push({ title: `${t(n[1])} › ${t(l)}`, sub: "#/" + k, href: "#/" + k, kw: (n[1] + " " + l + " " + k).toLowerCase() }));
     else pages.push({ title: t(n[1]), sub: "#/" + n[3], href: "#/" + n[3], kw: (n[1] + " " + n[3]).toLowerCase() });
   });
   let devs = [];
@@ -673,18 +678,6 @@ document.addEventListener("click", e => {
   const n = e.target.closest("[data-nav]");
   if (n) {
     e.preventDefault();
-    if (n.dataset.socToggle) {
-      const onSoc = navOf(parseHash().page) === "soc";
-      _socOpen = onSoc ? !_socOpen : true;
-      syncSocMenu();
-      if (onSoc) return;
-    } else if (n.dataset.subnav) {
-      _socOpen = true;
-      syncSocMenu();
-    } else if (n.dataset.grp) {
-      _socOpen = false;
-      syncSocMenu();
-    }
     const target = "#/" + n.dataset.nav;
     if (location.hash === target) route();
     else location.hash = target;

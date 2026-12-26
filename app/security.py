@@ -1,4 +1,4 @@
-import base64, hashlib, hmac, json, os, re, secrets, struct, threading, time, urllib.parse
+import asyncio, base64, contextlib, hashlib, hmac, json, os, re, secrets, struct, threading, time, urllib.parse
 from cryptography.fernet import Fernet
 from fastapi import HTTPException, Request
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
@@ -80,6 +80,14 @@ def check_pw(pw: str, stored: str) -> bool:
         return False
 
 
+_DUMMY_HASH = hash_pw(secrets.token_hex(8))
+
+
+def burn_pw(pw: str):
+    """Spend the same time as a real password check, so an unknown username cannot be told apart by response time."""
+    check_pw(pw, _DUMMY_HASH)
+
+
 def check_pw_strength(pw: str):
     if len(pw) < 8:
         raise HTTPException(400, "Password must be at least 8 characters")
@@ -111,6 +119,23 @@ def totp_verify(secret_b32: str, code: str, window: int = 1) -> bool:
         return any(hmac.compare_digest(totp_code(secret_b32, now_step + d), c) for d in range(-window, window + 1))
     except Exception:
         return False
+
+
+_totp_used: dict[int, tuple[str, float]] = {}
+
+
+def totp_consume(uid: int, secret_b32: str, code: str) -> bool:
+    """Verify a code and refuse the same one a second time while it is still valid (a watched or intercepted code cannot be replayed)."""
+    c = re.sub(r"\s+", "", str(code or ""))
+    if not totp_verify(secret_b32, c):
+        return False
+    now = time.time()
+    with _sec_lock:
+        last = _totp_used.get(uid)
+        if last and last[1] > now and hmac.compare_digest(last[0], c):
+            return False
+        _totp_used[uid] = (c, now + 120)
+    return True
 
 
 def totp_uri(secret_b32: str, username: str, issuer: str = "NODE") -> str:
@@ -162,6 +187,39 @@ def revoke_cookie(cookie: str | None):
     with _sec_lock:
         _prune_locked(now)
         _revoked[token_hash(cookie)] = now + ttl
+    try:
+        db.ex("DELETE FROM revoked_sessions WHERE expires_at < now()")
+        db.ex("INSERT INTO revoked_sessions(hash,expires_at) VALUES (%s, now() + (%s * interval '1 second')) ON CONFLICT DO NOTHING", (token_hash(cookie), ttl))
+    except Exception as e:  # signed out for this run in any case; only the memory across a restart is lost
+        config.log.warning("could not store the sign-out: %s", e)
+
+
+def load_revoked():
+    """Sessions signed out before a restart stay signed out."""
+    rows = db.q("SELECT hash, extract(epoch FROM expires_at)::float8 AS exp FROM revoked_sessions WHERE expires_at > now()")
+    with _sec_lock:
+        _revoked.update({r["hash"]: r["exp"] for r in rows})
+
+
+async def run_while(ws, allowed, coro, every: float = 15):
+    """Run a live terminal or desktop session, and end it when the account loses its access (disabled, signed out, role or site changed)."""
+    task = asyncio.create_task(coro)
+    try:
+        while True:
+            done, _ = await asyncio.wait({task}, timeout=every)
+            if done:
+                return task.result()
+            try:
+                ok = await asyncio.to_thread(allowed)
+            except Exception:  # a short database hiccup must not cut every open session
+                ok = True
+            if not ok:
+                raise PermissionError("Session closed: your access to this device has ended.")
+    finally:
+        if not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
 
 
 def _is_revoked(cookie: str) -> bool:
@@ -233,6 +291,27 @@ def user_from_request(request: Request):
     return u
 
 
+# API groups that belong to a menu. A role without any of the listed menus is refused by the server too, not only hidden in the UI.
+# Shared look-up data (devices, sites, alerts, ...) is used by many pages and stays open to every role.
+_MENU_GUARD = (
+    ("/soc/analyst", ("socanalyst", "soc", "siem")), ("/soc", ("soc", "socanalyst", "siem")), ("/siem/rules", ("siemrules", "siem")), ("/siem", ("siem", "siemrules")),
+    ("/ssh/sessions", ("sshlog", "ssh")), ("/desktop", ("desktop",)), ("/remote/exec", ("remote", "ssh")), ("/config/push", ("configure",)), ("/config/search", ("configure",)),
+    ("/config/snapshots", ("configure", "ssh")), ("/config/diff", ("configure", "ssh")), ("/config/templates", ("configure",)), ("/config/rules", ("configure",)), ("/config/jobs", ("configure",)),
+    ("/config/compliance", ("configure",)), ("/discovery", ("discovery",)), ("/reports/sla-board", ("sla", "reports", "overview")), ("/reports", ("reports",)), ("/security/daily", ("soc", "socanalyst", "siem", "siemrules", "reports")), ("/chatops", ("remote",)),
+)
+
+
+def menu_allows(u: dict, path: str) -> bool:
+    menus = u.get("menus") or ["*"]
+    if "*" in menus or u.get("role") == "admin":
+        return True
+    p = re.sub(r"^/api(/v1)?(?=/)", "", path)
+    for prefix, keys in _MENU_GUARD:
+        if p == prefix or p.startswith(prefix + "/"):
+            return any(k in menus for k in keys)
+    return True
+
+
 _MUST_CHANGE_ALLOW = {"/api/me", "/api/password", "/api/logout"}
 
 
@@ -247,6 +326,8 @@ def need(role: str, agent_ok: bool = False):
             raise HTTPException(403, "Missing request header")
         if u.get("must_change") and getattr(request, "url", None) and request.url.path not in _MUST_CHANGE_ALLOW:
             raise HTTPException(403, "Password change required before continuing")
+        if u["via"] == "session" and getattr(request, "url", None) and not menu_allows(u, request.url.path):
+            raise HTTPException(403, "Your role does not include this menu")
         if RANK[u["role"]] < RANK[role] and not (agent_ok and u.get("token_scope") == "agent"):
             raise HTTPException(403, f"Requires role {role}")
         request.state.user = u

@@ -972,6 +972,7 @@ NODE.pages.geomap = async v => {
 
   v.innerHTML = html`
     <div class="bar topo-bar">
+      ${netView("map")}
       <label class="topo-flt" title="${t("Jump to a branch location")}">
         ${ic("pin")}
         <select id="gmJump" aria-label="${t("Jump to Branch")}">
@@ -1353,3 +1354,39 @@ NODE.renderSiteMapWidget = async (b, c) => {
     el.addEventListener("click", () => { (NODE.F.devices ||= {}).site = el.dataset.s; location.hash = "#/devices" });
   });
 };
+
+/* Branches as a table: each branch with its internet links. A link is a device with the role Interchange, named ISP-<provider>-<site>. */
+function netView(cur) {
+  return html`<div class="seg" role="group" aria-label="${t("View")}">${[["map", t("Map")], ["table", t("Table")]].map(([k, l]) => html`<label><input type="radio" name="netv" value="${k}" ${k === cur ? "checked" : ""}><i>${l}</i></label>`)}</div>`;
+}
+const _branchMap = NODE.pages.geomap;
+NODE.pages.geomap = async (v, r) => {
+  const st = NODE.F.geomap ||= {};
+  st.view ||= lsGet("node.netview") || "map";
+  const bindView = () => $$("[name=netv]", v).forEach(x => x.onchange = () => { st.view = x.value; lsSet("node.netview", st.view); NODE.route() });
+  if (st.view !== "table") { await _branchMap(v, r); bindView(); return }
+  const RANK = { down: 0, warn: 1, degraded: 1, unknown: 2 };
+  /* ISP-LINTASARTA-TANJUNG-EMAS at Tanjung Emas -> LINTASARTA */
+  const provider = (name, site) => { const x = name.replace(/^ISP-/i, ""); return x.replace(new RegExp("[^a-z0-9]*" + (site.match(/[a-z0-9]/gi) || []).join("[^a-z0-9]*") + "$", "i"), "") || x };
+  const draw = async () => {
+    const [m, devs] = await Promise.all([api("/map/overview"), api("/devices")]), isp = {};
+    if (!v.isConnected || NODE.F.geomap.view !== "table") return;
+    devs.filter(d => d.enabled && (d.role === "interchange" || /^ISP-/i.test(d.name))).forEach(d => (isp[d.site] ||= []).push(d));
+    const all = m.sites.filter(s => !S.site || s.name === S.site), q = (st.q || "").toLowerCase();
+    const bad = s => (isp[s.name] || []).filter(d => d.status === "down").length, state = s => s.down ? "down" : s.degraded ? "warn" : s.devices ? "up" : "unknown";
+    const F = [{ k: "q", label: t("Branch, region or provider"), type: "text" }, { k: "show", label: t("Show"), type: "seg", opts: [["", t("All") + " " + all.length], ["prob", t("With a problem") + " " + all.filter(s => s.down || s.degraded).length], ["one", t("One link only") + " " + all.filter(s => (isp[s.name] || []).length === 1).length]] }];
+    const rows = all.filter(s => (!st.show || (st.show === "prob" ? s.down || s.degraded : (isp[s.name] || []).length === 1)) && (!q || (s.name + " " + s.region + " " + (isp[s.name] || []).map(d => d.name).join(" ")).toLowerCase().includes(q)))
+      .sort((a, b) => RANK[state(a)] - RANK[state(b)] || (RANK[state(a)] ?? 9) - (RANK[state(b)] ?? 9) || a.name.localeCompare(b.name));
+    const cut = all.filter(s => bad(s) && bad(s) === (isp[s.name] || []).length);
+    v.innerHTML = html`<div class="bar">${netView("table")}</div>${fpanel(st, F)}
+      ${cut.length ? html`<p class="note bad" role="status">${ic("bell")}<span><b>${t("All internet links are down at")} ${cut.map(s => s.name).join(", ")}.</b></span></p>` : ""}
+      <div class="tw"><table class="dtab" id="brtab"><thead><tr><th>${t("Status")}</th><th>${t("Branch")}</th><th class="c2">${t("Region")}</th><th>${t("Internet links")}</th><th class="n">${t("Devices online")}</th><th class="n">${t("Alerts")}</th></tr></thead><tbody>
+      ${rows.map(s => html`<tr><td>${chip(state(s))}</td><td><button class="lnk nm" data-br="${s.name}">${s.name}</button></td><td class="c2">${s.region || "-"}</td><td class="wrap"><div class="lks">${(isp[s.name] || []).sort((a, b) => a.name.localeCompare(b.name)).map(d => html`<button class="lk ${d.status === "down" ? "bad" : d.status === "up" ? "good" : "warn"}" data-dp="${d.id}"><i></i><b>${provider(d.name, s.name)}</b><span>${d.status === "down" ? t("Down") + ", " + ago(d.last_seen) : d.ping_ms != null ? Math.round(d.ping_ms) + " ms" : t(d.status)}</span></button>`)}${(isp[s.name] || []).length ? "" : html`<span class="mute">${t("None registered")}</span>`}</div></td>
+        <td class="n">${s.up} / ${s.devices}</td><td class="n">${s.alerts || "-"}</td></tr>`)}</tbody></table></div>${rows.length ? "" : html`<div class="empty">${t("No sites match")}</div>`}`.s;
+    fbind(v, st, F, draw); bindView();
+    $$("[data-dp]", v).forEach(b => b.onclick = () => NODE.devPanel(b.dataset.dp));
+    $$("[data-br]", v).forEach(b => b.onclick = () => { NODE.F.devices = { site: b.dataset.br }; location.hash = "#/devices" });
+  };
+  await draw(); every(20, async () => { if (!pageBusy(v)) await draw() });
+};
+Object.assign(NODE.ID, { "View": "Tampilan", "Table": "Tabel", "Map": "Peta", "Branch": "Cabang", "Branch, region or provider": "Cabang, wilayah atau penyedia", "Show": "Tampilkan", "With a problem": "Bermasalah", "One link only": "Hanya satu link", "All internet links are down at": "Semua link internet mati di", "Internet links": "Link internet", "None registered": "Belum terdaftar" });

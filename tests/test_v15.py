@@ -67,7 +67,8 @@ def test_error_code_is_stable_and_typed():
     assert alerting.code_for("whatever", "cctv", 1) == "CCTV-GEN-00001"
 
 
-def test_probe_tcp_and_dns():
+def test_probe_tcp_and_dns(monkeypatch):
+    monkeypatch.setattr(monitor, "host_ok", lambda h: h)  # the listener below lives on loopback, which real checks refuse
     srv = socket.socket()
     srv.bind(("127.0.0.1", 0))
     srv.listen(1)

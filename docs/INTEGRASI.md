@@ -76,6 +76,32 @@ Gaya visual sengaja dibedakan dari ITOC Dashboard (grafit dengan aksen teal dan 
 Bila halaman Dashboard memanggil API ini langsung dari browser, isi `CORS_ORIGINS` dengan asalnya, misalnya `https://dashboard.contoh.id`. Dengan token, cookie tidak diperlukan.
 
 
+## Ringkasan log keamanan harian (untuk TERA)
+
+`GET /api/v1/security/daily` (token baca). Isinya hitungan per hari yang tetap ada setelah log mentah dihapus. Lama simpannya diatur `log_summary_days` (bawaan 1095 hari, 0 = selamanya).
+
+| Parameter | Arti |
+| --- | --- |
+| `date_from`, `date_to` | tanggal lokal, contoh `2026-12-01`. Bawaan 30 hari terakhir, paling panjang 1100 hari |
+| `site` | satu lokasi. Kosong = semua lokasi digabung |
+| `by_site=true` | satu baris per hari per lokasi, paling panjang 100 hari per panggilan |
+| `top=false` | tanpa daftar teratas, jawabannya jauh lebih kecil |
+
+```bash
+curl -H "Authorization: Bearer node_xxxxxxxx" "http://IP-NODE:8989/api/v1/security/daily?date_from=2026-12-01&date_to=2026-12-31&by_site=true&top=false"
+```
+
+Jawaban: `schema` (naik bila arti sebuah bidang berubah), `from`, `to`, `tz_offset`, dan `days`. Setiap isi `days`:
+
+- `day`, `site` (kosong = semua lokasi, `(unassigned)` = lokasinya tidak dikenal), dan `final` (`false` untuk hari yang masih berjalan).
+- `firewall`: `total`, `critical`, `high`, `medium`, `low`, `blocked`, `let_through` (critical/high yang tidak diblokir), `failed_signins`, `firewalls` (jumlah yang melapor), dan `top` berisi 20 teratas untuk `threats`, `source_ips`, `countries`, `applications`, `url_categories`. `source_ips` dan `countries` hanya menghitung kejadian medium ke atas.
+- `logs`: isi Event Logs, yaitu `total`, `severity`, `source`, `panorama` (per jenis log), dan `top.hosts`.
+- `complete`: `false` bila sebagian log mentah hari itu sudah terhapus saat pertama kali dihitung.
+
+`firewall` atau `logs` bernilai `null` bila tidak ada datanya. Jangan menjumlahkan keduanya, karena log Panorama tercatat di dua-duanya.
+
+Hari ini dihitung ulang tiap jam dan tiga hari terakhir tiap enam jam, jadi TERA sebaiknya mengambil ulang empat hari terakhir dan menimpa data lamanya (kunci: `day` + `site`).
+
 ## Feed untuk ITOC Dashboard
 
 Satu panggilan baca, `GET /api/v1/dashboard/feed` (token baca, parameter `site` opsional). Bidang `schema` naik bila arti sebuah bidang berubah.

@@ -2,7 +2,7 @@
 and the scheduled jobs (analysis, backups, topology discovery, retention)."""
 import threading, time, traceback, datetime as dt
 from concurrent.futures import ThreadPoolExecutor
-from . import alerting, backup, clients, config, ifaces, db, duty, insight, netutil, notify, settings, snmp, security, topology
+from . import alerting, backup, clients, config, ifaces, db, duty, insight, logdaily, netutil, notify, settings, snmp, security, topology
 
 log = config.log
 _prev: dict = {}
@@ -365,11 +365,11 @@ def maybe_jobs():
         except Exception:
             log.warning("flow analysis failed: %s", traceback.format_exc())
     if now - _last.get("siem_purge", 0) > 21600:  # every 6 hours: keep events & soc_events lean without waiting 24h
-        _last["siem_purge"] = now
-        try:
-            siem.purge()
-        except Exception:
-            log.warning("6h siem/soc purge failed: %s", traceback.format_exc())
+        _last["siem_purge"] = _last["log_today"] = now
+        threading.Thread(target=_quiet, args=("log summary and purge", siem.purge), daemon=True).start()  # counting millions of rows must not hold up polling
+    if now - _last.get("log_today", 0) > 3600:
+        _last["log_today"] = now
+        threading.Thread(target=_quiet, args=("log summary of today", lambda: logdaily.run(1, False)), daemon=True).start()
     if now - _last["retention"] > 86400:
         _last["retention"] = now
         from . import reports
@@ -387,6 +387,13 @@ def maybe_jobs():
         db.purge_batched("config_jobs", "started_at < now() - interval '180 days'")
         db.purge_batched("alerts", "state = 'resolved' AND resolved_at < now() - interval '180 days'")
         db.purge_batched("audit", "ts < now() - interval '400 days'")
+
+
+def _quiet(name, job):
+    try:
+        job()
+    except Exception:
+        log.warning("%s failed: %s", name, traceback.format_exc())
 
 
 def loop():
@@ -421,8 +428,8 @@ def poll_now(did: int):
     if r:
         reconcile(r[0], want(r[0], r[1], r[2]), pending)
         analyze_open()
-        for aid, dname, ev in pending:
+        for aid in pending:
             a = db.q1("SELECT * FROM alerts WHERE id=%s", (aid,))
-            if a and a.get("suppressed_by") is None:
-                notify.dispatch(a, dname, ev)
+            if a and a["state"] != "resolved" and a.get("suppressed_by") is None:
+                notify.dispatch(a, dev["name"], "opened")
     return r[1] if r else None

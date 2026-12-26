@@ -2,6 +2,21 @@
 
 Every change to NODE is listed here. Changes made inside a running system (devices, IPAM, roster, users, settings, scans, remote sessions) are recorded in Admin > Audit log.
 
+## 2.5.0
+
+- **Menu baru**: tiga kelompok (Monitor, Operate, Manage) dan 11 menu; semua halaman menjadi tab di menunya. Handover, Duty Roster, dan Personnel kini punya menu **Shift**. SOC dan SIEM menjadi satu menu **Security**. Enter di pencarian menu langsung membuka halaman yang cocok.
+- **Keamanan**: batas site berlaku di seluruh SOC, SIEM, CMDB, IPAM trace, dan ChatOps; menu peran diperiksa di server; kode 2FA sekali pakai; admin terakhir terlindungi; login SSO memeriksa nonce dan klaim serta terikat ke `iss|sub`; EDL menolak rentang terlalu lebar dan alamat perangkat sendiri; aplikasi berjalan sebagai pengguna biasa di kontainer.
+- **Perbaikan**: restore dan backup data besar tidak lagi terhenti batas 30 detik; Poll now, compliance, dan drift tidak lagi galat; jawaban HTML Panorama yang sibuk dicoba ulang lagi; perangkat yang diganti bisa di-Reset host key.
+- **Kecepatan**: dashboard SOC dan ringkasan SIEM dibaca dalam satu kali pindai dan disimpan sementara; berkas tampilan dikompresi; terminal dan modul SOC dimuat saat dibuka.
+- **Perubahan perilaku**: uji kredensial oleh operator hanya ke perangkat terdaftar di site-nya; cek aplikasi ke loopback server NODE ditolak; analisis AI SOC butuh operator; tampilan Grouped SIEM mencakup paling banyak 300.000 event terbaru; angka SOC boleh tertinggal sebentar karena disimpan sementara.
+
+- **Desain baru**: Dashboard dibuka dengan ringkasan (kondisi, yang perlu perhatian, petugas, cabang); Alerts berupa daftar dan detail; Devices punya panel samping; filter satu baris yang langsung bekerja; Network punya tabel cabang dengan link internetnya; Security memakai gaya yang sama dengan halaman lain (mode TV tidak berubah); Configuration menampilkan yang bermasalah di atas; Handover terisi alert yang masih terbuka dan bisa dikonfirmasi sudah dibaca. Empat widget yang berulang (KPI, Host availability, Problems by severity, Problems) dilepas dari dua dashboard bawaan; susunan lama tersimpan di pengaturan `dash_before_v27`.
+- **Sesi**: logout tetap berlaku setelah restart. Terminal dan desktop yang terbuka terputus dalam 15 detik bila akunnya dinonaktifkan, logout, ganti password, atau kehilangan haknya.
+- **Discovery**: operator hanya bisa memakai kredensial SNMP di jaringan yang terdaftar di IPAM.
+- **Masa simpan log Panorama** bisa diatur sendiri (`siem_panorama_days`, bawaan 0 = sama dengan log lain).
+- **Ringkasan log harian** (tabel `log_daily`): jumlah log per hari dan per cabang tetap ada setelah log mentah dihapus, bawaan 3 tahun (`log_summary_days`, 0 = selamanya). Log mentah baru dihapus setelah diringkas. Ada tiga laporan baru di Reports dan API `GET /api/v1/security/daily`.
+- **HTTPS** tersedia sebagai profil compose, juga untuk akses lewat IP. Tombol Salin kini berfungsi saat NODE dibuka lewat `http://IP`.
+
 ## 2.4.0
 
 - **Panorama API**: tes koneksi tidak lagi gagal bila akun API hanya boleh membaca log (tanpa hak perintah operasional); jawaban HTML dari Panorama yang sedang sibuk dicoba ulang 3x dan pesan galat menyebut isi jawabannya.

@@ -1,20 +1,39 @@
 /* Shared list tooling (Zabbix style filter panel, tick boxes and bulk bar) and the pages built on it: Devices, Alerts, Maintenance, Service map */
 NODE.F = {}; // filter state per page, kept while you move around
 
+/* One row of filters that work at once. A field with more:1 sits under "More filters"; def is the value a field has when nothing is chosen. */
 function fpanel(st, fields) {
-  const n = fields.filter(f => st[f.k]).length;
-  return html`<details class="fpanel" ${st._open === false ? "" : "open"}><summary>${ic("filter")} ${t("Filter")}${n ? html` <b class="chip c-up">${n}</b>` : ""}</summary><form class="fgrid">
-    ${fields.map(f => f.type === "seg" ? html`<div class="ff ${f.opts.length > 3 ? "wide" : ""}"><span>${f.label}</span><div class="seg">${f.opts.map(([v, l]) => html`<label><input type="radio" name="${f.k}" value="${v}" ${(st[f.k] || "") === v ? "checked" : ""}><i>${l}</i></label>`)}</div></div>`
-      : f.type === "select" ? html`<label class="ff"><span>${f.label}</span><select name="${f.k}">${f.opts.map(([v, l]) => html`<option value="${v}" ${(st[f.k] || "") === v ? "selected" : ""}>${l}</option>`)}</select></label>`
-        : html`<label class="ff"><span>${f.label}</span><input name="${f.k}" value="${st[f.k] || ""}" autocomplete="off"></label>`)}
-    <div class="fbtn"><button class="btn pri">${t("Apply")}</button><button type="button" class="btn" data-freset>${t("Reset")}</button></div></form></details>`;
+  const isOn = f => (st[f.k] || "") !== (f.def || ""), more = fields.filter(f => f.more), on = fields.filter(isOn).length, moreOn = more.filter(isOn).length;
+  const ctl = f => f.type === "seg" ? html`<div class="seg" role="group" aria-label="${f.label}">${f.opts.map(([v, l]) => html`<label><input type="radio" name="${f.k}" value="${v}" ${(st[f.k] || "") === v ? "checked" : ""}><i>${l === "Any" ? f.label + ": " + t("Any") : l}</i></label>`)}</div>`
+    : f.type === "select" ? html`<select name="${f.k}" aria-label="${f.label}" class="${isOn(f) ? "is-set" : ""}">${f.opts.map(([v, l]) => html`<option value="${v}" ${(st[f.k] || "") === v ? "selected" : ""}>${v === "" && (l === "Any" || l === t("Any") || l === "-") ? f.label + ": " + t("Any") : l}</option>`)}</select>`
+      : html`<label class="fq">${ic("search")}<input name="${f.k}" value="${st[f.k] || ""}" placeholder="${f.label}" aria-label="${f.label}" autocomplete="off"></label>`;
+  return html`<form class="fpanel">${fields.filter(f => !f.more).map(ctl)}
+    ${more.length ? html`<button type="button" class="btn" data-fmore aria-expanded="${!!st._more}">${t("More filters")}${moreOn ? " (" + moreOn + ")" : ""}</button>` : ""}
+    ${on ? html`<button type="button" class="btn ghost" data-freset>${t("Reset")}</button>` : ""}
+    ${more.length ? html`<div class="fmore" ${st._more ? "" : "hidden"}>${more.map(ctl)}</div>` : ""}</form>`;
 }
 function fbind(v, st, fields, apply) {
-  const f = $(".fpanel form", v); if (!f) return;
-  f.onsubmit = e => { e.preventDefault(); const d = new FormData(f); fields.forEach(x => st[x.k] = String(d.get(x.k) || "").trim()); apply() };
-  $("[data-freset]", f).onclick = () => { fields.forEach(x => st[x.k] = ""); apply() };
-  $(".fpanel", v).ontoggle = e => { st._open = e.target.open };
+  const f = $("form.fpanel", v); if (!f) return;
+  let timer;
+  const read = () => { const d = new FormData(f); fields.forEach(x => { if (d.has(x.k)) st[x.k] = String(d.get(x.k)).trim() }) };
+  const go = async k => {
+    if (st._run) { st._again = true; return }
+    st._run = true;
+    try { do { st._again = false; await apply() } while (st._again) } catch (e) { fail(e) } finally { st._run = false }
+    /* the page was drawn again: put the cursor back, with anything typed in the meantime */
+    const old = k && f.elements[k], now = k && $(`form.fpanel [name="${k}"]`, v);
+    if (!now || now.type === "radio" || now === old || !(document.activeElement === document.body || document.activeElement === old)) return;
+    now.focus();
+    if (now.tagName === "INPUT") { const typed = old.value; if (typed !== now.value) { now.value = typed; now.dispatchEvent(new Event("input", { bubbles: true })) } now.setSelectionRange(typed.length, typed.length) }
+  };
+  f.onsubmit = e => { e.preventDefault(); clearTimeout(timer); read(); go() };
+  f.oninput = e => { if (e.target.tagName !== "INPUT" || e.target.type === "radio") return; clearTimeout(timer); timer = setTimeout(() => { if (!f.isConnected) return; read(); go(e.target.name) }, 300) };
+  f.onchange = e => { e.stopPropagation(); if (e.target.tagName === "INPUT" && e.target.type !== "radio") return; clearTimeout(timer); read(); go(e.target.name) };
+  $("[data-freset]", f)?.addEventListener("click", () => { clearTimeout(timer); fields.forEach(x => st[x.k] = x.def || ""); go() });
+  $("[data-fmore]", f)?.addEventListener("click", e => { st._more = !st._more; $(".fmore", f).hidden = !st._more; e.currentTarget.setAttribute("aria-expanded", st._more) });
 }
+/* true while someone is typing in the filter or has ticked rows: the page then waits with its automatic refresh */
+const pageBusy = v => !!($(".selbar:not([hidden])", v) || v.contains(document.activeElement) && /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName) || $(".modal"));
 const ANY = ["", "Any"];
 
 /* tick boxes: rows carry <input class="rowchk" value=id>, the header <input class="allchk">, and a .selbar. pick() = ticked rows that are still on screen */
@@ -48,6 +67,27 @@ const pickSite = async () => {
 };
 
 /* ================= Devices ================= */
+/* A quick look at one device without leaving the page. Used by Devices, Dashboard and Network. */
+NODE.devPanel = async (id, done) => {
+  let d; try { d = await api("/devices/" + id) } catch (e) { return fail(e) }
+  const op = canOp(), up = d.status === "up", ssh = op && menuOk("ssh") && d.enabled;
+  const m = drawer(html`<div class="dp">
+    <div class="row"><h2>${d.name}</h2><button class="btn sm right" data-act="closeModal" aria-label="${t("Close")}">${ic("close")}</button></div>
+    <div class="row">${dstat(d)}<span class="mute">${d.status === "down" ? t("Last seen") + " " + ago(d.last_seen) : t("Checked") + " " + ago(d.last_poll)}</span></div>
+    <div class="row">${ssh ? html`<a class="btn pri" href="#/ssh/${d.id}?proto=ssh">${ic("term")}${t("Open terminal")}</a>` : ""}${op && d.enabled ? html`<button class="btn" id="dpT">${ic("pulse")}${t("Test connection")}</button>` : ""}<a class="btn" href="#/device/${d.id}">${t("Full page")}</a></div>
+    <p class="mute sm" id="dpR" role="status" hidden></p>
+    <dl class="kv"><div><dt>IP</dt><dd class="mono">${d.ip}</dd></div><div><dt>${t("Site")}</dt><dd>${d.site || "-"}</dd></div><div><dt>${t("Type")}</dt><dd>${t("cat_" + d.category)}, ${t("role_" + d.role)}</dd></div>
+      <div><dt>${t("Checked with")}</dt><dd>${d.snmp_cred ? "SNMP" : d.check_port ? "Ping, port " + d.check_port : "Ping"}</dd></div>${d.vendor || d.model ? html`<div><dt>${t("Model")}</dt><dd>${d.vendor} ${d.model}</dd></div>` : ""}<div><dt>${t("Health")}</dt><dd>${score(d.health)}</dd></div></dl>
+    <section><h3>${t("Open alerts")}</h3>${(d.alerts || []).filter(a => a.state !== "resolved").length ? d.alerts.filter(a => a.state !== "resolved").map(a => html`<button class="lrow" data-al="${a.id}"><i class="sevd ${a.severity}"></i><span class="lt"><b>${a.title}</b><small>${ago(a.opened_at)}</small></span></button>`) : html`<p class="mute">${t("None")}</p>`}</section>
+    <section><h3>${t("Recent changes")}</h3>${(d.events || []).length ? html`<ul class="tml">${d.events.slice(0, 8).map(e => html`<li><time>${dt(e.ts)}</time><span>${e.detail}</span></li>`)}</ul>` : html`<p class="mute">${t("None")}</p>`}</section></div>`);
+  $$("a", m).forEach(a => a.addEventListener("click", () => m.remove()));
+  $$("[data-al]", m).forEach(b => b.onclick = () => { m.remove(); NODE.F.alerts = { state: "active", id: +b.dataset.al, show: 1 }; location.hash === "#/alerts" ? NODE.route() : location.hash = "#/alerts" });
+  $("#dpT", m)?.addEventListener("click", async e => {
+    const b = e.currentTarget, out = $("#dpR", m); b.disabled = true; out.hidden = false; out.textContent = t("Testing") + "…";
+    try { const r = await post(`/devices/${id}/test-snmp`); out.textContent = !r.reachable && !r.snmp_ok ? t("No answer from this device") : r.snmp_ok ? t("Reachable") + ", SNMP" : t("Reachable") + (r.ping_ms != null ? ", " + Math.round(r.ping_ms) + " ms" : "") + ". " + t("SNMP does not answer, so only ping is used"); done && done() } catch (er) { out.textContent = er.message }
+    b.disabled = false;
+  });
+};
 NODE.pages.devices = async v => {
   const st = NODE.F.devices ||= {}, admin = S.user.role === "admin", op = canOp(); let allRows = [], rows = [], ui;
   const ownScope = S.user?.scope === "own";
@@ -57,55 +97,37 @@ NODE.pages.devices = async v => {
     (NODE.F.topology ||= {}).site = st.site;
   };
   const load = async () => { allRows = await api("/devices"); rows = allRows.filter(d => !S.site || d.site === S.site); draw() };
-  const fields = () => [{ k: "q", label: t("Name, IP, vendor, model"), type: "text" }, { k: "cat", label: t("Type"), type: "select", opts: [["", t("All types")], ...Object.keys(NODE.CATS).map(c => [c, t("cat_" + c)])] },
-    { k: "site", label: t("Site"), type: "select", opts: [["", t("All sites")], ...[...new Set([...rows.map(d => d.site), ...(st.site ? [st.site] : [])])].filter(Boolean).sort().map(s => [s, s])] }, { k: "tag", label: t("Tag"), type: "text" },
-    { k: "region", label: t("Region"), type: "select", opts: [["", t("All regions")], ...[...new Set(rows.map(d => d.region).filter(Boolean))].sort().map(x => [x, x])] },
-    { k: "status", label: t("Status"), type: "seg", opts: [ANY, ["up", t("up")], ["down", t("down")], ["warn", t("warn")], ["unknown", t("unknown")]] },
-    { k: "en", label: t("Monitoring"), type: "seg", opts: [ANY, ["1", t("Enabled")], ["0", t("Disabled")]] }, { k: "al", label: t("Alerts"), type: "seg", opts: [ANY, ["1", t("With alerts")]] }];
+  const uniq = (k, all) => [["", all], ...[...new Set([...rows.map(d => d[k]), ...(st[k] ? [st[k]] : [])])].filter(Boolean).sort().map(s => [s, s])];
+  const fields = () => { const n = {}; rows.forEach(d => { const k = ["up", "down"].includes(d.status) ? d.status : "warn"; n[k] = (n[k] || 0) + 1 });
+    return [{ k: "q", label: t("Name, IP, vendor, model"), type: "text" },
+      { k: "status", label: t("Status"), type: "seg", opts: [["", t("All") + " " + rows.length], ["down", t("Down") + " " + (n.down || 0)], ["warn", t("Warning") + " " + (n.warn || 0)], ["up", t("Up") + " " + (n.up || 0)]] },
+      { k: "cat", label: t("Type"), type: "select", opts: [["", t("All types")], ...Object.keys(NODE.CATS).map(c => [c, t("cat_" + c)])] },
+      ...(ownScope || S.site ? [] : [{ k: "site", label: t("Site"), type: "select", opts: uniq("site", t("All sites")) }]),
+      { k: "region", label: t("Region"), type: "select", opts: uniq("region", t("All regions")), more: 1 }, { k: "tag", label: t("Tag"), type: "text", more: 1 },
+      { k: "en", label: t("Monitoring"), type: "seg", opts: [["", t("Monitored or not")], ["1", t("Enabled")], ["0", t("Disabled")]], more: 1 }, { k: "al", label: t("Alerts"), type: "seg", opts: [["", t("With or without alerts")], ["1", t("With alerts")]], more: 1 }] };
+  const RANK = { down: 0, warn: 1, degraded: 1, unknown: 2 };
   const draw = () => {
     const F = fields(), q = (st.q || "").toLowerCase();
     const curSite = ownScope ? (S.user.site || "") : (st.site || "");
-    const siteCnt = {};
-    rows.forEach(d => { const s = d.site || "Default"; siteCnt[s] = (siteCnt[s] || 0) + 1 });
-    const siteNames = [...new Set([...Object.keys(siteCnt), ...(S.sites || []), ...(curSite ? [curSite] : [])])].filter(Boolean).sort((a, b) => (siteCnt[b] ? 1 : 0) - (siteCnt[a] ? 1 : 0) || a.localeCompare(b));
-    const l = rows.filter(d => (!st.cat || d.category === st.cat) && (!curSite || d.site === curSite) && (!st.region || d.region === st.region) && (!st.status || d.status === st.status) && (!st.en || String(+d.enabled) === st.en) && (!st.al || d.alerts > 0)
-      && (!st.tag || (d.tags || []).some(x => x.toLowerCase().includes(st.tag.toLowerCase()))) && (!q || (d.name + " " + d.ip + " " + d.vendor + " " + d.model).toLowerCase().includes(q)));
-    v.innerHTML = html`<div class="bar" style="margin-bottom:10px;gap:8px;flex-wrap:wrap">
-      ${!ownScope ? html`<label class="topo-flt" title="${t("Site")}">${ic("pin")}<select id="devsite" aria-label="${t("Site")}"><option value="">${t("All sites")} (${rows.length})</option>${siteNames.map(s => html`<option value="${s}" ${s === curSite ? "selected" : ""}>${s} (${siteCnt[s] || 0})</option>`)}</select></label>` : ""}
-      <span class="mute sm">${l.length} / ${rows.length} ${t("devices")}</span>
-      <div class="row right" style="gap:6px">${op && l.length ? html`<button class="btn" id="testSnmpAll" title="${t("Test SNMP on visible devices; fallback to Ping / Port only if unavailable")}">${ic("radar")}${t("Test SNMP")}</button>` : ""}${admin ? html`<button class="btn pri" data-act="addDev">${ic("plus")}${t("Add device")}</button><button class="btn" data-act="scan">${t("Discover")}</button><a class="btn" href="#/import?kind=devices">${t("Import CSV")}</a>` : ""}</div></div>
-      ${fpanel(st, F)}
+    const l = rows.filter(d => (!st.cat || d.category === st.cat) && (!curSite || d.site === curSite) && (!st.region || d.region === st.region) && (!st.status || d.status === st.status || (st.status === "warn" && !["up", "down"].includes(d.status))) && (!st.en || String(+d.enabled) === st.en) && (!st.al || d.alerts > 0)
+      && (!st.tag || (d.tags || []).some(x => x.toLowerCase().includes(st.tag.toLowerCase()))) && (!q || (d.name + " " + d.ip + " " + d.vendor + " " + d.model).toLowerCase().includes(q)))
+      .sort((a, b) => (RANK[a.status] ?? 3) - (RANK[b.status] ?? 3) || a.name.localeCompare(b.name));
+    v.innerHTML = html`${fpanel(st, F)}
+      <div class="bar listbar"><span class="mute">${l.length === rows.length ? l.length + " " + t("devices") : `${l.length} ${t("of")} ${rows.length} ${t("devices")}`}</span>
+        <div class="row right">${admin ? html`<a class="btn" href="#/import?kind=devices">${t("Import CSV")}</a><button class="btn" data-act="scan">${t("Discover")}</button>` : ""}${op && l.length ? html`<button class="btn" id="testSnmpAll" title="${t("Test SNMP on visible devices; fallback to Ping / Port only if unavailable")}">${t("Test SNMP")}</button>` : ""}${admin ? html`<button class="btn pri" data-act="addDev">${ic("plus")}${t("Add device")}</button>` : ""}</div></div>
       ${op ? selbar(html`<button class="btn sm" data-b="test_snmp">${ic("radar")}${t("Test SNMP")}</button>`, admin ? html`<button class="btn sm" data-b="enable">${t("Enable")}</button><button class="btn sm" data-b="disable">${t("Disable")}</button><button class="btn sm" data-b="site">${t("Set site")}…</button><button class="btn sm" data-b="snmp">${t("Set SNMP credential")}…</button><button class="btn sm" data-b="ssh">${t("Set SSH credential")}…</button><button class="btn sm" data-b="profile">${t("Set OS profile")}…</button><button class="btn sm" data-b="tag_add">${t("Add tag")}…</button><button class="btn sm" data-b="tag_remove">${t("Remove tag")}…</button>` : "", html`<button class="btn sm" data-b="maint">${t("Maintenance")}…</button>`, admin ? html`<button class="btn sm dng" data-b="delete">${t("Delete")}</button>` : "") : ""}
-      <div class="tw"><table class="dtab" id="devtab"><thead><tr>${op ? html`<th class="chk"><input type="checkbox" class="allchk" aria-label="${t("Select all")}"></th>` : ""}<th>${t("Status")}</th><th>${t("Name")}</th><th>IP</th><th class="c2">${t("Type")}</th><th>${t("Site")}</th><th class="c2">${t("Mode")}</th><th class="c3">${t("Vendor")}</th><th class="c3">${t("Tags")}</th><th>${t("Health")}</th><th class="c2">CPU</th><th class="c2">${t("Memory")}</th><th>${t("Alerts")}</th>${op ? html`<th></th>` : ""}</tr></thead><tbody>
-      ${l.map(d => { const mb = (v, w, c) => v == null ? "-" : html`<span class="mbar"><i><b class="${v >= c ? "bad" : v >= w ? "warn" : ""}" style="width:${Math.min(100, Math.round(v))}%"></b></i><span class="mono sm">${Math.round(v)}%</span></span>`;
-        const modeChip = d.snmp_cred
-          ? html`<span class="chip c-up" title="${d.snmp_cred_name || "SNMP"}">SNMP</span>`
-          : html`<span class="chip c-unknown" title="${d.check_port ? `Ping / Port ${d.check_port}` : "Ping only"}">${d.check_port ? `Ping/Port` : "Ping"}</span>`;
-        return html`<tr class="click ${d.status === "down" ? "st-down" : d.status === "warn" ? "st-warn" : ""}" data-dev="${d.id}">${op ? html`<td class="chk"><input type="checkbox" class="rowchk" value="${d.id}" aria-label="${d.name}"></td>` : ""}<td>${dstat(d)}${d.in_maint ? html` <span class="chip c-degraded" title="${t("Maintenance")}">M</span>` : ""}</td><td><b>${d.name}</b></td><td class="mono">${d.ip}</td>
-        <td class="c2">${t("cat_" + d.category)} · ${t("role_" + d.role)}</td><td>${d.site}</td><td class="c2">${modeChip}</td><td class="c3">${d.vendor} ${d.model}</td><td class="c3">${(d.tags || []).map(x => html`<span class="tag">${x}</span> `)}</td><td>${score(d.health)}</td><td class="c2">${mb(d.cpu, 80, 92)}</td><td class="c2">${mb(d.mem, 85, 95)}</td><td>${d.alerts || ""}</td>${op ? html`<td class="nowrap"><button class="btn sm" data-tsnmp="${d.id}" title="${t("Test SNMP (auto fallback to Ping / Port only)")}">${t("Test SNMP")}</button></td>` : ""}</tr>` })}</tbody></table></div>
-      ${l.length ? "" : html`<div class="empty">${(S.site || curSite) && allRows.length && !l.length
+      <div class="tw"><table class="dtab" id="devtab"><thead><tr>${op ? html`<th class="chk"><input type="checkbox" class="allchk" aria-label="${t("Select all")}"></th>` : ""}<th>${t("Status")}</th><th>${t("Name")}</th><th>IP</th><th class="c2">${t("Type")}</th><th>${t("Site")}</th><th class="n">Ping</th><th class="c3 n">CPU</th><th class="c3 n">${t("Memory")}</th><th class="c3">${t("Tags")}</th><th class="n">${t("Health")}</th><th class="n">${t("Alerts")}</th><th class="c2">${t("Last seen")}</th></tr></thead><tbody>
+      ${l.map(d => { const pc = (v, w, c) => v == null ? "-" : html`<span class="${v >= c ? "tx-bad" : v >= w ? "tx-warn" : ""}">${Math.round(v)}%</span>`;
+        return html`<tr class="click" data-dev="${d.id}">${op ? html`<td class="chk"><input type="checkbox" class="rowchk" value="${d.id}" aria-label="${d.name}"></td>` : ""}<td>${dstat(d)}${d.in_maint ? html` <span class="chip c-unknown">${t("Maintenance")}</span>` : ""}</td><td><a class="nm" href="#/device/${d.id}">${d.name}</a>${d.vendor || d.model ? html`<small>${d.vendor} ${d.model}</small>` : ""}</td><td class="mono">${d.ip}</td>
+        <td class="c2">${t("role_" + d.role)}</td><td>${d.site}</td><td class="n">${d.status === "down" || d.ping_ms == null ? "-" : num(d.ping_ms, d.ping_ms < 10 ? 1 : 0) + " ms"}</td><td class="c3 n">${pc(d.cpu, 80, 92)}</td><td class="c3 n">${pc(d.mem, 85, 95)}</td><td class="c3">${(d.tags || []).map(x => html`<span class="tag">${x}</span> `)}</td><td class="n">${score(d.health)}</td><td class="n">${d.alerts || "-"}</td><td class="c2 mute">${ago(d.last_seen)}</td></tr>` })}</tbody></table></div>
+      ${l.length ? "" : html`<div class="empty">${(S.site || curSite) && allRows.length && !rows.some(d => !curSite || d.site === curSite)
         ? html`<div>${t("No devices in site")} <b>${curSite || S.site}</b> (${allRows.length} ${t("devices in other sites")}).</div>${!ownScope ? html`<button class="btn sm pri" id="devAllSites" style="margin-top:10px">${t("Show all sites")}</button>` : ""}`
         : t("No devices match")}</div>`}`.s;
     $("#devAllSites", v)?.addEventListener("click", () => { S.site = ""; lsSet("node.site", ""); const selEl = $("#site"); if (selEl) selEl.value = ""; syncSite(""); load() });
-    $("#devsite", v)?.addEventListener("change", e => { syncSite(e.target.value); draw() });
     fbind(v, st, F, () => { syncSite(st.site); draw() }); ui = selUI(v);
-    $$("[data-dev]", v).forEach(r => r.onclick = e => { if (!stopRow(e)) location.hash = "#/device/" + r.dataset.dev });
-    $$("[data-tsnmp]", v).forEach(b => b.onclick = async e => {
-      e.stopPropagation();
-      const did = +b.dataset.tsnmp, orig = b.textContent;
-      b.disabled = true; b.textContent = "…";
-      try {
-        const r = await post(`/devices/${did}/test-snmp`);
-        if (r.snmp_ok) {
-          toast(`${r.name}: ${t("Using SNMP")} (${r.snmp_cred_name})`);
-        } else {
-          const stTxt = r.reachable ? (r.ping_ms != null ? `${Math.round(r.ping_ms)} ms` : "UP") : t("offline");
-          toast(`${r.name}: ${t("SNMP unavailable, using Ping / Port only")} (${stTxt})`);
-        }
-        await load();
-      } catch (er) { fail(er); b.disabled = false; b.textContent = orig }
-    });
-    NODE.enhanceTable($("#devtab", v), { id: "devices", columns: true, pageSize: 50 });
+    $$("[data-dev]", v).forEach(r => r.onclick = e => { if (!stopRow(e)) NODE.devPanel(r.dataset.dev, load) });
+    NODE.enhanceTable($("#devtab", v), { id: "devices3", columns: true, pageSize: 50 });
+    const cols = $(".ttools", v); if (cols) $(".listbar .right", v).prepend(cols);
     const runBulkSnmp = async (ids, btn) => {
       if (!ids.length) return;
       const orig = btn ? btn.innerHTML : "";
@@ -134,27 +156,50 @@ NODE.pages.devices = async v => {
 
 /* ================= Alerts ================= */
 NODE.pages.alerts = async v => {
-  const st = NODE.F.alerts ||= { state: "active" }, op = canOp(); let ui;
-  const fields = [{ k: "state", label: t("State"), type: "seg", opts: [["active", t("Active")], ["resolved", t("Resolved")], ["all", t("All")]] }, { k: "sev", label: t("Severity"), type: "seg", opts: [ANY, ["critical", t("critical")], ["warning", t("warning")], ["info", t("info")]] },
-    { k: "q", label: t("Alert, device or error code"), type: "text" }, { k: "tk", label: t("Ticket"), type: "seg", opts: [ANY, ["1", t("With ticket")], ["0", t("Without ticket")]] }];
+  const st = NODE.F.alerts ||= { state: "active" }, op = canOp(), devc = {}; let ui;
+  const SEV = { critical: 0, warning: 1, info: 2 };
+  const fields = [{ k: "q", label: t("Alert, device or error code"), type: "text" }, { k: "state", def: "active", label: t("State"), type: "seg", opts: [["active", t("Active")], ["resolved", t("Resolved")], ["all", t("All")]] },
+    { k: "sev", label: t("Severity"), type: "select", opts: [["", t("All severities")], ["critical", t("Critical")], ["warning", t("Warning")], ["info", t("Info")]] }, { k: "tk", label: t("Ticket"), type: "select", opts: [["", t("With or without ticket")], ["1", t("With ticket")], ["0", t("Without ticket")]] }];
+  const sure = c => c >= .7 ? t("High certainty") : c >= .4 ? t("Medium certainty") : t("Low certainty, check on site");
+  const detail = (a, kids, parent) => {
+    const an = a.analysis || {}, imp = an.impact || {}, live = a.state !== "resolved";
+    return html`<div class="row dhead"><button class="btn sm back" id="alBack">${ic("prev")}${t("All alerts")}</button>${chip(a.severity)}<span class="chip c-${a.state}">${t({ open: "Open", ack: "Acknowledged", resolved: "Resolved" }[a.state] || a.state)}</span>${a.code ? html`<span class="mono mute right" title="${t("Error code")}">${a.code}</span>` : ""}</div>
+      <h2>${a.title}</h2>
+      <div class="row">${op && live ? html`${a.state === "open" ? html`<button class="btn pri" data-ack="${a.id}">${t("Acknowledge")}</button>` : ""}<button class="btn ${a.state === "open" ? "" : "pri"}" data-res="${a.id}">${t("Resolve")}</button>` : ""}${op && live && a.device_id && menuOk("ssh") ? html`<a class="btn" href="#/ssh/${a.device_id}?proto=ssh">${ic("term")}${t("Open terminal")}</a>` : ""}<button class="btn" data-diag="${a.id}">${t("Diagnostics")}</button>${op && live ? html`${!a.ticket_ref ? html`<button class="btn" data-ctk="${a.id}">${t("Create ticket")}</button>` : ""}<button class="btn" data-tk="${a.id}" data-ref="${a.ticket_ref || ""}">${a.ticket_ref ? t("Edit ticket") : t("Set ticket #")}</button>` : ""}</div>
+      <section><h3>${t("Probable cause")}</h3>${an.cause ? html`<p>${ax(an.cause)}</p><p class="mute sm">${sure(an.confidence || 0)} (${Math.round((an.confidence || 0) * 100)}%)</p>` : html`<p class="mute">${t("No analysis yet. It appears after the next poll.")}</p>`}${(an.evidence || []).length ? html`<ul class="ev">${an.evidence.map(e => html`<li>${ax(e)}</li>`)}</ul>` : ""}</section>
+      ${(an.actions || []).length ? html`<section><h3>${t("What to do")}</h3><ol class="steps">${an.actions.map(e => html`<li>${ax(e)}</li>`)}</ol></section>` : ""}
+      <dl class="kv">${a.device ? html`<div><dt>${t("Device")}</dt><dd><button class="lnk" data-dp="${a.device_id}">${a.device}</button></dd></div>` : ""}${a.site ? html`<div><dt>${t("Site")}</dt><dd>${a.site}</dd></div>` : ""}<div><dt>${t("Started")}</dt><dd>${dt(a.opened_at)}</dd></div>${a.resolved_at ? html`<div><dt>${t("Resolved")}</dt><dd>${dt(a.resolved_at)}</dd></div>` : ""}
+        ${imp.devices ? html`<div><dt>${t("Affected")}</dt><dd>${imp.devices} ${t("device(s)")}</dd></div>` : ""}${a.duty_team ? html`<div><dt>${t("On duty")}</dt><dd>${a.duty_team}, ${a.duty_shift}</dd></div>` : ""}${a.ack_by ? html`<div><dt>${t("Acknowledged by")}</dt><dd>${a.ack_by}</dd></div>` : ""}${a.ticket_ref ? html`<div><dt>${t("Ticket")}</dt><dd>${a.ticket_ref}</dd></div>` : ""}</dl>
+      ${imp.names && imp.names.length > 1 ? html`<section><h3>${t("Affected devices")}</h3><p>${imp.names.slice(0, 20).join(", ")}${imp.names.length > 20 ? " +" + (imp.names.length - 20) : ""}</p></section>` : ""}
+      ${parent || kids.length ? html`<section><h3>${t("Related alerts")}</h3>${parent ? html`<button class="lrow" data-id="${parent.id}"><i class="sevd ${parent.severity}"></i><span class="lt"><b>${parent.title}</b><small>${t("Caused this alert")}</small></span></button>` : a.suppressed_by ? html`<p class="mute">${t("caused by alert")} #${a.suppressed_by}</p>` : ""}${kids.map(k => html`<button class="lrow" data-id="${k.id}"><i class="sevd ${k.severity}"></i><span class="lt"><b>${k.title}</b><small>${t("Caused by this alert")}</small></span></button>`)}</section>` : ""}
+      ${a.device_id ? html`<section><h3>${t("Recent changes on this device")}</h3><div id="alEv" class="mute">…</div></section>` : ""}`;
+  };
+  const evs = async a => {
+    const box = $("#alEv", v); if (!box) return;
+    const d = await (devc[a.device_id] ||= api("/devices/" + a.device_id).catch(() => null));
+    if (box.isConnected) box.innerHTML = d?.events?.length ? html`<ul class="tml">${d.events.slice(0, 6).map(e => html`<li><time>${dt(e.ts)}</time><span>${e.detail}</span></li>`)}</ul>`.s : esc(t("None"));
+  };
   const draw = async () => {
     st.state ||= "active";
     const all = await api("/alerts?state=" + st.state), kids = {}, q = (st.q || "").toLowerCase();
     const rows = all.filter(a => (!st.sev || a.severity === st.sev) && (!st.tk || (st.tk === "1") === !!a.ticket_ref) && (!q || ((a.title || "") + " " + (a.device || "") + " " + (a.code || "")).toLowerCase().includes(q)) && (!S.site || a.site === S.site));
     rows.forEach(a => a.suppressed_by && (kids[a.suppressed_by] = kids[a.suppressed_by] || []).push(a));
     const top = rows.filter(a => !a.suppressed_by || !rows.some(x => x.id === a.suppressed_by) || st.state !== "active");
-    const card = (a, child) => html`<div class="item">${op && a.state !== "resolved" ? html`<label class="chk"><input type="checkbox" class="rowchk" value="${a.id}" aria-label="${a.title}"></label>` : ""}<span class="sev ${a.severity}"></span><div class="bd">
-      <div class="row"><span class="ti">${a.title}</span>${a.code ? html`<span class="mono chip c-unknown" style="padding:0 7px" title="${t("Error code")}">${a.code}</span>` : ""}${chip(a.state)}${a.suppressed_by ? html`<span class="mute sm">${t("caused by alert")} #${a.suppressed_by}</span>` : ""}</div>
-      <div class="me">${a.device ? html`<a href="#/device/${a.device_id}">${a.device}</a> · ` : ""}${t("opened")} ${ago(a.opened_at)}${a.duty_team ? " · " + a.duty_team + " " + a.duty_shift : ""}${a.ack_by ? " · " + t("acknowledged by") + " " + a.ack_by : ""}${a.ticket_ref ? " · " + t("Ticket") + " " + a.ticket_ref : ""}</div>
-      <details ${child ? "" : (a.analysis?.cause ? "open" : "")}><summary class="sm mute" style="cursor:pointer;margin-top:6px">${t("Analysis")}</summary>${analysis(a.analysis)}</details>
-      ${(kids[a.id] || []).length ? html`<details style="margin-top:8px"><summary class="sm" style="cursor:pointer">${kids[a.id].length} ${t("related alerts were grouped under this one")}</summary><div class="kids">${kids[a.id].map(k => card(k, true))}</div></details>` : ""}
-      ${op && a.state !== "resolved" ? html`<div class="row" style="margin-top:8px">${a.state === "open" ? html`<button class="btn sm" data-ack="${a.id}">${t("Acknowledge")}</button>` : ""}<button class="btn sm" data-diag="${a.id}">🔍 ${t("Trace & Diagnostics")}</button>${!a.ticket_ref ? html`<button class="btn sm" data-ctk="${a.id}">${t("Create ticket")}</button>` : ""}<button class="btn sm" data-tk="${a.id}" data-ref="${a.ticket_ref || ""}">${a.ticket_ref ? t("Edit ticket") : t("Set ticket #")}</button><button class="btn sm" data-res="${a.id}">${t("Resolve")}</button></div>` : html`<div class="row" style="margin-top:8px"><button class="btn sm" data-diag="${a.id}">🔍 ${t("Trace & Diagnostics")}</button></div>`}</div></div>`;
-    const keep = ui ? ui.pick() : [];
+    if (st.state === "active") top.sort((a, b) => (SEV[a.severity] ?? 3) - (SEV[b.severity] ?? 3) || new Date(b.opened_at) - new Date(a.opened_at));
+    const cur = rows.find(a => a.id === st.id) || top[0], keep = ui ? ui.pick() : [], scr = $(".spl-l", v)?.scrollTop || 0;
+    if (cur && cur.id !== st.id) st.show = 0;
     v.innerHTML = html`${fpanel(st, fields)}${op ? selbar(html`<button class="btn sm" data-ba="ack">${t("Acknowledge")}</button><button class="btn sm" data-ba="resolve">${t("Resolve")}</button>`) : ""}
-      <div class="bar" style="margin:6px 0"><span class="mute sm">${top.length} ${t("alerts")}</span>${op ? html`<label class="row sm right"><input type="checkbox" class="allchk" style="width:auto;min-height:auto"> ${t("Select all")}</label>` : ""}</div>
-      <div class="card">${top.length ? top.map(a => card(a)) : html`<div class="empty">${t("All clear")}</div>`}</div>`.s;
+      ${top.length ? html`<div class="split ${st.show ? "show" : ""}"><div class="spl-l"><div class="lhd">${op ? html`<label class="row"><input type="checkbox" class="allchk"> ${t("Select all")}</label>` : ""}<span class="mute right">${top.length} ${t("alerts")}</span></div>
+        ${top.map(a => html`<div class="lit ${cur && a.id === cur.id ? "on" : ""}">${op && a.state !== "resolved" ? html`<label class="chk"><input type="checkbox" class="rowchk" value="${a.id}" aria-label="${a.title}"></label>` : ""}<button class="lrow" data-id="${a.id}" ${cur && a.id === cur.id ? raw('aria-current="true"') : ""}><i class="sevd ${a.severity}"></i><span class="lt"><b>${a.title}</b><small>${[t({ critical: "Critical", warning: "Warning", info: "Info" }[a.severity] || a.severity), a.site, ago(a.opened_at), a.state === "ack" ? t("Acknowledged") : a.state === "resolved" ? t("Resolved") : "", (kids[a.id] || []).length ? "+" + kids[a.id].length + " " + t("related") : ""].filter(Boolean).join(" · ")}</small></span></button></div>`)}</div>
+        <div class="spl-d">${cur ? detail(cur, kids[cur.id] || [], rows.find(x => x.id === cur.suppressed_by)) : ""}</div></div>`
+        : html`<div class="card empty good">${ic("admin")}<b>${st.state === "active" && !q && !st.sev && !st.tk ? t("No active alerts") : t("No alerts match these filters")}</b></div>`}`.s;
+    $(".spl-l", v) && ($(".spl-l", v).scrollTop = scr);
     fbind(v, st, fields, draw); ui = selUI(v); ui.add(keep);
-    $$("[data-ba]", v).forEach(b => b.onclick = async () => { const ids = ui.pick(); if (!ids.length) return; try { const r = await post("/alerts/bulk", { ids, action: b.dataset.ba }); toast(r.changed + " " + t("alerts changed")); ui = null; draw() } catch (e) { fail(e) } });
+    if (cur) evs(cur);
+    $$("[data-id]", v).forEach(b => b.onclick = async () => { st.id = +b.dataset.id; st.show = 1; await draw(); if (innerWidth < 900) scrollTo(0, 0) });
+    $("#alBack", v)?.addEventListener("click", () => { st.show = 0; $(".split", v).classList.remove("show") });
+    $$("[data-dp]", v).forEach(b => b.onclick = () => NODE.devPanel(b.dataset.dp));
+    $$("[data-ba]", v).forEach(b => b.onclick = async () => { const ids = ui.pick(); if (!ids.length) return; try { const r = await post("/alerts/bulk", { ids, action: b.dataset.ba }); toast(r.changed + " " + t("alerts changed")); ui.clear(); draw() } catch (e) { fail(e) } });
     $$("[data-ack]", v).forEach(b => b.onclick = async () => { await post(`/alerts/${b.dataset.ack}/ack`).catch(fail); draw() });
     $$("[data-diag]", v).forEach(b => b.onclick = async () => {
       const aid = b.dataset.diag, c = await api(`/alerts/${aid}/correlate`).catch(fail); if (!c) return;
@@ -178,7 +223,7 @@ NODE.pages.alerts = async v => {
     $$("[data-tk]", v).forEach(b => b.onclick = async () => { const r = await ask(t("Ticket number in your ticketing tool (empty removes it)"), b.dataset.ref); if (r === null) return; await post(`/alerts/${b.dataset.tk}/ticket`, { ref: r }).catch(fail); draw() });
     $$("[data-res]", v).forEach(b => b.onclick = async () => { await post(`/alerts/${b.dataset.res}/resolve`).catch(fail); draw() });
   };
-  await draw(); every(20, async () => { if (!$("details[open] .an:hover") && !$(".selbar:not([hidden])", v) && !$(".fpanel input:focus")) await draw() });
+  await draw(); every(20, async () => { if (!pageBusy(v)) await draw() });
 };
 
 /* ================= Maintenance windows ================= */
@@ -253,3 +298,10 @@ Object.assign(NODE.ID, {
   "Interfaces up": "Interface aktif", "Interfaces down": "Interface mati", "Interfaces off": "Interface dimatikan", "In maintenance": "Sedang dipelihara", "Busiest interfaces": "Interface tersibuk", "Interfaces with errors": "Interface dengan error", "Latest events": "Event terbaru",
 });
 Object.assign(NODE.ID, { "Set SNMP credential": "Atur kredensial SNMP", "SNMP credential": "Kredensial SNMP", "Set SSH credential": "Atur kredensial SSH", "SSH credential": "Kredensial SSH", "Set OS profile": "Atur profil OS", "OS profile": "Profil OS", "credential": "kredensial", "Create a credential of this type first (Admin, Credentials)": "Buat kredensial jenis ini dulu (Admin, Credentials)", "Create an SNMP credential first (Admin, Credentials)": "Buat kredensial SNMP dulu (Admin, Credentials)", "Type to narrow the list: name, IP or site": "Ketik untuk mempersempit daftar: nama, IP atau lokasi" });
+Object.assign(NODE.ID, {
+  "More filters": "Filter lain", "All severities": "Semua tingkat", "With or without ticket": "Dengan atau tanpa tiket", "Monitored or not": "Dipantau atau tidak", "With or without alerts": "Dengan atau tanpa alert", "All types": "Semua jenis", "of": "dari",
+  "Down": "Mati", "Up": "Aktif", "Warning": "Peringatan", "Critical": "Kritis", "Info": "Info", "Open": "Terbuka", "Open terminal": "Buka terminal", "Test connection": "Tes koneksi", "Full page": "Halaman lengkap", "Checked": "Dicek", "Checked with": "Dicek dengan",
+  "Open alerts": "Alert terbuka", "None": "Tidak ada", "Recent changes": "Perubahan terakhir", "Recent changes on this device": "Perubahan terakhir di perangkat ini", "Testing": "Mengetes", "No answer from this device": "Perangkat tidak menjawab", "Reachable": "Terjangkau", "SNMP does not answer, so only ping is used": "SNMP tidak menjawab, jadi hanya ping yang dipakai",
+  "High certainty": "Kepastian tinggi", "Medium certainty": "Kepastian sedang", "Low certainty, check on site": "Kepastian rendah, cek di lokasi", "All alerts": "Semua alert", "What to do": "Yang perlu dilakukan", "Affected": "Terdampak", "Affected devices": "Perangkat terdampak", "Acknowledged by": "Diakui oleh", "Related alerts": "Alert terkait", "related": "terkait",
+  "Caused this alert": "Penyebab alert ini", "Caused by this alert": "Akibat alert ini", "No active alerts": "Tidak ada alert aktif", "No alerts match these filters": "Tidak ada alert yang cocok dengan filter", "Diagnostics": "Diagnostik", "Acknowledged": "Diakui", "Started": "Mulai",
+});

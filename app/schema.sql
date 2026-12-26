@@ -343,3 +343,17 @@ CREATE TABLE IF NOT EXISTS soc_edl (
   added_at timestamptz NOT NULL DEFAULT now(),
   expires_at timestamptz
 );
+
+-- 2.5: SSO identities are bound to an account by issuer and subject, not by name
+ALTER TABLE users ADD COLUMN IF NOT EXISTS oidc_sub text NOT NULL DEFAULT '';
+CREATE UNIQUE INDEX IF NOT EXISTS users_oidc_sub ON users(oidc_sub) WHERE oidc_sub <> '';
+-- 2.5: sessions ended by a sign-out stay ended after a restart
+CREATE TABLE IF NOT EXISTS revoked_sessions (hash text PRIMARY KEY, expires_at timestamptz NOT NULL);
+-- 2.5: the open alerts handed over with a note, and who of the next shift has read it
+ALTER TABLE shift_handovers ADD COLUMN IF NOT EXISTS items jsonb NOT NULL DEFAULT '[]';
+ALTER TABLE shift_handovers ADD COLUMN IF NOT EXISTS read_by text NOT NULL DEFAULT '';
+ALTER TABLE shift_handovers ADD COLUMN IF NOT EXISTS read_at timestamptz;
+-- 2.5: daily security summary, kept after the raw logs are purged. site '*' = all sites together
+CREATE TABLE IF NOT EXISTS log_daily (
+  day date NOT NULL, kind text NOT NULL CHECK (kind IN ('firewall','logs')), site text NOT NULL, total bigint NOT NULL, data jsonb NOT NULL,
+  complete boolean NOT NULL DEFAULT true, updated_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (day, kind, site));

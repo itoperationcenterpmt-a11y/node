@@ -1694,6 +1694,7 @@ NODE.pages.ssh = async (v, r) => {
     const id = dv.id; let cred = null;
     const fpInfo = await api(`/devices/${id}/faceplate`).catch(() => ({}));
     if ($("#pr", v).value === "ssh" && !fpInfo.has_personal_ssh) { cred = await askCred(dv.name); if (!cred) return }
+    try { await NODE.load("vendor/xterm.js", "vendor/addon-fit.js") } catch (e) { return fail(e) }
     close(); term?.dispose(); logBuf = "";
     term = new Terminal({ cursorBlink: true, fontSize: 13, fontFamily: "ui-monospace,Menlo,Consolas,monospace", theme: { background: "#05090D", foreground: "#D2E3EE", cursor: "#38BDF8" }, scrollback: 5000 });
     fit = new FitAddon.FitAddon(); term.loadAddon(fit); term.open($("#tm", v)); fit.fit(); term.focus();

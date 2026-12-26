@@ -67,6 +67,13 @@ def upstream(did: int) -> list[int]:
     return sorted(seen)
 
 
+def in_site(u, *ids):
+    """A role limited to one site may only connect devices of that site."""
+    s = site_of(u)
+    if s and db.q1("SELECT count(*) n FROM devices WHERE id = ANY(%s) AND site=%s", (list(ids), s))["n"] != len(set(ids)):
+        raise HTTPException(404, "Unknown device")
+
+
 @router.get("/cmdb/graph")
 def graph(u=R):
     """Devices that take part in a relation or a service, the relations, and the services they belong to."""
@@ -75,6 +82,10 @@ def graph(u=R):
     ids = {x for l in links for x in (l["from_dev"], l["to_dev"])} | {m["device_id"] for m in mem}
     s = site_of(u)
     nodes = db.q(f"SELECT id,name,category,status,criticality,site FROM devices WHERE id = ANY(%s) {'AND site=%s' if s else ''} ORDER BY name", (list(ids),) + ((s,) if s else ()))
+    if s:
+        keep = {n["id"] for n in nodes}
+        links = [l for l in links if l["from_dev"] in keep and l["to_dev"] in keep]
+        mem = [m for m in mem if m["device_id"] in keep]
     return {"nodes": nodes, "links": links, "services": mem}
 
 
@@ -134,6 +145,7 @@ def ci_save(did: int, b: CiIn, request: Request, u=O):
 def link_add(b: LinkIn, request: Request, u=O):
     if b.rel not in RELS or b.from_dev == b.to_dev:
         raise HTTPException(400, f"rel is one of {RELS} and a device cannot depend on itself")
+    in_site(u, b.from_dev, b.to_dev)
     a, c = db.q1("SELECT name FROM devices WHERE id=%s", (b.from_dev,)), db.q1("SELECT name FROM devices WHERE id=%s", (b.to_dev,))
     if not a or not c:
         raise HTTPException(404, "Unknown device")
@@ -146,6 +158,10 @@ def link_add(b: LinkIn, request: Request, u=O):
 
 @router.delete("/cmdb/links/{lid}")
 def link_del(lid: int, request: Request, u=O):
+    cur = db.q1("SELECT from_dev, to_dev FROM ci_links WHERE id=%s", (lid,))
+    if not cur:
+        raise HTTPException(404, "Unknown link")
+    in_site(u, cur["from_dev"], cur["to_dev"])
     r = db.q1("DELETE FROM ci_links WHERE id=%s RETURNING (SELECT name FROM devices WHERE id=from_dev) a, (SELECT name FROM devices WHERE id=to_dev) b, rel", (lid,))
     if not r:
         raise HTTPException(404, "Unknown link")
@@ -155,12 +171,15 @@ def link_del(lid: int, request: Request, u=O):
 
 @router.get("/cmdb/services")
 def services(u=R):
-    out = db.q("SELECT * FROM services ORDER BY name")
+    own = site_of(u)
+    out = db.q("SELECT * FROM services s" + (" WHERE EXISTS (SELECT 1 FROM service_members m JOIN devices d ON d.id=m.device_id WHERE m.service_id=s.id AND d.site=%s)" if own else "") + " ORDER BY name", (own,) if own else None)
     down = {r["id"] for r in db.q("SELECT id FROM devices WHERE status='down'")}
     for s in out:
-        s["members"] = db.q("SELECT d.id,d.name,d.status,d.category FROM service_members m JOIN devices d ON d.id=m.device_id WHERE m.service_id=%s ORDER BY d.name", (s["id"],))
+        s["members"] = db.q("SELECT d.id,d.name,d.status,d.category,d.site FROM service_members m JOIN devices d ON d.id=m.device_id WHERE m.service_id=%s ORDER BY d.name", (s["id"],))
         bad = [m for m in s["members"] if m["status"] == "down" or down & set(upstream(m["id"]))]  # a member also fails when something it depends on is down
         s["health"] = "unknown" if not s["members"] else "down" if len(bad) == len(s["members"]) else "degraded" if bad else "up"
+        if own:  # health counts every member, but only the caller's own devices are listed
+            s["members"] = [m for m in s["members"] if m["site"] == own]
     return out
 
 
@@ -183,16 +202,19 @@ def _svc_save(sid, b: ServiceIn, request, new):
 
 @router.post("/cmdb/services")
 def service_add(b: ServiceIn, request: Request, u=O):
+    security.require_all_scope(u)
     return _svc_save(None, b, request, True)
 
 
 @router.put("/cmdb/services/{sid}")
 def service_edit(sid: int, b: ServiceIn, request: Request, u=O):
+    security.require_all_scope(u)
     return _svc_save(sid, b, request, False)
 
 
 @router.delete("/cmdb/services/{sid}")
 def service_del(sid: int, request: Request, u=O):
+    security.require_all_scope(u)
     r = db.q1("DELETE FROM services WHERE id=%s RETURNING name", (sid,))
     if not r:
         raise HTTPException(404, "Unknown service")

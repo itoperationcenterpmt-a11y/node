@@ -161,6 +161,13 @@ def expand(target: str, limit: int = MAX_HOSTS):
     return [str(h) for h in net.hosts()] if net.num_addresses > 2 else [str(net.network_address)]
 
 
+def all_documented(hosts) -> bool:
+    """True when every address is inside a registered subnet or belongs to a registered device."""
+    nets = [ipaddress.ip_network(r["cidr"]) for r in db.q("SELECT cidr::text cidr FROM subnets")]
+    known = {r["ip"] for r in db.q("SELECT ip FROM devices")}
+    return all(h in known or any((a := ipaddress.ip_address(h)).version == n.version and a in n for n in nets) for h in hosts)
+
+
 def scan(targets: list, cred_ids: list, jid: str, register: bool, user: str):
     job = JOBS[jid]
     try:
