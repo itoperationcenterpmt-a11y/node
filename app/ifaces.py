@@ -42,25 +42,31 @@ def with_vlan_names(ports, site):
     return ports
 
 
+def live_login(d) -> tuple[dict | None, str]:
+    """(SNMP login that answers right now, or None and the reason)"""
+    from . import poller
+    try:
+        c = poller.cred(d["snmp_cred"])
+        if c:
+            snmp.get(d["ip"], c, ["1.3.6.1.2.1.1.3.0"], timeout=8)
+        return c, "" if c else "No SNMP login is set for this device"
+    except snmp.SnmpError as e:
+        return None, str(e)
+
+
 @router.post("/devices/{did}/ports/read")
 def read_ports(did: int, request: Request, u=O):
     """Read IP addresses, VLANs and aggregates of every port now."""
     d = db.q1("SELECT * FROM devices WHERE id=%s", (did,))
     if not d or (own(u) and d["site"] != own(u)):
         raise HTTPException(404, "Unknown device")
-    from . import poller, portinfo, snmp
-    err = ""
-    try:
-        c = poller.cred(d["snmp_cred"])
-        if c:
-            snmp.get(d["ip"], c, ["1.3.6.1.2.1.1.3.0"], timeout=8)
-    except snmp.SnmpError as e:
-        c, err = None, str(e)
+    from . import portinfo
+    c, err = live_login(d)
     r = portinfo.refresh(d, c)
     audit(request, "device.ports.read", d["name"], f"ports={r['read']}/{r['ports']} snmp={'yes' if c else 'no'}")
     if not c and not r["config"]:
         raise HTTPException(409, err or "This device has no SNMP login and no readable configuration backup")
-    return {**r, "snmp": bool(c), "detail": err}
+    return {**r, "detail": err}
 
 
 @router.get("/devices/{did}/interfaces")
@@ -330,10 +336,12 @@ def limit_of(r) -> float:
 @router.get("/interfaces")
 def flagged(hours: int = 24, u=R):
     hours, s = max(1, min(hours, 24 * 30)), own(u)
-    rows = db.q(f"""SELECT i.id,i.device_id,d.name device,d.site,i.name,i.alias,i.purpose,i.speed_bps,i.bw_bps,i.oper_up FROM interfaces i JOIN devices d ON d.id=i.device_id
-                    WHERE i.flagged {"AND d.site=%s" if s else ""} ORDER BY d.site, d.name, i.if_index""", [s] if s else None)
+    rows = db.q(f"""SELECT i.id,i.device_id,d.name device,d.site,i.name,i.alias,i.purpose,i.speed_bps,i.bw_bps,i.oper_up,{", ".join("i." + c for c in PORT_COLS.split(","))}
+                    FROM interfaces i JOIN devices d ON d.id=i.device_id WHERE i.flagged {"AND d.site=%s" if s else ""} ORDER BY d.site, d.name, i.if_index""", [s] if s else None)
     if not rows:
         return []
+    for site in {r["site"] for r in rows}:
+        with_vlan_names([r for r in rows if r["site"] == site], site)
     st = {(r["device_id"], r["key"]): r for r in db.q("""SELECT device_id, key, avg(value) a, max(value) mx, percentile_cont(0.95) WITHIN GROUP (ORDER BY value) p95, (array_agg(value ORDER BY ts DESC))[1] last
         FROM metrics WHERE ts > now() - (%s * interval '1 hour') AND key LIKE 'if:%%' AND device_id = ANY(%s) GROUP BY 1,2""", (hours, list({r["device_id"] for r in rows})))}
     for r in rows:

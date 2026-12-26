@@ -295,19 +295,21 @@ def refresh(dev: dict, c: dict | None) -> dict:
         names = {r["if_index"]: r["name"] for r in ifs}
         agg = {snmp.to_int(i): names.get(snmp.to_int(a), "") for i, a in _tab(ip, c, AGG).items() if snmp.to_int(a) and snmp.to_int(a) != snmp.to_int(i)}
     conf = _config_of(dev)
-    n = 0
+    n = ips = vlans = 0
     with db.tx() as t:
         for r in ifs:
             i = r["if_index"]
             x = merge(r["name"], {**vl.get(i, {}), "addrs": addrs.get(i, []), "lag": agg.get(i, "")}, conf.get(norm(r["name"])) or conf.get(norm(r["descr"])) or {})
             if x["vlan_mode"] or x["addrs"] or x["pvid"] or x["lag"]:
                 n += 1
-            elif not c and not conf:
-                continue  # nothing could be read: keep what is stored
+                ips += len(x["addrs"])
+                vlans += bool(x["vlan_mode"] or x["pvid"])
+            elif not c:
+                continue  # the device did not answer: keep what is stored
             t.execute("UPDATE interfaces SET addrs=%s, vlan_mode=%s, pvid=%s, vlans=%s, lag=%s, port_at=now() WHERE id=%s", (x["addrs"], x["vlan_mode"], x["pvid"], x["vlans"][:2000], x["lag"][:64], r["id"]))
     if c:
         _hints(dev, c, ifs)
-    return {"ports": len(ifs), "read": n, "ip": sum(len(a) for a in addrs.values()), "vlan": len(vl), "config": bool(conf)}
+    return {"ports": len(ifs), "read": n, "ip": sum(len(a) for a in addrs.values()), "vlan": len(vl), "ips": ips, "vlans": vlans, "snmp": bool(c), "config": bool(conf)}
 
 
 def _hints(dev, c, ifs):

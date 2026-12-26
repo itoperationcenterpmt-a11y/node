@@ -1,4 +1,4 @@
-/* Topology drawing: one site as layers in the order traffic passes them, one card per device, one lane per cable, the port at both ends */
+/* Topology drawing: one site as layers in the order traffic passes them, one card per device, one curve per cable, the port at both ends */
 
 /* ---- colours by state, from the theme ---- */
 const stCol = s => s === "down" ? "var(--red)" : s === "degraded" ? "var(--amber)" : s === "up" ? "var(--green)" : "var(--mute)";
@@ -31,8 +31,13 @@ const topoLayer = n => {
   return 6;
 };
 
-/* ---- layout: rows, order inside a row, x positions, lanes ---- */
-const TM = { gut: 118, cardW: 248, cardH: 62, gapX: 44, perRow: 7, lane: 11, pad: 26 };
+/* ---- layout: rows, order inside a row, x positions, height of the gaps ---- */
+const TM = { cardW: 236, cardH: 64, gapX: 40, perRow: 7, pad: 24, head: 26 };
+/* The text at the end of a cable: the port, and what it carries once that is known */
+const pinText = p => p.port ? shortPort(p.port) + (p.mode ? " · " + p.mode : "") : "";
+const topoText = (() => { const c = document.createElement("canvas").getContext("2d"); return (s, f) => { c.font = f + " " + getComputedStyle(document.body).fontFamily; return c.measureText(s).width } })();
+const topoCut = (s, w, f) => { if (topoText(s, f) <= w) return s; while (s && topoText(s + "…", f) > w) s = s.slice(0, -1); return s.trimEnd() + "…" };
+const topoMore = d => d.status === "down" ? t("Down") : d.ports_total ? `${d.ports_up}/${d.ports_total} ${t("ports up")}` : "";
 function topoPlan(devs, links) {
   const nodes = new Map(devs.map(d => [d.id, { id: d.id, d, layer: topoLayer(d), sub: 0, x: 0 }])), nb = new Map(devs.map(d => [d.id, []]));
   links = links.filter(l => nodes.has(l.a) && nodes.has(l.b) && l.a !== l.b);
@@ -69,14 +74,15 @@ function topoPlan(devs, links) {
     for (let i = 0; i < c.stops.length - 1; i++) { const s = { c, u: c.stops[i], v: c.stops[i + 1], first: i === 0, last: i === c.stops.length - 2, gap: a.row === b.row ? a.row : c.stops[i].row, flat: a.row === b.row }; c.segs.push(s); segs.push(s) }
     return c;
   });
-  const ports = c => { const { l, flip } = c; return { up: { port: flip ? l.b_port : l.a_port, src: flip ? l.b_src : l.a_src }, down: { port: flip ? l.a_port : l.b_port, src: flip ? l.a_src : l.b_src } } };
+  const end = (l, k) => { const b = portMode(l[k + "_if"] || {}).badge; return { port: l[k + "_port"], src: l[k + "_src"], mode: b === "TRUNK" ? "trunk" : b === "HYB" ? "hybrid" : b } };
+  const ports = c => { const { l, flip } = c; return { up: end(l, flip ? "b" : "a"), down: end(l, flip ? "a" : "b") } };
   chains.forEach(c => c.p = ports(c));
   // the pins on the lower and upper edge of each card; a card grows with its number of cables
-  const pinW = p => Math.max(30, shortPort(p.port).length * 6.1 + 14);
+  const pinW = p => Math.max(30, pinText(p).length * 6.1 + 14);
   nodes.forEach(n => {
     n.bot = []; n.top = [];
     chains.forEach(c => { if (c.a === n) n.bot.push({ c, w: pinW(c.p.up), end: "u" }); if (c.b === n) (c.a.row === c.b.row ? n.bot : n.top).push({ c, w: pinW(c.p.down), end: "v" }) });
-    n.w = Math.max(TM.cardW, Math.min(30, n.d.name.length) * 7 + 62, ...[n.bot, n.top].map(s => s.reduce((a, p) => a + p.w, 0) + 20));
+    n.w = Math.max(TM.cardW, topoText(n.d.name.slice(0, 30), "650 12px") + 82, (n.d.ip + topoMore(n.d)).length * 6.4 + 84, ...[n.bot, n.top].map(s => s.reduce((a, p) => a + p.w, 0) + 20));
   });
   const adj = new Map(); segs.forEach(s => { if (s.flat) return; (adj.get(s.u) || adj.set(s.u, []).get(s.u)).push(s.v); (adj.get(s.v) || adj.set(s.v, []).get(s.v)).push(s.u) });
   const mean = (n, dir) => { const o = (adj.get(n) || []).filter(m => dir === 0 || (dir < 0 ? m.row < n.row : m.row > n.row)); return o.length ? o.reduce((a, m) => a + m.x, 0) / o.length : null };
@@ -92,7 +98,7 @@ function topoPlan(devs, links) {
     for (let i = r.length - 1; i >= 0; i--) R[i] = i < r.length - 1 ? Math.min(want[i], R[i + 1] - sep(r[i], r[i + 1])) : want[i];
     r.forEach((n, i) => n.x = (L[i] + R[i]) / 2);
   }
-  const all = rows.flat(), x0 = Math.min(...all.map(n => n.x - n.w / 2)), x1 = Math.max(...all.map(n => n.x + n.w / 2)), shift = TM.gut + TM.pad - x0;
+  const all = rows.flat(), x0 = Math.min(...all.map(n => n.x - n.w / 2)), x1 = Math.max(...all.map(n => n.x + n.w / 2)), shift = TM.pad - x0;
   all.forEach(n => n.x += shift);
   // pin positions, ordered by where the cable goes
   nodes.forEach(n => [["bot", 1], ["top", -1]].forEach(([k]) => {
@@ -106,52 +112,51 @@ function topoPlan(devs, links) {
     if (s.last && s.v.top?.length === 1 && Math.abs(s.x1 - s.v.x) < s.v.w / 2 - 12) s.x2 = s.c.vx = s.x1;
     else if (s.first && s.u.bot?.length === 1 && Math.abs(s.x2 - s.u.x) < s.u.w / 2 - 12) s.x1 = s.c.ux = s.x2;
   });
-  // lanes in the space under each row, so that no two cables share a line
+  // the space under a row grows with how far its cables travel sideways, so the curves stay gentle
   const gaps = rows.map((_, i) => {
-    const g = segs.filter(s => s.gap === i), bent = g.filter(s => s.flat || Math.abs(s.x1 - s.x2) > 1), done = [];
-    const dir = s => s.x2 > s.x1 ? 1 : -1;
-    bent.sort((a, b) => dir(a) - dir(b) || (dir(a) > 0 ? b.x1 - a.x1 : a.x1 - b.x1));
-    bent.forEach(s => { const lo = Math.min(s.x1, s.x2) - 8, hi = Math.max(s.x1, s.x2) + 8; let n = 0; done.filter(o => o.lo < hi && lo < o.hi).forEach(o => n = Math.max(n, o.lane + 1)); s.lane = n; s.lo = lo; s.hi = hi; done.push(s) });
-    const badge = g.some(s => s.last && linkBadgeText(s.c.l));
-    return { lanes: bent.length ? Math.max(...bent.map(s => s.lane)) + 1 : 0, badge, any: g.length > 0 };
+    const g = segs.filter(s => s.gap === i), far = Math.max(0, ...g.map(s => Math.abs(s.x1 - s.x2)));
+    return { any: g.length > 0, tag: g.some(s => s.last && !s.flat && linkBadgeText(s.c.l)), h: 58 + Math.min(54, far * .09) };
   });
-  let y = 18; const ys = rows.map((_, i) => { const top = y; y += TM.cardH + (i === rows.length - 1 && !gaps[i].any ? 18 : 48 + gaps[i].lanes * TM.lane + (gaps[i].badge ? 22 : 0)); return top });
+  const heads = new Set(bands.map(b => b.from));
+  let y = 10; const ys = rows.map((_, i) => { if (heads.has(i)) y += TM.head - (i ? 12 : 0); const top = y; y += TM.cardH + (gaps[i].any ? gaps[i].h + (gaps[i].tag ? 20 : 0) : i === rows.length - 1 ? 18 : 24); return top });
   segs.forEach(s => {
-    const yA = ys[s.gap] + TM.cardH, yB = s.flat ? yA : ys[s.gap + 1], from = s.first ? yA : yA - TM.cardH; s.yl = yA + 24 + (s.lane || 0) * TM.lane;
-    s.path = Math.abs(s.x1 - s.x2) <= 1 && !s.flat ? `M${s.x1} ${from}V${yB}` : `M${s.x1} ${from}V${s.yl}H${s.x2}V${yB}`; s.yA = yA; s.yB = yB;
+    const yA = ys[s.gap] + TM.cardH, yB = s.flat ? yA : ys[s.gap + 1], from = s.first ? yA : yA - TM.cardH; s.yA = yA; s.yB = yB;
+    if (s.flat) { const d = 34 + Math.min(34, Math.abs(s.x1 - s.x2) * .08); s.mid = yA + 14 + d * .75; s.path = `M${s.x1} ${yA}v14C${s.x1} ${yA + 14 + d} ${s.x2} ${yA + 14 + d} ${s.x2} ${yA + 14}V${yA}`; return }
+    const p = yA + (s.first ? 16 : 0), q = yB - (s.last ? linkBadgeText(s.c.l) ? 38 : 18 : 0), k = (q - p) * .62; // straight past the port text, a curve in between
+    s.path = Math.abs(s.x1 - s.x2) <= 1 ? `M${s.x1} ${from}V${yB}` : `M${s.x1} ${from}V${p}C${s.x1} ${p + k} ${s.x2} ${q - k} ${s.x2} ${q}V${yB}`;
   });
-  return { W: Math.max(TM.gut + 2 * TM.pad + (x1 - x0), 420), H: y, rows, ys, bands, chains, nodes: [...nodes.values()] };
+  return { W: Math.max(2 * TM.pad + (x1 - x0), 300), H: y, rows, ys, bands, chains, nodes: [...nodes.values()] };
 }
 
 /* ---- one site as SVG ---- */
 function topoSvg(devs, links, { sel, spof }) {
   const P = topoPlan(devs, links), f = v => (+v).toFixed(1), H = TM.cardH;
-  const bands = P.bands.map((b, i) => { const y0 = P.ys[b.from] - 12, y1 = P.ys[b.to] + H + 12; return `<g><rect class="tm-band" x="6" y="${y0}" width="${f(P.W - 12)}" height="${y1 - y0}" rx="8"/>${topoWrap(t(TOPO_LAYERS[b.L]), 13).map((s, k, a) => `<text class="tm-lay" x="18" y="${f((y0 + y1) / 2 + 4 + (k - (a.length - 1) / 2) * 14)}">${esc(s)}</text>`).join("")}</g>` }).join("");
-  const pin = (x, y, p, down) => p.port ? `<text class="tm-port ${/^(mac|address|description)$/.test(p.src) ? "guess" : ""}" x="${f(x + 5)}" y="${f(y + (down ? 13 : -6))}">${esc(shortPort(p.port))}</text>` : "";
-  const cables = P.chains.map(c => {
-    const l = c.l, col = linkColor(l), last = c.segs.at(-1), d = c.segs.map(s => s.path).join(""), lit = sel != null && (l.a === sel || l.b === sel), bad = l.issues?.length, tag = linkBadgeText(l);
-    const flat = last.flat, tx = last.x2, ty = flat ? last.yl : last.yB - 27, s = tag.length > 16 ? tag.slice(0, 15) + "…" : tag, w = s.length * 6.4 + 14;
-    return `<g class="tm-lk ${l.up ? "" : "dn"} ${linkType(l) === "backup" ? "bk" : ""} ${lit ? "lit" : ""} ${sel != null && !lit ? "dim" : ""}" data-lk="${l.id}" style="color:${col}" tabindex="0" role="button">
-      <path class="tm-ln" d="${d}" stroke-width="${linkSpeed(l) >= 1e10 && linkSpeed(l) < Infinity ? 3 : 1.8}"/><path class="tm-hit" d="${d}"/>
-      ${pin(c.ux, c.segs[0].yA, c.p.up, true)}${flat ? pin(c.vx, last.yA, c.p.down, true) : pin(c.vx, last.yB, c.p.down, false)}
-      ${tag ? `<g transform="translate(${f(tx)} ${f(ty)})"><rect class="tm-tag" x="${f(-w / 2)}" y="-9" width="${f(w)}" height="17" rx="4"/><text class="tm-tagt" y="3.5" text-anchor="middle">${esc(s)}</text></g>` : ""}
-      ${bad ? `<g transform="translate(${f(c.ux)} ${f(c.segs[0].yA + 20)})"><circle r="6.5" class="tm-warn"/><text y="3.6" text-anchor="middle" class="tm-warnt">!</text></g>` : ""}</g>`;
-  }).join("");
+  const heads = P.bands.map(b => `<text class="tm-lay" x="${TM.pad}" y="${P.ys[b.from] - 11}">${esc(t(TOPO_LAYERS[b.L]))}</text>`).join("");
+  const pin = (x, y, p, down) => p.port ? `<text class="tm-port ${/^(mac|address|description)$/.test(p.src) ? "guess" : ""}" x="${f(x + 6)}" y="${f(y + (down ? 13 : -6))}">${esc(pinText(p))}</text>` : "";
+  let lines = "", texts = "";
+  for (const c of P.chains) {
+    const l = c.l, last = c.segs.at(-1), d = c.segs.map(s => s.path).join(""), lit = sel != null && (l.a === sel || l.b === sel), tag = linkBadgeText(l), flat = last.flat;
+    const cls = `tm-lk ${l.up ? "" : "dn"} ${linkType(l) === "backup" ? "bk" : ""} ${lit ? "lit" : ""} ${sel != null && !lit ? "dim" : ""}`, col = linkColor(l);
+    const tx = flat ? (last.x1 + last.x2) / 2 : last.x2, ty = flat ? last.mid : last.yB - 28, s = tag.length > 16 ? tag.slice(0, 15) + "…" : tag, w = s.length * 6.4 + 16;
+    lines += `<g class="${cls}" data-lk="${l.id}" style="color:${col}" tabindex="0" role="button" aria-label="${esc(`${t("Connection")} ${c.a.d.name}, ${c.b.d.name}`)}"><path class="tm-ln" d="${d}" stroke-width="${linkSpeed(l) >= 1e10 && linkSpeed(l) < Infinity ? 3.4 : 2}"/><path class="tm-fl" d="${d}"/><path class="tm-hit" d="${d}"/></g>`;
+    texts += `<g class="${cls}" data-lk="${l.id}" style="color:${col}">${pin(c.ux, c.segs[0].yA, c.p.up, true)}${flat ? pin(c.vx, last.yA, c.p.down, true) : pin(c.vx, last.yB, c.p.down, false)}
+      ${tag ? `<g transform="translate(${f(tx)} ${f(ty)})"><rect class="tm-tag" x="${f(-w / 2)}" y="-9" width="${f(w)}" height="18" rx="9"/><text class="tm-tagt" y="3.5" text-anchor="middle">${esc(s)}</text></g>` : ""}
+      ${l.issues?.length ? `<g transform="translate(${f(c.ux)} ${f(c.segs[0].yA + 24)})"><circle r="7" class="tm-warn"/><text y="3.8" text-anchor="middle" class="tm-warnt">!</text></g>` : ""}</g>`;
+  }
   const cards = P.nodes.map(n => {
-    const d = n.d, x = n.x - n.w / 2, y = P.ys[n.row], linked = n.bot.length + n.top.length, cut = (s, k) => s.length > k ? s.slice(0, k - 1) + "…" : s;
-    const model = String(d.model || "").replace(/^["']/, "") || t("role_" + d.role);
-    return `<g class="tm-nd ${sel === d.id ? "sel" : ""} ${linked ? "" : "alone"}" data-n="${d.id}" transform="translate(${f(x)} ${y})" style="color:${stCol(d.status)}" tabindex="0" role="button" aria-label="${esc(d.name)}">
-      <rect class="tm-card" width="${f(n.w)}" height="${H}" rx="8"/><rect class="tm-st" x="0" y="0" width="5" height="${H}" rx="2.5"/>
-      <g transform="translate(14 ${H / 2 - 11}) scale(.92)"><path class="tm-ic" d="${topoDeviceIcon(d)}"/></g>
-      <text class="tm-nm" x="46" y="20">${esc(cut(d.name, 30))}</text>
-      <text class="tm-ip" x="46" y="36">${esc(d.ip)}${d.ports_total ? ` · ${d.ports_up}/${d.ports_total} ${esc(t("ports up"))}` : ""}</text>
-      <text class="tm-md" x="46" y="51">${esc(cut(model, 32))}</text>
-      ${spof.has(d.id) ? `<circle class="tm-spof" cx="${f(n.w - 12)}" cy="${H - 12}" r="4"><title>${esc(t("Single point of failure"))}</title></circle>` : ""}
-      ${d.alerts ? `<g transform="translate(${f(n.w - 6)} 4)"><circle class="tm-al" r="9"/><text class="tm-alt" y="3.6" text-anchor="middle">${d.alerts > 99 ? "99" : d.alerts}</text></g>` : ""}</g>`;
+    const d = n.d, x = n.x - n.w / 2, y = P.ys[n.row], linked = n.bot.length + n.top.length, cut = (s, k) => s.length > k ? s.slice(0, k - 1) + "…" : s, down = d.status === "down";
+    const model = String(d.model || "").replace(/^["']/, "") || d.vendor || (ROLE_LAYER[d.role] === n.layer ? t("role_" + d.role) : ""), more = topoMore(d);
+    return `<g class="tm-nd ${down ? "down" : ""} ${sel === d.id ? "sel" : ""} ${linked ? "" : "alone"}" data-n="${d.id}" transform="translate(${f(x)} ${y})" style="color:${stCol(d.status)}" tabindex="0" role="button" aria-label="${esc(d.name)}">
+      <rect class="tm-sh" y="3" width="${f(n.w)}" height="${H}" rx="14"/><rect class="tm-card" width="${f(n.w)}" height="${H}" rx="14"/>
+      <circle class="tm-dot" cx="31" cy="${H / 2}" r="18"/><g transform="translate(21 ${H / 2 - 10}) scale(.833)"><path class="tm-ic" d="${topoDeviceIcon(d)}"/></g>
+      <text class="tm-nm" x="58" y="22">${esc(cut(d.name, 30))}</text>
+      <text class="tm-ip" x="58" y="38">${esc(d.ip)}${more ? `<tspan class="${down ? "tm-dn" : "tm-md"}"> · ${esc(more)}</tspan>` : ""}</text>
+      <text class="tm-md" x="58" y="53">${esc(topoCut(model, n.w - 58 - (spof.has(d.id) ? 30 : 16), "10.5px"))}</text>
+      ${spof.has(d.id) ? `<circle class="tm-spof" cx="${f(n.w - 14)}" cy="${H - 14}" r="4"><title>${esc(t("Single point of failure"))}</title></circle>` : ""}
+      ${d.alerts ? `<g transform="translate(${f(n.w - 9)} 5)"><circle class="tm-al" r="9.5"/><text class="tm-alt" y="3.6" text-anchor="middle">${d.alerts > 99 ? "99" : d.alerts}</text></g>` : ""}</g>`;
   }).join("");
-  return `<svg class="tm" viewBox="0 0 ${f(P.W)} ${f(P.H)}" style="max-width:${Math.round(P.W * 1.12)}px;min-width:${Math.round(P.W * .82)}px">${bands}<g>${cables}</g><g>${cards}</g></svg>`;
+  return `<svg class="tm" viewBox="0 0 ${f(P.W)} ${f(P.H)}" style="max-width:${Math.round(P.W * 1.12)}px;min-width:${Math.round(P.W * .82)}px"><g>${lines}</g>${heads}<g>${texts}</g><g>${cards}</g></svg>`;
 }
-const topoWrap = (s, n) => s.split(" ").reduce((a, w) => { if (a.length && (a.at(-1) + " " + w).length <= n) a[a.length - 1] += " " + w; else a.push(w); return a }, []);
 
 /* ---- how sure is the port, in words ---- */
 const PORT_SRC = { lldp: "Reported by the device (LLDP / CDP)", manual: "Entered by hand", mac: "Found by MAC address", address: "Found by IP address", description: "Found by the port description" };
@@ -173,9 +178,10 @@ NODE.linkPanel = (l, A, B, { canEdit, edit, done } = {}) => {
     <div class="row sm">${chip(l.up ? "up" : "down")}<span class="chip c-unknown">${linkBadgeText(l) || t(LINK_TYPE_META[linkType(l)].name)}</span>${l.util ? html`<span class="mute">${Math.round(l.util)}% ${t("used")}</span>` : ""}</div>
     ${l.issues?.length ? html`<div class="tm-note"><b>${t("The two ends do not match")}</b><ul>${l.issues.map(i => html`<li>${linkIssue(i)}</li>`)}</ul></div>` : ""}
     <div class="tw"><table class="cmp"><thead><tr><th></th>${top.map(k => html`<th><a href="#/device/${D[k].id}" data-go>${D[k].name}</a><div class="mute sm mono">${D[k].ip}</div></th>`)}</tr></thead><tbody>${rows.map(r => html`<tr><td class="mute">${r[0]}</td><td>${r[1] || "–"}</td><td>${r[2] || "–"}</td></tr>`)}</tbody></table></div>
-    ${top.some(k => l[k + "_port"] && !l[k + "_if"]?.vlan_mode && !l[k + "_if"]?.addrs?.length) ? html`<p class="mute sm">${t("IP and VLAN appear after NODE has read the ports of the device by SNMP or from its configuration backup.")}</p>` : ""}
+    ${top.some(k => l[k + "_port"] && !l[k + "_if"]?.vlan_mode && !l[k + "_if"]?.addrs?.length) ? html`<div id="lpn"></div>` : ""}
     ${canEdit ? html`<div class="row">${guessed ? html`<button class="btn sm pri" id="lpOk">${t("Confirm these ports")}</button>` : ""}<button class="btn sm" id="lpEd">${ic("edit")}${t("Edit connection")}</button></div>` : ""}</div>`);
   $$("[data-go]", m).forEach(a => a.addEventListener("click", () => m.remove()));
+  const blank = top.find(k => l[k + "_port"] && !l[k + "_if"]?.vlan_mode && !l[k + "_if"]?.addrs?.length); if (blank) NODE.portNote($("#lpn", m), { device: D[blank].id, done });
   $("#lpEd", m)?.addEventListener("click", () => { m.remove(); edit?.(l) });
   $("#lpOk", m)?.addEventListener("click", async () => { try { await api("/topology/links/" + l.id, { method: "PATCH", body: { a_dev: l.a, b_dev: l.b, a_port: l.a_port, b_port: l.b_port } }); m.remove(); toast(t("Saved")); done?.() } catch (e) { fail(e) } });
 };

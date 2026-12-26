@@ -6,11 +6,11 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
-from . import alerting, analyzer, backup as app_backup, bulk, chatops, checks, clients, cmdb, dashboards, config, configure, db, desktop, discovery, duty, feed, flow, i18n, ifaces, importer, insight, integrations, ipam, logdaily, maint, mine, monitor, people, portinfo, sites, reports, netutil, notify, poller, security, seed, settings, siem, snmp, soc, ssh, sso, trendmicro, topology
+from . import alerting, analyzer, backup as app_backup, bulk, cache, chatops, checks, clients, cmdb, dashboards, config, configure, db, desktop, discovery, duty, feed, flow, i18n, ifaces, importer, insight, integrations, ipam, logdaily, maint, mine, monitor, people, portinfo, sites, reports, netutil, notify, poller, security, seed, settings, siem, snmp, soc, ssh, sso, trendmicro, topology, unlock
 from .security import audit, need
 
 STATIC = pathlib.Path(__file__).parent / "static"
-VERSION = "2.6.0"
+VERSION = "2.6.1"
 CATEGORIES = {"network", "pc", "cctv", "iot", "other"}
 DEFAULT_PORT = {"pc": 3389, "cctv": 554, "iot": 1883}  # service port that proves the device is alive when it drops ping
 
@@ -1519,6 +1519,10 @@ def cred_save(b: CredIn, request: Request, u=A):
     r = db.q1("""INSERT INTO credentials(name,kind,data_enc) VALUES (%s,%s,%s)
                  ON CONFLICT (name) DO UPDATE SET data_enc=EXCLUDED.data_enc, kind=EXCLUDED.kind RETURNING id""", (b.name, b.kind, security.enc(b.data)))
     audit(request, "credential.save", b.name)
+    cache.clear("locked")
+    if b.kind == "snmp":  # devices with this login read their ports in the next round, not in an hour
+        portinfo._next.clear()
+        ifaces._unreadable.discard(r["id"])
     return r
 
 
@@ -1796,7 +1800,7 @@ async def terminal(ws: WebSocket, did: int, proto: str = "ssh"):
 
 
 app.websocket("/ws/desktop")(desktop.ws_desktop)
-for r_ in (analyzer.router, chatops.router, sso.router, ipam.router, duty.router, checks.router, trendmicro.router, desktop.router, people.router, feed.router, reports.router, importer.router, app_backup.router, cmdb.router, siem.router, soc.router, logdaily.router, flow.router, monitor.router, maint.router, bulk.router, sites.router, ifaces.router, dashboards.router, clients.router, integrations.router, mine.router):
+for r_ in (analyzer.router, chatops.router, sso.router, ipam.router, duty.router, checks.router, trendmicro.router, desktop.router, people.router, feed.router, reports.router, importer.router, app_backup.router, cmdb.router, siem.router, soc.router, logdaily.router, flow.router, monitor.router, maint.router, bulk.router, sites.router, ifaces.router, dashboards.router, clients.router, integrations.router, mine.router, unlock.router):
     api.include_router(r_)
 app.include_router(api, prefix="/api")
 app.include_router(api, prefix="/api/v1", include_in_schema=False)

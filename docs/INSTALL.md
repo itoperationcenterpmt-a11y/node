@@ -83,6 +83,13 @@ docker compose exec db pg_dump -U node node | gzip > node-$(date +%F).sql.gz
 
 Cadangkan juga volume `node_data` kalau Anda tidak mengisi `SECRET_KEY`, karena kunci enkripsinya ada di sana.
 
+### Data dari server NODE lain
+
+Login SNMP dan SSH, sumber data, serta backup konfigurasi dienkripsi dengan `SECRET_KEY` server asal. Setelah restore di server baru, semuanya terkunci. Ada dua cara membukanya di Administration > Credentials:
+
+1. **Open with the old key**: masukkan `SECRET_KEY` server asal sekali. Kuncinya ada di berkas `.env` server itu; kalau barisnya kosong, jalankan `docker compose exec app cat /data/secret.key` di server itu. NODE menyimpan ulang datanya dengan kunci server baru. Kunci lama tidak disimpan dan tidak ditulis ke audit log.
+2. **Enter again**: isi ulang login dengan nama yang sama. Semua perangkat yang memakainya langsung ikut, tetapi backup konfigurasi lama tetap terkunci.
+
 ## Pemecahan masalah
 
 Halaman tidak terbuka. Jalankan `docker compose logs app`. Pesan `waiting for database` yang berulang berarti kata sandi database tidak cocok dengan yang dipakai saat volume dibuat.

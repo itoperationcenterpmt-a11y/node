@@ -18,6 +18,8 @@ Akun yang dibatasi satu site hanya melihat hasil ukur site-nya dan tidak bisa me
 
 Halaman perangkat dan Interfaces menampilkan jenis port, misalnya `access 20` atau `trunk native 1, allowed 10,20,30`, dan IP port. Sumbernya SNMP (butuh kredensial SNMP di perangkat) dan backup konfigurasi terakhir. Bila keduanya tidak ada, kolom itu tidak muncul. Port yang ditulis miring di Topology adalah dugaan NODE dan belum dipastikan LLDP, CDP, atau Anda.
 
+Kalau VLAN dan IP kosong, baca catatan kuning di atas daftar port. Sebab yang paling sering: database di-restore dari server lain sehingga login SNMP terkunci (lihat INSTALL.md, bagian memindahkan data). Setelah login SNMP bisa dibaca, tekan **Read all ports** di halaman Interfaces; tanpa itu NODE membacanya sendiri tiap jam.
+
 ## Topology
 
 Peta dibuat otomatis dari LLDP dan CDP. Garis berwarna teal berarti utilisasi normal, kuning di atas 80 persen, merah di atas 95 persen atau putus. Lingkaran putus-putus kuning di sekeliling sebuah node menandai titik tunggal kegagalan. Angka merah di pojok node adalah jumlah alert aktifnya. Node berlabel tanda tanya adalah tetangga yang terlihat lewat LLDP tetapi belum menjadi perangkat terpantau.

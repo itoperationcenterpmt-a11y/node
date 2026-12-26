@@ -2,6 +2,13 @@
 
 Every change to NODE is listed here. Changes made inside a running system (devices, IPAM, roster, users, settings, scans, remote sessions) are recorded in Admin > Audit log.
 
+## 2.6.1
+
+- **VLAN dan IP port**: bila kosong, halaman perangkat, Interfaces, dan Topology menuliskan sebabnya. Data yang di-restore dari server lain bisa dibuka dengan **Open with the old key** (`SECRET_KEY` server asal, dipakai sekali, tidak disimpan) atau login SNMP diisi ulang lewat **Enter again**. Tombol **Read all ports** membaca semua perangkat sekaligus dan menyebut perangkat yang gagal beserta alasannya. Halaman Interfaces punya kolom IP / VLAN.
+- **Perbaikan**: perangkat yang tidak menjawab SNMP tidak lagi kehilangan VLAN dan IP yang sudah pernah terbaca.
+- **Topology** digambar ulang: kabel melengkung, kartu lebih lapang, tanpa pita abu-abu, perangkat mati terlihat dari warna kartunya, jenis port tertulis di ujung kabel (`trunk`, `V20`, `L3`). Panel samping tidak lagi menutupi gambar. Free Graph memakai urutan lapisan yang sama dan memberi kotak per cabang.
+- **Vision One**: tombol **Connect Vision One** di Endpoint Protection, pilihan region, dan langkah membuat kuncinya. **Test** memeriksa izin endpoint dan alert satu per satu.
+
 ## 2.6.0
 
 - **Port sampai ke VLAN dan IP**: NODE membaca mode port (access, trunk, routed, agregat), VLAN access, native, VLAN yang diizinkan, IP, dan anggota agregat lewat SNMP dan dari backup konfigurasi terakhir. Tampil di halaman perangkat, Interfaces, dan Topology. Tombol **Read ports** membaca ulang saat itu juga; otomatis tiap jam.

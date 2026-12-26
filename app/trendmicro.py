@@ -168,8 +168,17 @@ def test(src, sec) -> str:
     if src["kind"] == "trend_apex":
         return f"Connected to Apex Central, {len(apex_agents(src, sec))} agents registered"
     from .integrations import _base
-    j = _get(src, _base(src["url"]) + "/v3.0/endpointSecurity/endpoints?top=50", {"Authorization": "Bearer " + sec["api_key"]})
-    return f"Connected to Vision One, {len(j.get('items') or [])}{'+' if j.get('nextLink') else ''} endpoints readable"
+    got, bad, base, now = {}, [], _base(src["url"]), dt.datetime.now(dt.timezone.utc)
+    for what, path in (("endpoints", "/v3.0/endpointSecurity/endpoints?top=50"), ("alerts of the last 7 days", f"/v3.0/workbench/alerts?startDateTime={now - dt.timedelta(days=7):%Y-%m-%dT%H:%M:%SZ}")):
+        try:
+            j = _get(src, base + path, {"Authorization": "Bearer " + sec["api_key"]})
+            got[what] = f"{len(j.get('items') or [])}{'+' if j.get('nextLink') else ''} {what}"
+        except RuntimeError as e:  # the role of the key may allow one and not the other: say which
+            bad.append((what, str(e)))
+    if bad:
+        same = len(bad) == 2 and bad[0][1] == bad[1][1]
+        raise RuntimeError(bad[0][1] if same else "; ".join(f"{w}: {e}" for w, e in bad) + (f" (readable: {', '.join(got.values())})" if got else ""))
+    return "Connected to Vision One, readable: " + ", ".join(got.values())
 
 
 # ---------- API ----------

@@ -57,3 +57,15 @@ def test_errors_say_what_to_do(monkeypatch, status, body, text):
     monkeypatch.setattr(integrations, "_open", lambda *a, **k: (status, body))
     with pytest.raises(RuntimeError, match=text):
         T._get(SRC, "https://api.xdr.trendmicro.com/x", {})
+
+
+def test_the_test_button_names_the_missing_permission(monkeypatch):
+    def get(src, path, headers, timeout=40):
+        if "workbench" in path:
+            raise RuntimeError("refused")
+        return {"items": [1, 2]}
+    monkeypatch.setattr(T, "_get", get)
+    with pytest.raises(RuntimeError, match="alerts of the last 7 days: refused .readable: 2 endpoints"):
+        T.test(SRC, {"api_key": "k"})
+    monkeypatch.setattr(T, "_get", lambda *a, **k: {"items": [1], "nextLink": "x"})
+    assert T.test(SRC, {"api_key": "k"}) == "Connected to Vision One, readable: 1+ endpoints, 1+ alerts of the last 7 days"

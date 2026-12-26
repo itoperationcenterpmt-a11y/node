@@ -18,33 +18,15 @@ const topoDeviceIcon = n => {
 };
 
 /* no links known: one box per site, boxes in order of region and name, devices inside ordered ISP/router, firewall, core, the rest */
-function clusterLayout(nodes, W) {
-  const order = { interchange: 0, edge: 1, firewall: 1, router: 1, management: 2, core: 3, distribution: 4, gate: 5 }, g = new Map(); nodes.forEach(n => (g.get(n.site) || g.set(n.site, []).get(n.site)).push(n));
-  const sites = [...g.keys()].sort(), per = 4, cw = n => Math.min(n, per) * 140 + 48; let x = 20, y = 50, rowH = 0; const boxes = [];
-  sites.forEach(s => {
-    const l = g.get(s).sort((a, b) => (order[a.role] ?? 9) - (order[b.role] ?? 9) || a.name.localeCompare(b.name)), w = cw(l.length), h = Math.ceil(l.length / per) * 120 + 54;
-    if (x + w > Math.max(W, 1100)) { x = 20; y += rowH + 30; rowH = 0 }
-    l.forEach((n, i) => { n.x = x + 72 + (i % per) * 140; n.y = y + 66 + Math.floor(i / per) * 120 });
-    boxes.push({ site: s, x, y, w, h }); x += w + 24; rowH = Math.max(rowH, h);
-  });
-  layout.boxes = boxes;
-}
-function layout(nodes, links, W, H) {
-  layout.boxes = [];
-  if (!links.length && nodes.length) return clusterLayout(nodes, W);
-  const by = Object.fromEntries(nodes.map(n => [n.id, n])); const sites = [...new Set(nodes.map(n => n.site))];
-  const maxd = Math.max(0, ...nodes.map(n => n.depth ?? 0)), rows = {};
-  nodes.forEach(n => { const d = n.depth ?? maxd + 1; (rows[d] = rows[d] || []).push(n) });
-  Object.entries(rows).forEach(([d, arr]) => { arr.sort((a, b) => a.site.localeCompare(b.site) || a.name.localeCompare(b.name)); arr.forEach((n, i) => { n.x = (i + 1) / (arr.length + 1) * W; n.y = 90 + (+d) * 160; n.vx = n.vy = 0; n.ty = n.y }) });
-  const cx = {}; sites.forEach((s, i) => cx[s] = (i + .5) / sites.length * W);
-  for (let it = 0; it < 260; it++) {
-    const cool = 1 - it / 260;
-    for (let i = 0; i < nodes.length; i++) for (let j = i + 1; j < nodes.length; j++) {
-      const a = nodes[i], b = nodes[j]; let dx = a.x - b.x, dy = a.y - b.y, d2 = dx * dx + dy * dy + .01; if (d2 > 120000) continue;
-      const f = 14000 / d2, d = Math.sqrt(d2); a.vx += dx / d * f; a.vy += dy / d * f; b.vx -= dx / d * f; b.vy -= dy / d * f;
-    }
-    links.forEach(l => { const a = by[l.a], b = by[l.b]; if (!a || !b) return; const dx = b.x - a.x, dy = b.y - a.y, d = Math.sqrt(dx * dx + dy * dy) + .01, f = (d - 180) * .02; a.vx += dx / d * f; a.vy += dy / d * f; b.vx -= dx / d * f; b.vy -= dy / d * f });
-    nodes.forEach(n => { n.vy += (n.ty - n.y) * .06; n.vx += (cx[n.site] - n.x) * .004; n.x += Math.max(-30, Math.min(30, n.vx)) * cool * .6; n.y += Math.max(-30, Math.min(30, n.vy)) * cool * .6; n.vx *= .6; n.vy *= .6 });
+/* Free graph: every site keeps the order of the layered view; more than one site gets a box each, packed in lines */
+function layout(nodes, links) {
+  const g = new Map(); nodes.forEach(n => (g.get(n.site) || g.set(n.site, []).get(n.site)).push(n));
+  const X = .82, Y = 140, plans = [...g.keys()].sort().map(site => { const P = topoPlan(g.get(site), links); return { site, P, w: Math.max(240, P.W * X + 30), h: P.rows.length * Y + 40 } });
+  const line = Math.max(1100, Math.sqrt(plans.reduce((a, p) => a + p.w * p.h, 0) * 1.9)); let x = 0, y = 0, high = 0; layout.boxes = [];
+  for (const p of plans) {
+    if (x && x + p.w > line) { x = 0; y += high + 90; high = 0 }
+    p.P.nodes.forEach(n => { n.d.x = x + 15 + n.x * X; n.d.y = y + 76 + n.row * Y });
+    if (plans.length > 1) layout.boxes.push({ site: p.site, x, y, w: p.w, h: p.h }); x += p.w + 24; high = Math.max(high, p.h);
   }
 }
 
@@ -113,13 +95,12 @@ NODE.pages.topology = async v => {
     const roots = (rawData.roots || []).filter(r => keep.has(r));
     data = { nodes, links, unmanaged, spof, roots, sites: rawData.sites || {} };
     if (sel != null && !keep.has(sel)) sel = null;
-    const box = $("#tp", v)?.getBoundingClientRect() || { width: 960, height: 600 };
-    layout(data.nodes, data.links, Math.max(760, box.width), Math.max(500, box.height));
+    layout(data.nodes, data.links);
     if (!refit) data.nodes.forEach(n => { if (keepPos[n.id]) [n.x, n.y] = keepPos[n.id] });
     data.unmanaged.forEach((u, i) => { const p = data.nodes.find(n => n.id === u.device_id); if (p) { u.x = p.x + 68 + (i % 3) * 24; u.y = p.y + 92 } });
-    if (refit && mode === "graph") fit();
     syncSiteSelect();
     renderAll();
+    if (refit && mode === "graph") { fit(); drawGraph() }
   };
 
   const load = async first => {
@@ -131,7 +112,7 @@ NODE.pages.topology = async v => {
     const el = $("#tp", v); if (!el || !data?.nodes?.length) return;
     const r = el.getBoundingClientRect(); if (!r.width || !r.height) return;
     const xs = data.nodes.map(n => n.x), ys = data.nodes.map(n => n.y);
-    const x0 = Math.min(...xs) - 70, x1 = Math.max(...xs) + 70, y0 = Math.min(...ys) - 60, y1 = Math.max(...ys) + 100;
+    const x0 = Math.min(...xs) - 70, x1 = Math.max(...xs) + 70, y0 = Math.min(...ys) - (layout.boxes.length ? 170 : 60), y1 = Math.max(...ys) + 100;
     const k = Math.min(r.width / Math.max(1, x1 - x0), r.height / Math.max(1, y1 - y0), 1.5);
     vp = { k, x: (r.width - (x1 - x0) * k) / 2 - x0 * k, y: (r.height - (y1 - y0) * k) / 2 - y0 * k };
   };
@@ -352,7 +333,7 @@ NODE.pages.topology = async v => {
     tp.style.top = Math.max(8, y) + "px";
   };
   const showNodeTip = (n, e) => {
-    const tp = tipEl(), B = by(); if (!tp || !n) return;
+    const tp = tipEl(), B = by(); if (!tp || !n || n.id === sel) return;
     const nLinks = data.links.filter(l => l.a === n.id || l.b === n.id);
     const fmt = (val, suf = "") => val == null ? "-" : `${num(val, val < 10 ? 1 : 0)}${suf}`;
     tp.innerHTML = html`
@@ -420,7 +401,7 @@ NODE.pages.topology = async v => {
     side.innerHTML = html`
       <div class="row"><h3 style="margin:0">${s.name}</h3><button class="btn sm right" data-x>${ic("close")}</button></div>
       <div class="row" style="margin:8px 0">${chip(s.status)}${score(s.health)}</div>
-      <div class="sm mute">${s.ip} · ${s.vendor} ${s.model}<br>${s.site} · ${t("role_" + s.role)}${s.root ? " · " + t("root") : ""}<br>
+      <div class="sm mute">${s.ip} · ${(s.model || "").toLowerCase().startsWith((s.vendor || "").toLowerCase()) ? s.model : `${s.vendor} ${s.model}`}<br>${s.site} · ${t("role_" + s.role)}${s.root ? " · " + t("root") : ""}<br>
         ${t("Ports")}: ${s.ports_total ? `${s.ports_up}/${s.ports_total} UP` : "-"} · ${t("Links")}: ${nLinks.length}
         ${s.cpu != null || s.mem != null || s.ping_ms != null ? html`<br>CPU ${s.cpu != null ? Math.round(s.cpu) + "%" : "-"} · RAM ${s.mem != null ? Math.round(s.mem) + "%" : "-"} · ${s.ping_ms != null ? num(s.ping_ms, 1) + " ms" : "-"}` : ""}
         ${spof.has(s.id) ? html`<br><span style="color:var(--amber)">${t("Single point of failure")}</span>` : ""}
@@ -435,16 +416,13 @@ NODE.pages.topology = async v => {
       </div>
       ${nLinks.length ? nLinks.map(l => {
         const o = B[l.a === s.id ? l.b : l.a];
-        const { srcDev, dstDev, swapped } = orientTopoLink(l, B[l.a], B[l.b], null, null, false);
-        const sp = swapped ? l.b_port : l.a_port;
-        const dp = swapped ? l.a_port : l.b_port;
-        const badge = linkBadgeText(l);
+        const [me, it] = l.a === s.id ? ["a", "b"] : ["b", "a"], badge = linkBadgeText(l), my = l[me + "_if"] || {}, m = portMode(my).text;
         return html`<div class="topo-nb-row">
           <div>
             <i class="topo-nb-dot" style="background:${linkColor(l)}"></i>
-            <a href="#" data-sel="${o.id}"><b>${srcDev?.name || "?"} → ${dstDev?.name || "?"}</b></a>
+            <a href="#" data-sel="${o.id}"><b>${o.name}</b></a>
             ${badge ? html`<span class="topo-nb-tag" style="border-color:${linkColor(l)};color:${linkColor(l)}">${badge}</span>` : ""}
-            <div class="sm mute">${sp || dp ? html`<span class="mono">${shortPort(sp) || "?"} → ${shortPort(dp) || "?"}</span>` : t("Port not known")}${l.util ? ` · ${Math.round(l.util)}%` : ""}</div>${(() => { const m = portMode((l.a === s.id ? l.a_if : l.b_if) || {}); return m.text ? html`<div class="sm">${m.text}</div>` : "" })()}${l.issues?.length ? html`<div class="sm" style="color:var(--amber)">${l.issues.map(linkIssue).join("; ")}</div>` : ""}
+            <div class="sm mute">${l.a_port || l.b_port ? html`<span class="mono">${shortPort(l[me + "_port"]) || "?"} → ${shortPort(l[it + "_port"]) || "?"}</span>` : t("Port not known")}${l.util ? ` · ${Math.round(l.util)}%` : ""}</div>${m || my.addrs?.length ? html`<div class="sm">${[m, ...(my.addrs || [])].filter(Boolean).join(" · ")}</div>` : ""}${l.issues?.length ? html`<div class="sm" style="color:var(--amber)">${l.issues.map(linkIssue).join("; ")}</div>` : ""}
           </div>
           <button class="btn sm" data-edlk="${l.id}">${t("Ports")}</button>
         </div>`;
@@ -545,7 +523,7 @@ NODE.pages.topology = async v => {
         hideTip();
         $$(".tm-lk", host).forEach(g => g.classList.remove("hov-lit", "hov-dim"));
       });
-      el.addEventListener("click", e => { e.stopPropagation(); sel = sel === id ? null : id; renderAll() });
+      el.addEventListener("click", e => { e.stopPropagation(); hideTip(); sel = sel === id ? null : id; renderAll() });
     });
     $$("[tabindex]", host).forEach(el => el.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); el.dispatchEvent(new MouseEvent("click", { bubbles: true })) } });
     $$("[data-lk]", host).forEach(el => {
@@ -566,9 +544,9 @@ NODE.pages.topology = async v => {
       const c = linkColor(l), badge = linkBadgeText(l);
       const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
       const bw = badge ? Math.max(42, badge.length * 6.4 + 14) : 0;
-      return `<g class="topo-lk-g ${l.up ? "up" : "dn"}" data-lk="${l.id}">
-        <line class="topo-lk-flow ${l.up ? "" : "dn"}" x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="${c}"/>
-        <line class="topo-lk-hit" x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}"/>
+      const d = Math.abs(b.y - a.y) > 40 ? `M${a.x} ${a.y}C${a.x} ${my} ${b.x} ${my} ${b.x} ${b.y}` : `M${a.x} ${a.y}Q${mx} ${my + Math.min(60, Math.abs(b.x - a.x) * .2)} ${b.x} ${b.y}`, lit = sel != null && (l.a === sel || l.b === sel);
+      return `<g class="tm-lk ${l.up ? "" : "dn"} ${lit ? "lit" : ""} ${sel != null && !lit ? "dim" : ""}" data-lk="${l.id}" style="color:${c}">
+        <path class="tm-ln" d="${d}" stroke-width="2"/><path class="tm-fl" d="${d}"/><path class="tm-hit" d="${d}"/>
         ${badge ? `<g class="topo-lk-pill" transform="translate(${mx.toFixed(1)} ${my.toFixed(1)})"><rect x="${(-bw / 2).toFixed(1)}" y="-9" width="${bw.toFixed(1)}" height="18" rx="5" stroke="${c}"/><text y="3.2" text-anchor="middle" fill="${c}">${esc(badge)}</text></g>` : ""}
       </g>`;
     }).join("");
@@ -578,13 +556,14 @@ NODE.pages.topology = async v => {
     const rank = n => n.id === sel ? 0 : n.status === "down" ? 1 : n.alerts ? 2 : n.root ? 3 : 4;
     [...data.nodes].sort((a, b) => rank(a) - rank(b)).forEach(n => {
       const w = n.name.length * 3.5 + 4, y = (n.y + rad(n)) * k + 3, r = [n.x * k - w, y, n.x * k + w, y + (ip ? 27 : 14), n.id];
+      if (rank(n) > 1 && k < .5) return; // from far away only the site names and what is wrong
       if (rank(n) > 1 && taken.some(o => o[4] !== n.id && r[0] < o[2] && r[2] > o[0] && r[1] < o[3] && r[3] > o[1])) return;
       taken.push([...r.slice(0, 4), -1]); shown.add(n.id);
     });
     const ns = data.nodes.map(n => {
       const c = stCol(n.status), r = n.root ? 26 : 22;
       return `<g class="nd ${sel === n.id ? "sel" : ""}" data-n="${n.id}" transform="translate(${n.x} ${n.y})" style="cursor:pointer">
-        <circle class="ring" r="${r}" stroke="${c}"/>
+        <circle class="ring" r="${r}" stroke="${c}"/><circle r="${r}" fill="${c}" opacity=".13"/>
         ${spof.has(n.id) ? `<circle r="${r + 5}" fill="none" stroke="var(--amber)" stroke-dasharray="2 4" opacity=".85"/>` : ""}
         <g transform="translate(-9 -9) scale(.75)"><path class="ic" d="${topoDeviceIcon(n)}"/></g>
         <g class="nl ${shown.has(n.id) ? "" : "off"}"><text y="${r + 14 / k}" text-anchor="middle" style="font-weight:600;font-size:${11 / k}px">${esc(n.name)}</text>
@@ -593,7 +572,7 @@ NODE.pages.topology = async v => {
       </g>`;
     }).join("");
     $("#vp", v).setAttribute("transform", `translate(${vp.x} ${vp.y}) scale(${vp.k})`);
-    $("#vp", v).innerHTML = (layout.boxes || []).map(b => `<g><rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="12" fill="var(--bg3)" stroke="var(--line)"/><text x="${b.x + 12}" y="${b.y + 22}" style="fill:var(--mute);font-size:13px;font-weight:600">${esc(b.site)}</text></g>`).join("") + ls + un + ns;
+    $("#vp", v).innerHTML = (layout.boxes || []).map(b => `<g><rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="22" fill="var(--bg3)" fill-opacity=".45" stroke="var(--line)"/><text x="${b.x + 4}" y="${b.y - 7 / k}" style="fill:var(--ink);font-size:${11.5 / k}px;font-weight:600">${esc(topoCut(b.site, b.w * k - 4, "600 11.5px"))}</text></g>`).join("") + ls + un + ns;
     $$("[data-n]", $("#vp", v)).forEach(el => {
       const id = +el.dataset.n;
       el.addEventListener("mouseenter", e => showNodeTip(B[id], e));
@@ -642,9 +621,6 @@ NODE.pages.topology = async v => {
           <button class="btn sm" id="zo" title="${t("Zoom out")}" aria-label="${t("Zoom out")}"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
           <button class="btn sm" id="zf" title="${t("Fit to screen")}" aria-label="${t("Fit to screen")}">${ic("fit")}</button>
         </div>
-        <div class="leg">
-          <span><i style="background:var(--green)"></i>${t("Up")}</span><span><i style="background:var(--amber)"></i>${t("80% used or more")}</span><span><i style="background:var(--red)"></i>${t("Down or full")}</span>
-        </div>
       </div>
       <div class="side topo-side hide" id="side"></div>
     </div>
@@ -665,7 +641,7 @@ NODE.pages.topology = async v => {
   $("#tl", v).addEventListener("click", () => { if (sel != null) { sel = null; renderAll() } });
   const zoom = (f, cx, cy) => { const el = $("#tp", v).getBoundingClientRect(); cx = cx ?? el.width / 2; cy = cy ?? el.height / 2; const k = Math.max(.15, Math.min(4, vp.k * f)); vp.x = cx - (cx - vp.x) * k / vp.k; vp.y = cy - (cy - vp.y) * k / vp.k; vp.k = k; drawGraph() };
   $("#zi", v).onclick = () => zoom(1.3); $("#zo", v).onclick = () => zoom(1 / 1.3); $("#zf", v).onclick = () => { fit(); drawGraph() };
-  $("#rl", v).onclick = () => { layout(data.nodes, data.links, Math.max(760, $("#tp", v).clientWidth), Math.max(500, $("#tp", v).clientHeight)); data.unmanaged.forEach((u, i) => { const p = by()[u.device_id]; if (p) { u.x = p.x + 68 + (i % 3) * 24; u.y = p.y + 92 } }); fit(); drawGraph() };
+  $("#rl", v).onclick = () => { layout(data.nodes, data.links); data.unmanaged.forEach((u, i) => { const p = by()[u.device_id]; if (p) { u.x = p.x + 68 + (i % 3) * 24; u.y = p.y + 92 } }); fit(); drawGraph() };
   let rdTimer = null;
   const stopRd = () => {
     if (rdTimer) { clearInterval(rdTimer); rdTimer = null }

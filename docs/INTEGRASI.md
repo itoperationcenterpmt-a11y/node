@@ -77,10 +77,10 @@ Admin > Integrations > External Data Sources > Add data source. NODE hanya memba
 
 | Produk | Alamat | Kunci |
 |---|---|---|
-| Vision One | alamat API sesuai region, mis. `https://api.sg.xdr.trendmicro.com` | API key dari Administration > API Keys, dengan role yang boleh melihat endpoint dan alert Workbench |
+| Vision One | pilih region yang sama dengan console Anda, mis. Singapore (`https://api.sg.xdr.trendmicro.com`) | API key dari Administration > API Keys, dengan role yang hanya boleh melihat Endpoint Inventory dan Workbench. Kunci punya masa berlaku; catat tanggalnya |
 | Apex Central | alamat server Anda, mis. `https://apexcentral.contoh.local` | Application ID dan API key dari Administration > Settings > Automation API Access Settings |
 
-Tekan **Test**, lalu **Run now**. Vision One memberi status agent, versi, dan alert. Apex Central memberi daftar agent yang terdaftar tanpa status pelaporan, jadi statusnya tertulis *Registered*. Alert baru masuk ke Event Logs dengan jenis `trendmicro`; alert yang lebih tua dari satu hari pada penarikan pertama hanya tampil di Endpoint Protection. Komputer dicocokkan ke cabang lewat IP dan subnet di IPAM.
+Jalan pintasnya ada di Security > Endpoint Protection > **Connect Vision One**. Tekan **Test**, lalu **Run now**. **Test** memeriksa endpoint dan alert satu per satu, jadi terlihat izin mana yang belum diberikan. Vision One memberi status agent, versi, dan alert. Apex Central memberi daftar agent yang terdaftar tanpa status pelaporan, jadi statusnya tertulis *Registered*. Alert baru masuk ke Event Logs dengan jenis `trendmicro`; alert yang lebih tua dari satu hari pada penarikan pertama hanya tampil di Endpoint Protection. Komputer dicocokkan ke cabang lewat IP dan subnet di IPAM.
 
 ## CORS
 

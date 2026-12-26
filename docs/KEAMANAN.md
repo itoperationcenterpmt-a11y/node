@@ -10,6 +10,8 @@ Kredensial SNMP dan SSH, rahasia channel notifikasi (password SMTP, header Autho
 
 Berkas backup tidak lagi memuat kunci enkripsi, jadi backup yang bocor tidak bisa dibuka sendirian. Simpan `SECRET_KEY` (atau `data/secret.key`) terpisah dan aman; memulihkan backup di mesin baru butuh kunci yang sama. Pakai `SECRET_KEY` acak minimal 32 karakter.
 
+Membuka data dari server lain (`POST /api/admin/unlock`) hanya untuk admin semua site. Kunci lama dikirim lewat koneksi yang sama dengan login, jadi lakukan lewat HTTPS atau dari server itu sendiri. Yang tercatat di audit log hanya jumlah data yang terbuka, bukan kuncinya.
+
 Menu yang dicentang pada sebuah peran juga diperiksa di server, bukan hanya disembunyikan di tampilan. Kode 2FA hanya berlaku satu kali. Admin aktif terakhir tidak bisa dinonaktifkan atau diturunkan. Pada login SSO, akun admin dan akun ber-2FA tidak ditautkan otomatis.
 
 Peran yang dibatasi satu site (`scope = own`) hanya bisa mengakses perangkat, metrik, konfigurasi, compliance, maintenance, interface, CMDB, laporan, feed, terminal, dan perintah di site miliknya sendiri. Hasil push konfigurasi hanya terlihat oleh operator. Mengganti password mengakhiri semua sesi lama pengguna itu, dan `logout` mencabut cookie sesi di sisi server serta memutus sesi RDP/VNC aktif di browser. Respons membawa header CSP ketat, `X-Frame-Options`, `Permissions-Policy`, `HSTS` (saat `COOKIE_SECURE=true`), dan `nosniff`; dokumentasi API interaktif mati kecuali `ENABLE_API_DOCS=true`.

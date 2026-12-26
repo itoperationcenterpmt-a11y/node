@@ -299,10 +299,9 @@ NODE.ifCard = async (el, d) => {
   const readAt = () => rows.map(r => r.port_at).filter(Boolean).sort().at(-1);
   const draw = async () => {
     const q = st.q.toLowerCase(), l = rows.filter(r => (st.show === "all" || (st.show === "flagged" ? r.flagged : r.oper_up)) && (!q || (r.name + " " + r.alias + " " + r.purpose + " " + portMode(r).text + " " + (r.addrs || []).join(" ")).toLowerCase().includes(q)));
-    const hasIp = l.some(r => r.addrs?.length), hasMode = l.some(r => portMode(r).text);
-    el.innerHTML = html`<div class="card" style="margin-top:14px"><div class="hd"><h3>${t("Interfaces")}</h3><span class="mute sm">${rows.filter(r => r.flagged).length} ${t("flagged")} · ${rows.length} ${t("ports")}${readAt() ? html` · ${t("IP and VLAN read")} ${ago(readAt())}` : ""}</span>${op ? html`<button class="btn sm" id="iread">${ic("refresh")}${t("Read ports")}</button>` : ""}
+        el.innerHTML = html`<div class="card" style="margin-top:14px"><div class="hd"><h3>${t("Interfaces")}</h3><span class="mute sm">${rows.filter(r => r.flagged).length} ${t("flagged")} · ${rows.length} ${t("ports")}${readAt() ? html` · ${t("IP and VLAN read")} ${ago(readAt())}` : ""}</span>${op ? html`<button class="btn sm" id="iread">${ic("refresh")}${t("Read ports")}</button>` : ""}
         <div class="seg right">${[["faceplate", t("Faceplate")], ["matrix", t("Port matrix")], ["table", t("Table")]].map(([k, l2]) => html`<label><input type="radio" name="ivw" value="${k}" ${st.view === k ? "checked" : ""}><i>${l2}</i></label>`)}</div></div>
-      ${st.view === "faceplate" ? html`<div id="fpHost"></div>` : html`
+      <div id="ipn"></div>${st.view === "faceplate" ? html`<div id="fpHost"></div>` : html`
       <div class="bar"><input id="iq" placeholder="${t("Find a port or description")}" value="${st.q}" style="max-width:260px"><div class="seg">${[["flagged", t("Flagged")], ["up", t("Up")], ["all", t("All")]].map(([k, l2]) => html`<label><input type="radio" name="ish" value="${k}" ${st.show === k ? "checked" : ""}><i>${l2}</i></label>`)}</div>
         <span class="mute sm">${l.length} ${t("shown")}</span></div>
       ${op && st.view === "table" ? selbar(html`<button class="btn sm" data-fl="1">${t("Flag for monitoring")}…</button><button class="btn sm" data-fl="0">${t("Unflag")}</button><button class="btn sm pri" id="ilive">Live Monitor</button>`) : ""}
@@ -310,17 +309,18 @@ NODE.ifCard = async (el, d) => {
         <div class="ph"><i class="led"></i><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${r.flagged ? "★ " : ""}${r.name}</span></div>
         <div class="ps">${r.purpose || r.alias || (r.oper_up ? "Up" : "Down")}</div>
         <div class="ps mono">${r.bw_bps ? bps(r.bw_bps) : bps(r.speed_bps)}</div>${portMode(r).text || r.addrs?.length ? html`<div class="ps">${r.addrs?.length ? r.addrs[0] : portMode(r).text}</div>` : ""}</div>`)}</div>`
-      : html`<div class="tw" style="max-height:420px;overflow:auto"><table class="dtab"><thead><tr>${op ? html`<th class="chk"><input type="checkbox" class="allchk" aria-label="${t("Select all")}"></th>` : ""}<th>${t("Port")}</th><th>${t("Status")}</th><th class="c2">${t("Speed")}</th>${hasIp ? html`<th>${t("IP address")}</th>` : ""}${hasMode ? html`<th>${t("Port type")}</th>` : ""}<th>${t("Description")}</th><th></th></tr></thead><tbody>
+      : html`<div class="tw" style="max-height:420px;overflow:auto"><table class="dtab"><thead><tr>${op ? html`<th class="chk"><input type="checkbox" class="allchk" aria-label="${t("Select all")}"></th>` : ""}<th>${t("Port")}</th><th>${t("Status")}</th><th class="c2">${t("Speed")}</th><th>${t("IP address")}</th><th>${t("Port type")}</th><th>${t("Description")}</th><th></th></tr></thead><tbody>
       ${l.map(r => html`<tr>${op ? html`<td class="chk"><input type="checkbox" class="rowchk" value="${r.id}" aria-label="${r.name}"></td>` : ""}<td><b>${r.flagged ? "★ " : ""}${r.name}</b></td><td>${chip(r.oper_up ? "up" : "down")}</td><td class="c2">${r.bw_bps ? bps(r.bw_bps) + " " + t("committed") : bps(r.speed_bps)}</td>
-        ${hasIp ? html`<td class="mono sm">${(r.addrs || []).join(", ")}</td>` : ""}${hasMode ? html`<td class="pmode"><b>${portMode(r).type}</b><div class="mute sm">${portMode(r).vlan}</div></td>` : ""}
+        <td class="mono sm">${(r.addrs || []).join(", ") || "–"}</td><td class="pmode"><b>${portMode(r).type || "–"}</b><div class="mute sm">${portMode(r).vlan}</div></td>
         <td>${r.purpose ? html`<b>${r.purpose}</b>` : r.alias}${r.purpose && r.alias && r.purpose !== r.alias ? html`<div class="mute sm">${r.alias}</div>` : ""}</td><td class="nowrap">${r.flagged ? html`<button class="btn sm" data-g="${r.id}">${t("Graph")}</button>${op ? html`<button class="btn sm" data-ed="${r.id}">${t("Edit")}</button>` : ""}` : ""}</td></tr>`)}</tbody></table></div>`}
       ${l.length ? "" : html`<div class="empty">${st.show === "flagged" ? t("Nothing flagged yet. Show All or Up, tick the ports that carry an ISP link or other crucial traffic, then Flag.") : t("No ports match")}</div>`}`}</div>`.s;
     $$("[name=ivw]", el).forEach(r => r.onchange = () => { st.view = r.value; draw() });
     $("#iread", el)?.addEventListener("click", async e => {
       e.target.closest("button").disabled = true;
-      try { const x = await post(`/devices/${d.id}/ports/read`); toast(`${t("Ports read")}: ${x.read}/${x.ports}${x.detail ? " · " + x.detail : ""}`); await reload() } catch (er) { fail(er); draw() }
+      try { const x = await post(`/devices/${d.id}/ports/read`); toast(`${t("Ports read")}: ${x.ips} IP, ${x.vlans} ${t("ports with VLAN")}${x.snmp ? "" : " · " + t("from the configuration backup")}${x.detail ? " · " + x.detail : ""}`); await reload() } catch (er) { fail(er); draw() }
     });
     const reload = async () => { rows = await api(`/devices/${d.id}/interfaces`); ui = null; draw() };
+    NODE.portNote($("#ipn", el), { device: d.id, done: reload });
     if (st.view === "faceplate") {
       await NODE.faceplate($("#fpHost", el), d.id, { onChanged: reload });
       return;
@@ -456,21 +456,23 @@ NODE.pages.ifaces = async v => {
   const st = NODE.F.ifaces ||= { sort: "site" };
   const draw = async () => {
     const hours = Math.max(1, Math.ceil(NODE.range / 60)), rows = (await api("/interfaces?hours=" + hours)).filter(r => !S.site || r.site === S.site), q = (st.q || "").toLowerCase();
-    const F = [{ k: "q", label: t("Device, port or purpose"), type: "text" }, { k: "site", label: t("Site"), type: "select", opts: siteOpts(rows) },
+    const F = [{ k: "q", label: t("Device, port, IP, VLAN or purpose"), type: "text" }, { k: "site", label: t("Site"), type: "select", opts: siteOpts(rows) },
       { k: "sort", label: t("Order"), type: "seg", opts: [["site", t("By site")], ["busy", t("Busiest first")], ["quiet", t("Quietest first")]] }];
-    const l = rows.filter(r => (!st.site || r.site === st.site) && (!q || (r.device + " " + r.name + " " + r.purpose + " " + r.alias).toLowerCase().includes(q)));
+    const l = rows.filter(r => (!st.site || r.site === st.site) && (!q || [r.device, r.name, r.purpose, r.alias, portMode(r).text, ...(r.addrs || [])].join(" ").toLowerCase().includes(q)));
     const peak = r => Math.max(r.in_p95 || 0, r.out_p95 || 0); if (st.sort === "busy") l.sort((a, b) => peak(b) - peak(a)); else if (st.sort === "quiet") l.sort((a, b) => peak(a) - peak(b));
     const d1 = new Date(), d0 = new Date(d1 - NODE.range * 60000), day = x => x.toISOString().slice(0, 10);
     v.innerHTML = html`${intro(t("Interfaces: the ports you flagged (ISP links, B2B connections, uplinks) with inbound and outbound bandwidth against the bandwidth you buy. Flag ports on the device page, Interfaces card, and enter the committed bandwidth there."))}<div class="bar"><span class="mute sm">${l.length} ${t("flagged ports")} · ${t("figures cover the last")} ${hours < 48 ? hours + " h" : Math.round(hours / 24) + " d"}</span>
         <button class="btn sm pri right" id="flive">Live Monitor</button>
-        <a class="btn sm" href="/api/reports/interfaces?date_from=${day(d0)}&date_to=${day(d1)}&format=csv" download>${t("Download bandwidth report (CSV)")}</a></div>
-      ${fpanel(st, F)}
-      <div class="tw"><table class="dtab" id="iftab"><thead><tr><th class="chk"><input type="checkbox" class="allchk" aria-label="${t("Select all")}"></th><th>${t("Site")}</th><th>${t("Device")} · ${t("Port")}</th><th>${t("Purpose")}</th><th class="c2">${t("Committed")}</th><th>${t("In now")}</th><th>${t("Out now")}</th><th class="c2">${t("In 95th")}</th><th class="c2">${t("Out 95th")}</th><th>${t("Used at peak")}</th></tr></thead><tbody>
-      ${l.map(r => html`<tr class="click" data-i="${r.id}"><td class="chk"><input type="checkbox" class="rowchk" value="${r.id}" aria-label="${r.name}"></td><td>${r.site}</td><td><a href="#/device/${r.device_id}"><b>${r.device}</b></a><div class="mute sm">${r.name} ${r.oper_up ? "" : chip("down")}</div></td><td>${r.purpose || r.alias}</td><td class="c2">${bps(r.limit_bps)}</td><td class="mono">${bps(r.in_now)}</td><td class="mono">${bps(r.out_now)}</td><td class="mono c2">${bps(r.in_p95)}</td><td class="mono c2">${bps(r.out_p95)}</td><td style="min-width:110px">${meter(r.util_max, 70, 90)}</td></tr>`)}</tbody></table></div>
+        ${canOp() ? html`<button class="btn sm" id="frd">${ic("refresh")}${t("Read all ports")}</button>` : ""}<a class="btn sm" href="/api/reports/interfaces?date_from=${day(d0)}&date_to=${day(d1)}&format=csv" download>${t("Download bandwidth report (CSV)")}</a></div>
+      <div id="ipn"></div>${fpanel(st, F)}
+      <div class="tw"><table class="dtab" id="iftab"><thead><tr><th class="chk"><input type="checkbox" class="allchk" aria-label="${t("Select all")}"></th><th>${t("Site")}</th><th>${t("Device")} · ${t("Port")}</th><th>${t("Purpose")}</th><th>IP / VLAN</th><th class="c2">${t("Committed")}</th><th>${t("In now")}</th><th>${t("Out now")}</th><th class="c2">${t("95th, in / out")}</th><th>${t("Used at peak")}</th></tr></thead><tbody>
+      ${l.map(r => html`<tr class="click" data-i="${r.id}"><td class="chk"><input type="checkbox" class="rowchk" value="${r.id}" aria-label="${r.name}"></td><td>${r.site}</td><td><a href="#/device/${r.device_id}"><b>${r.device}</b></a><div class="mute sm">${r.name} ${r.oper_up ? "" : chip("down")}</div></td><td>${r.purpose || r.alias}</td><td class="pmode">${r.addrs?.length ? html`<b class="mono">${r.addrs.join(", ")}</b>` : ""}${portMode(r).text ? html`<div class="${r.addrs?.length ? "mute sm" : ""}">${portMode(r).type}</div><div class="mute sm">${portMode(r).vlan}</div>` : r.addrs?.length ? "" : "–"}</td><td class="c2">${bps(r.limit_bps)}</td><td class="mono">${bps(r.in_now)}</td><td class="mono">${bps(r.out_now)}</td><td class="mono c2 nowrap">${bps(r.in_p95)} / ${bps(r.out_p95)}</td><td style="min-width:110px">${meter(r.util_max, 70, 90)}</td></tr>`)}</tbody></table></div>
       ${l.length ? "" : html`<div class="empty">${rows.length ? t("No ports match") : t("No port is flagged yet. Open a device, tick the ports that carry an ISP link, a B2B connection or an uplink, and press Flag for monitoring.")}</div>`}`.s;
     const ui = selUI(v);
     $$("[data-i]", v).forEach(r => r.onclick = e => { if (!e.target.closest("a,input,.chk")) NODE.ifGraph(+r.dataset.i) });
     NODE.enhanceTable($("#iftab", v), { id: "ifaces", columns: true, pageSize: 50 });
+    NODE.portNote($("#ipn", v), { done: draw });
+    $("#frd", v)?.addEventListener("click", e => NODE.readPorts(e.currentTarget, draw));
     $("#flive", v).onclick = () => { const ids = ui.pick(); if (!ids.length) return toast(t("Tick 1 to 4 ports first"), true); NODE.liveTraffic(ids) };
     fbind(v, st, F, draw);
   };
@@ -508,5 +510,5 @@ Object.assign(NODE.ID, { "committed": "komitmen", "Committed bandwidth (Mbit/s)"
   "port speed; set the real bandwidth with Edit": "kecepatan port; isi bandwidth sebenarnya dengan Edit", "Port speed": "Kecepatan port", "Site (for the on-duty widget)": "Lokasi (untuk widget bertugas)",
   "History and graphs are kept for flagged ports. Percentages are calculated against the committed bandwidth, not the port speed.": "Riwayat dan grafik disimpan untuk port yang ditandai. Persentase dihitung terhadap bandwidth komitmen, bukan kecepatan port.",
   "Leave the bandwidth empty to keep what is set, 0 to fall back to the port speed.": "Kosongkan untuk mempertahankan nilai sekarang, 0 untuk kembali ke kecepatan port." });
-Object.assign(NODE.ID, { "all": "semua", "Routed (IP)": "Routed (IP)", "VLAN interface": "Interface VLAN", "Member of": "Anggota", "native": "native", "allowed": "allowed", "IP and VLAN are not read yet. Press Read ports on the device page.": "IP dan VLAN belum dibaca. Tekan Baca port di halaman perangkat.", "Forget login": "Lupakan login", "Read ports": "Baca port", "Ports read": "Port terbaca", "IP and VLAN read": "IP dan VLAN dibaca",
+Object.assign(NODE.ID, { "all": "semua", "Routed (IP)": "Routed (IP)", "VLAN interface": "Interface VLAN", "Member of": "Anggota", "native": "native", "allowed": "allowed", "IP and VLAN are not read yet. Press Read ports on the device page.": "IP dan VLAN belum dibaca. Tekan Baca port di halaman perangkat.", "Forget login": "Lupakan login", "95th, in / out": "Persentil 95, masuk / keluar", "from the configuration backup": "dari backup konfigurasi", "Device, port, IP, VLAN or purpose": "Perangkat, port, IP, VLAN, atau kegunaan", "Read ports": "Baca port", "Ports read": "Port terbaca", "IP and VLAN read": "IP dan VLAN dibaca",
   "devices up": "perangkat aktif", "Links up": "Link aktif", "Ports known": "Port diketahui", "with settings that do not match": "dengan setelan tidak cocok", "80% used or more": "Terpakai 80% atau lebih", "Down or full": "Putus atau penuh", "10 Gbps or more": "10 Gbps atau lebih", "port found by NODE, not yet confirmed": "port hasil temuan NODE, belum dipastikan", "Click to compare both ports": "Klik untuk membandingkan kedua port", "Port not known": "Port belum diketahui" });
