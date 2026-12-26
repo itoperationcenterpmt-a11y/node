@@ -30,12 +30,44 @@ def own(u) -> str:
     return (u.get("site") or "-none-") if u.get("scope") == "own" else ""
 
 
+PORT_COLS = "addrs,vlan_mode,pvid,vlans,lag,port_at"
+
+
+def with_vlan_names(ports, site):
+    """Name the port VLAN from IPAM: the site's own entry first, then the one for all sites."""
+    names = {r["vlan_id"]: r["name"] for r in db.q("SELECT vlan_id, name FROM vlans WHERE site IN (%s,'') ORDER BY site", (site,))}
+    for p in ports:
+        p["vlan_name"] = names.get(p["pvid"], "")
+    return ports
+
+
+@router.post("/devices/{did}/ports/read")
+def read_ports(did: int, request: Request, u=O):
+    """Read IP addresses, VLANs and aggregates of every port now."""
+    d = db.q1("SELECT * FROM devices WHERE id=%s", (did,))
+    if not d or (own(u) and d["site"] != own(u)):
+        raise HTTPException(404, "Unknown device")
+    from . import poller, portinfo, snmp
+    err = ""
+    try:
+        c = poller.cred(d["snmp_cred"])
+        if c:
+            snmp.get(d["ip"], c, ["1.3.6.1.2.1.1.3.0"], timeout=8)
+    except snmp.SnmpError as e:
+        c, err = None, str(e)
+    r = portinfo.refresh(d, c)
+    audit(request, "device.ports.read", d["name"], f"ports={r['read']}/{r['ports']} snmp={'yes' if c else 'no'}")
+    if not c and not r["config"]:
+        raise HTTPException(409, err or "This device has no SNMP login and no readable configuration backup")
+    return {**r, "snmp": bool(c), "detail": err}
+
+
 @router.get("/devices/{did}/interfaces")
 def of_device(did: int, u=R):
     d = db.q1("SELECT site FROM devices WHERE id=%s", (did,))
     if not d or (own(u) and d["site"] != own(u)):
         raise HTTPException(404, "Unknown device")
-    return db.q("SELECT id,if_index,name,alias,purpose,speed_bps,bw_bps,oper_up,admin_up,flagged FROM interfaces WHERE device_id=%s ORDER BY if_index", (did,))
+    return with_vlan_names(db.q(f"SELECT id,if_index,name,alias,purpose,speed_bps,bw_bps,oper_up,admin_up,flagged,mac,{PORT_COLS} FROM interfaces WHERE device_id=%s ORDER BY if_index", (did,)), d["site"])
 
 
 _LOGICAL_RE = re.compile(r"(^vlan|^in?lo(opback)?|^null|^register-?tun|^tun(nel)?|^ae\d|^po(rt-?channel)?|^lag|^bond|^bridge|^br[-.]|^bvi|^irb|^veth|^docker|^wg\d|^ppp|^gre|^sit|^dummy|^mgmt|^aux|^console|^stack|^cpu|^inband|\.\d+$)", re.I)
@@ -60,7 +92,7 @@ def faceplate(did: int, u=R):
     pers = mine.any_personal_ssh(u["id"], u.get("session_epoch", 1), did) if (u.get("via") == "session" and u.get("id")) else None
     has_personal_ssh = bool(pers)
     has_ssh = has_personal_ssh or has_ro_ssh
-    ports = db.q("SELECT id,if_index,name,descr,alias,purpose,speed_bps,bw_bps,mac,oper_up,admin_up,flagged FROM interfaces WHERE device_id=%s ORDER BY if_index", (did,))
+    ports = with_vlan_names(db.q(f"SELECT id,if_index,name,descr,alias,purpose,speed_bps,bw_bps,mac,oper_up,admin_up,flagged,{PORT_COLS} FROM interfaces WHERE device_id=%s ORDER BY if_index", (did,)), d["site"])
     links = db.q("""SELECT l.a_dev, l.a_port, l.b_dev, l.b_port, a.name aname, b.name bname
                     FROM links l JOIN devices a ON a.id=l.a_dev JOIN devices b ON b.id=l.b_dev
                     WHERE l.a_dev=%s OR l.b_dev=%s""", (did, did))

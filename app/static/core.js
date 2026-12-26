@@ -150,15 +150,15 @@ function dialGauge(v, label, o = {}) {
   const col = pct == null ? "var(--mute)" : v >= c ? "var(--red)" : v >= w ? "var(--amber)" : "var(--green)";
   const ang = pct == null ? a0 : a0 + pct * sweep;
   const tip = pt(ang), np = [cx + (r - 16) * Math.cos(ang * Math.PI / 180), cy + (r - 16) * Math.sin(ang * Math.PI / 180)];
-  const txt = v == null ? "-" : (unit === "%" ? Math.round(v) + "%" : num(v, v < 10 ? 1 : 0) + (unit ? " " + unit : ""));
+  const txt = v == null ? t("No data") : (unit === "%" ? Math.round(v) + "%" : num(v, v < 10 ? 1 : 0) + (unit ? " " + unit : ""));
   return html`<div class="dial"><svg viewBox="0 0 200 132">
     <path d="${arc(0, 1)}" fill="none" stroke="var(--bg3)" stroke-width="14" stroke-linecap="round"/>
-    <path d="${arc(0, Math.min(1, w / max))}" fill="none" stroke="color-mix(in srgb,var(--green) 26%,transparent)" stroke-width="14" stroke-linecap="round"/>
+    ${pct == null ? "" : html`<path d="${arc(0, Math.min(1, w / max))}" fill="none" stroke="color-mix(in srgb,var(--green) 26%,transparent)" stroke-width="14" stroke-linecap="round"/>
     <path d="${arc(Math.min(1, w / max), Math.min(1, c / max))}" fill="none" stroke="color-mix(in srgb,var(--amber) 30%,transparent)" stroke-width="14"/>
-    <path d="${arc(Math.min(1, c / max), 1)}" fill="none" stroke="color-mix(in srgb,var(--red) 32%,transparent)" stroke-width="14" stroke-linecap="round"/>
+    <path d="${arc(Math.min(1, c / max), 1)}" fill="none" stroke="color-mix(in srgb,var(--red) 32%,transparent)" stroke-width="14" stroke-linecap="round"/>`}
     ${pct != null && pct > 0 ? html`<path d="${arc(0, pct)}" fill="none" stroke="${col}" stroke-width="14" stroke-linecap="round"/>` : ""}
     ${pct != null ? html`<line x1="${cx}" y1="${cy}" x2="${np[0].toFixed(1)}" y2="${np[1].toFixed(1)}" stroke="var(--ink)" stroke-width="2.5" stroke-linecap="round"/><circle cx="${cx}" cy="${cy}" r="5" fill="var(--ink)"/>` : ""}
-    <text x="${cx}" y="128" text-anchor="middle" font-size="21" class="dval" style="fill:${col}">${txt}</text>
+    <text x="${cx}" y="128" text-anchor="middle" font-size="${v == null ? 15 : 21}" class="dval" style="fill:${col}">${txt}</text>
   </svg><div class="dlbl">${label}</div></div>`;
 }
 

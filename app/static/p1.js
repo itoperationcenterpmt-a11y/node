@@ -6,7 +6,7 @@ const siteQ = () => S.site ? "?site=" + encodeURIComponent(S.site) : "";
 function insightRow(i, compact) {
   const d = i.detail || {};
   return html`<div class="item"><span class="sev ${i.severity}"></span><div class="bd"><div class="ti">${d.code ? ax({ code: d.code, p: d.p }) : i.title}</div>
-    <div class="me">${i.device ? html`<a href="#/device/${i.device_id}">${i.device}</a> · ` : ""}${t("kind_" + i.kind)} · ${ago(i.last_seen)}</div>
+    ${i.device || i.kind || i.last_seen ? html`<div class="me">${i.device ? html`<a href="#/device/${i.device_id}">${i.device}</a> · ` : ""}${[i.kind ? t("kind_" + i.kind) : "", i.last_seen ? ago(i.last_seen) : ""].filter(Boolean).join(" · ")}</div>` : ""}
     ${compact ? "" : html`<div class="an"><div class="cause">${t("Confidence")}: ${Math.round((d.confidence || 0) * 100)}%</div>
       ${(d.evidence || []).length ? html`<h4>${t("Evidence")}</h4><ul>${d.evidence.map(e => html`<li>${ax(e)}</li>`)}</ul>` : ""}
       ${(d.actions || []).length ? html`<h4>${t("Suggested actions")}</h4><ul>${d.actions.map(e => html`<li>${ax(e)}</li>`)}</ul>` : ""}
@@ -252,10 +252,13 @@ NODE.ACT.addDev = () => deviceForm();
 NODE.ACT.scan = () => { location.hash = "#/discovery" };
 
 NODE.pages.device = async (v, r) => {
-  const id = +r.arg[0]; let key = "cpu", hrs = 24;
+  const id = +r.arg[0]; let key = "", hrs = 24;
+  const KEYS = { cpu: "CPU", mem: t("Memory"), ping_ms: t("Latency"), loss: t("Packet loss"), up: t("Availability") }, keyName = k => KEYS[k] || k.replace(/^if:(.+):(in|out|util)$/, (_, p, d) => `${shortPort(p)} · ${{ in: t("In"), out: t("Out"), util: t("Utilisation") }[d]}`);
   const draw = async () => {
-    const [d, keys, series, cpuS, memS, pingS, sensors, timeline, peers] = await Promise.all([
-      api("/devices/" + id), api(`/devices/${id}/metric-keys`),
+    const keys = (await api(`/devices/${id}/metric-keys`)).filter(k => !/^nic:|^if:.*:(err|disc)/.test(k)).sort((a, b) => (b in KEYS) - (a in KEYS) || a.localeCompare(b, undefined, { numeric: true }));
+    if (!keys.includes(key)) key = ["cpu", "ping_ms", "loss"].find(k => keys.includes(k)) || keys[0] || "ping_ms";
+    const [d, series, cpuS, memS, pingS, sensors, timeline, peers] = await Promise.all([
+      api("/devices/" + id),
       api(`/devices/${id}/metrics?key=${encodeURIComponent(key)}&hours=${hrs}`),
       api(`/devices/${id}/metrics?key=cpu&hours=1`), api(`/devices/${id}/metrics?key=mem&hours=1`), api(`/devices/${id}/metrics?key=ping_ms&hours=1`),
       api(`/devices/${id}/sensors`).catch(() => []),
@@ -281,12 +284,12 @@ NODE.pages.device = async (v, r) => {
         ${web ? html`<a href="${web}" target="_blank" rel="noopener">Web UI ↗</a>` : ""}
         ${S.user.role === "admin" ? html`<div class="sep"></div><button type="button" data-edit>${t("Edit")}</button><button type="button" data-del style="color:var(--red)">${t("Delete")}</button>` : ""}
       </div></div>` : ""}</div>
-    <div class="card"><div class="row"><h2>${d.name}</h2>${dstat(d)}${score(d.health)}<span class="mute">${t("cat_" + d.category)} · ${t("role_" + d.role)} · <span class="mono">${d.ip}</span>${d.vlan ? " · VLAN " + d.vlan : ""} · ${d.vendor} ${d.model} · ${d.site}</span></div>
-    <div class="grid g4" style="margin-top:14px"><div class="card">${NODE.dialGauge(cpu, "CPU", { max: 100, unit: "%", warn: 80, crit: 92 })}</div>
-      <div class="card">${NODE.dialGauge(mem, t("Memory"), { max: 100, unit: "%", warn: 85, crit: 95 })}</div>
+    <div class="card"><div class="row"><h2>${d.name}</h2>${dstat(d)}${score(d.health)}<span class="mute">${t("cat_" + d.category)} · ${t("role_" + d.role)} · <span class="mono">${d.ip}</span>${d.vlan ? " · VLAN " + d.vlan : ""} · ${[`${d.vendor || ""} ${d.model || ""}`.trim(), d.site].filter(Boolean).join(" · ")}</span></div>
+    <div class="grid g4" style="margin-top:14px">${cpu == null && mem == null ? html`<div class="card tile" style="grid-column:span 2"><span class="k">CPU · ${t("Memory")}</span><span class="s">${d.snmp_cred ? t("The device has not answered SNMP in the last hour, so there are no CPU and memory figures.") : t("CPU and memory need an SNMP login. Add one with Actions, Edit.")}</span></div>` : html`<div class="card">${NODE.dialGauge(cpu, "CPU", { max: 100, unit: "%", warn: 80, crit: 92 })}</div>
+      <div class="card">${NODE.dialGauge(mem, t("Memory"), { max: 100, unit: "%", warn: 85, crit: 95 })}</div>`}
       <div class="card">${NODE.dialGauge(ping, t("Latency"), { max: 200, unit: "ms", warn: 80, crit: 150 })}</div>
-      <div class="card tile"><span class="k">${t("Uptime")}</span><span class="v" style="font-size:calc(22px*var(--fs))">${d.uptime_s ? Math.floor(d.uptime_s / 86400) + " " + t("days") : "-"}</span><span class="s">${t("Last seen")} ${ago(d.last_seen)}</span><span class="s mono" style="word-break:break-all">${d.sys_descr || ""}</span></div></div></div>
-    <div class="card" style="margin-top:14px"><div class="hd"><h3>${t("Metrics")}</h3><select id="mk" class="right">${keys.map(k => html`<option ${k === key ? "selected" : ""}>${k}</option>`)}</select>
+      <div class="card tile"><span class="k">${t("Uptime")}</span><span class="v" style="font-size:calc(22px*var(--fs))">${!d.uptime_s ? t("Not known") : d.uptime_s < 86400 ? Math.floor(d.uptime_s / 3600) + " " + t("hours") : Math.floor(d.uptime_s / 86400) + " " + t("days")}</span><span class="s">${t("Last seen")} ${ago(d.last_seen)}</span><span class="s mono" style="word-break:break-all">${d.sys_descr || ""}</span></div></div></div>
+    <div class="card" style="margin-top:14px"><div class="hd"><h3>${t("Metrics")}</h3><select id="mk" class="right">${keys.map(k => html`<option value="${k}" ${k === key ? "selected" : ""}>${keyName(k)}</option>`)}</select>
       <select id="hr">${[[1, "1h"], [6, "6h"], [24, "24h"], [168, "7d"], [336, "14d"]].map(([h, l]) => html`<option value="${h}" ${h === hrs ? "selected" : ""}>${l}</option>`)}</select></div>
       ${chartSvg(series, isBps ? { bps: true, fmt: bps } : isPct ? { max: 100, unit: "%" } : {})}</div>
     ${sensors.length ? (() => {
@@ -299,8 +302,8 @@ NODE.pages.device = async (v, r) => {
         </tbody></table></div>` : ""}</div>`;
     })() : ""}
     ${d.alerts.length || d.insights.length ? html`<div class="grid g2" style="margin-top:14px"><div class="card"><div class="hd"><h3>${t("Alerts")}</h3></div>${d.alerts.filter(a => a.state !== "resolved").map(a => html`<div class="item"><span class="sev ${a.severity}"></span><div class="bd"><div class="ti">${a.title}</div><div class="me">${ago(a.opened_at)}</div>${analysis(a.analysis)}</div></div>`)}${d.alerts.every(a => a.state === "resolved") ? html`<div class="empty">${t("All clear")}</div>` : ""}</div>
-    <div class="card"><div class="hd"><h3>${t("Insights")}</h3></div>${d.insights.length ? d.insights.map(i => insightRow({ ...i, device_id: id, device: "", kind: "", last_seen: null }, true)) : html`<div class="empty">${t("Nothing stands out right now")}</div>`}</div></div>` : ""}
-    <div class="grid g2" style="margin-top:14px"><div class="card"><div class="hd"><h3>${t("Neighbours")}</h3></div><div class="tw"><table><thead><tr><th>${t("Local port")}</th><th>${t("Neighbour")}</th><th>${t("Remote port")}</th></tr></thead><tbody>${d.links.map(l => html`<tr><td>${l.local_port}</td><td>${l.peer}</td><td>${l.peer_port}</td></tr>`)}</tbody></table></div></div>
+    <div class="card"><div class="hd"><h3>${t("Insights")}</h3></div>${d.insights.length ? d.insights.map(i => insightRow({ ...i, device_id: id, device: "" }, true)) : html`<div class="empty">${t("Nothing stands out right now")}</div>`}</div></div>` : ""}
+    <div class="grid g2" style="margin-top:14px"><div class="card"><div class="hd"><h3>${t("Neighbours")}</h3></div><div class="tw"><table><thead><tr><th>${t("Local port")}</th><th>${t("Neighbour")}</th><th>${t("Remote port")}</th></tr></thead><tbody>${d.links.map(l => html`<tr><td>${l.local_port ? html`<b>${l.local_port}</b>` : html`<span class="mute">${t("Not known")}</span>`}${portMode(l.local_if || {}).text ? html`<div class="mute sm">${portMode(l.local_if).text}</div>` : ""}</td><td><a href="#/device/${l.peer_id}">${l.peer}</a></td><td>${l.peer_port || html`<span class="mute">${t("Not known")}</span>`}</td></tr>`)}</tbody></table></div>${d.links.length ? "" : html`<div class="empty">${t("No connections yet.")}</div>`}</div>
       <div class="card"><div class="hd"><h3>${t("Incident & Change Timeline (24h)")}</h3><span class="mute sm right">${(timeline.items || []).length} ${t("events")}</span></div>
         ${(timeline.items || []).length ? html`<div style="max-height:240px;overflow:auto">${timeline.items.slice(0, 20).map(e => html`<div class="row sm" style="margin:5px 0;align-items:flex-start"><span class="chip c-${e.severity === "critical" ? "down" : e.severity === "warning" ? "warning" : "unknown"}" style="min-width:54px;justify-content:center">${e.kind}</span><span class="mute nowrap">${ago(e.ts)}</span><span style="flex:1">${e.title}</span></div>`)}</div>` : html`<div class="empty">${t("No recent events")}</div>`}</div></div>
     <div id="ifc"></div>`.s;

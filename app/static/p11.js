@@ -30,9 +30,18 @@ function ifEdit(ids, r0, done) {
 
 /* ---- Interactive Port Inspector & Visual Configurator Drawer ---- */
 const shortPort = n => String(n || "")
-  .replace(/^GigabitEthernet/i, "Gi").replace(/^TenGigabitEthernet/i, "Te").replace(/^FastEthernet/i, "Fa")
-  .replace(/^TwentyFiveGigE/i, "25G").replace(/^FortyGigabitEthernet/i, "Fo").replace(/^HundredGigE/i, "Hu")
+  .replace(/^M-GigabitEthernet/i, "MGE").replace(/^Ten-?GigabitEthernet/i, "Te").replace(/^(Twenty-?FiveGigE|Twenty-?FiveGigabitEthernet)/i, "25G").replace(/^(Forty-?GigE|FortyGigabitEthernet)/i, "40G").replace(/^(Hundred-?GigE|HundredGigabitEthernet)/i, "100G")
+  .replace(/^GigabitEthernet/i, "Gi").replace(/^FastEthernet/i, "Fa").replace(/^Bridge-Aggregation/i, "BAGG").replace(/^Route-Aggregation/i, "RAGG").replace(/^Port-channel/i, "Po").replace(/^Vlan-?interface/i, "Vlan")
   .replace(/^Ethernet/i, "Eth").replace(/^ether/i, "eth").replace(/^sfp-sfpplus/i, "sfp+");
+/* What kind of port it is, in words an engineer uses: access 10, trunk native 1 allowed 10,20, routed, SVI */
+const faceNo = n => { const m = /(\d+)\/(\d+)\/(\d+)$/.exec(n); return /^M-/i.test(n) ? "MGMT" : m ? (m[1] === "1" && m[2] === "0" ? m[3] : m[1] === "1" && m[2] === "1" ? m[3] : m[0]) : shortPort(n) }; // the number printed next to the socket
+const portMode = p => {
+  const v = p.pvid ? `${p.pvid}${p.vlan_name ? " " + p.vlan_name : ""}` : "", long = s => s === "all" ? t("all") : s.length > 60 ? s.slice(0, 57) + "…" : s;
+  const type = { access: "Access", trunk: "Trunk", hybrid: "Hybrid", routed: t("Routed (IP)"), svi: t("VLAN interface"), member: `${t("Member of")} ${shortPort(p.lag)}` }[p.vlan_mode] || "";
+  const vlan = p.vlan_mode === "trunk" || p.vlan_mode === "hybrid" ? [`${t("native")} ${v || "–"}`, p.vlans ? `${t("allowed")} ${long(p.vlans)}` : ""].filter(Boolean).join(" · ") : p.vlan_mode === "routed" && v ? `tag ${v}` : v ? `VLAN ${v}` : "";
+  const badge = p.vlan_mode === "access" && p.pvid ? "V" + p.pvid : { trunk: "TRUNK", hybrid: "HYB", routed: "L3", svi: "L3", member: "LAG" }[p.vlan_mode] || "";
+  return { type, vlan, badge, text: [type, vlan].filter(Boolean).join(" · ") };
+};
 const shortSpd = s => !s ? "" : s >= 1e11 ? Math.round(s / 1e9) + "G" : s >= 1e9 ? (s / 1e9).toFixed(s % 1e9 ? 1 : 0) + "G" : s >= 1e6 ? Math.round(s / 1e6) + "M" : "";
 
 const RJ45_SVG = `<svg class="fp-jack" viewBox="0 0 32 22" fill="none"><rect x="1.5" y="1.5" width="29" height="19" rx="2.5" fill="#070b10" stroke="currentColor" stroke-opacity=".45" stroke-width="1.3"/><path d="M9 17.5h14v2.5H9z" fill="#070b10"/><rect x="7" y="4.5" width="18" height="9" rx="1" fill="#0f172a" stroke="currentColor" stroke-opacity=".28"/><path d="M9.5 5.5v4M12 5.5v4M14.5 5.5v4M17 5.5v4M19.5 5.5v4M22 5.5v4" stroke="#eab308" stroke-opacity=".7" stroke-width="1"/></svg>`;
@@ -65,17 +74,20 @@ NODE.portDrawer = (dev, port, hasSsh, onChanged, opts = {}) => {
       <div class="kcard"><span>${t("LLDP / CDP Neighbour")}</span><b style="font-size:calc(13px*var(--fs))">${port.peer ? html`<a href="#/device/${port.peer.device_id}" id="pPeer">${port.peer.device}</a>` : "-"}</b><div class="mute sm mono">${port.peer ? port.peer.port : ""}</div></div>
     </div>
 
+    ${(() => { const pm = portMode(port), f = [[t("Port type"), pm.type], ["VLAN", port.vlan_mode === "trunk" && port.vlans ? `${t("native")} ${port.pvid || "–"} · ${t("allowed")} ${port.vlans === "all" ? t("all") : port.vlans}` : pm.vlan], [t("IP address"), (port.addrs || []).join(", ")], [t("Link aggregation"), port.lag]].filter(x => x[1]);
+      return f.length ? html`<dl class="kv" style="margin-top:12px">${f.map(([k, v2]) => html`<div><dt>${k}</dt><dd class="mono">${v2}</dd></div>`)}</dl>` : html`<p class="mute sm" style="margin:12px 0 0">${t("IP and VLAN are not read yet. Press Read ports on the device page.")}</p>` })()}
+
     <div class="row sm" style="margin-top:12px;padding-bottom:12px;border-bottom:1px solid var(--line)">
-      ${port.flagged ? html`<button class="btn sm pri" id="pGr">${t("MRTG Graph")}</button><button class="btn sm" id="pFl">⧉ Live Monitor</button>` : ""}
-      ${canOp() ? html`<button class="btn sm" id="pEd">${port.flagged ? t("Edit Monitoring / Bandwidth") : "★ " + t("Flag for Monitoring")}</button>` : ""}
-      ${op && !allowEdit ? html`<a class="btn sm pri right" href="#/ssh/${dev.id}?port=${encodeURIComponent(port.name)}" id="pSsh">⚙ ${t("Visual Config in Access")}</a>` : ""}
-      ${op && allowEdit ? html`<button class="btn sm" id="pRoShow">🔍 ${t("Show Live Status")}</button>` : ""}
+      ${port.flagged ? html`<button class="btn sm pri" id="pGr">${t("MRTG Graph")}</button><button class="btn sm" id="pFl">Live Monitor</button>` : ""}
+      ${canOp() ? html`<button class="btn sm" id="pEd">${port.flagged ? t("Edit Monitoring / Bandwidth") : t("Flag for Monitoring")}</button>` : ""}
+      ${op && !allowEdit ? html`<a class="btn sm pri right" href="#/ssh/${dev.id}?port=${encodeURIComponent(port.name)}" id="pSsh">${ic("cfg")}${t("Visual Config in Access")}</a>` : ""}
+      ${op && allowEdit ? html`<button class="btn sm" id="pRoShow">${ic("search")}${t("Show Live Status")}</button>` : ""}
     </div>
 
     ${!allowEdit && op ? html`<div class="card" style="margin-top:12px;padding:10px;background:var(--bg3)">
       <div class="row sm">
         <span class="mute sm">${t("Configuration changes via Visual Config must be executed inside Access with your verified SSH account.")}</span>
-        <button class="btn sm" id="pRoShow">🔍 ${t("Show Live Status (RO)")}</button>
+        <button class="btn sm" id="pRoShow">${ic("search")}${t("Show Live Status (RO)")}</button>
       </div>
       <div id="pOutBox" style="margin-top:10px;display:none"><div class="row sm" style="margin-bottom:4px"><b id="pOutLbl" class="sm">CLI Output</b></div><pre class="out mono" id="pOut" style="max-height:200px;overflow:auto;font-size:11.5px;margin:0"></pre></div>
     </div>` : ""}
@@ -84,8 +96,8 @@ NODE.portDrawer = (dev, port, hasSsh, onChanged, opts = {}) => {
     <div style="margin-top:12px">
       <div class="row" style="margin-bottom:8px">
         <h3 style="font-size:calc(13px*var(--fs));text-transform:uppercase;letter-spacing:.6px;color:var(--mute)">${t("Configure Port via SSH")}</h3>
-        <span class="chip ${hasSsh ? "c-up" : "c-warning"} right" id="sshBadge">${hasSsh ? `✓ ${t("SSH Verified")}${opts.sshUser ? " (" + opts.sshUser + ")" : ""}` : "🔒 " + t("Personal SSH Login Required")}</span>
-        ${hasSsh ? html`<button type="button" class="btn sm" id="sshLock" title="${t("Clear active session SSH credential")}">🔓</button>` : ""}
+        <span class="chip ${hasSsh ? "c-up" : "c-warning"} right" id="sshBadge">${hasSsh ? `✓ ${t("SSH Verified")}${opts.sshUser ? " (" + opts.sshUser + ")" : ""}` : t("Personal SSH Login Required")}</span>
+        ${hasSsh ? html`<button type="button" class="btn sm" id="sshLock" title="${t("Clear active session SSH credential")}">${ic("lock")}${t("Forget login")}</button>` : ""}
       </div>
 
       <div id="sshCredBox" class="card" style="margin-bottom:10px;padding:10px;background:var(--bg3);${hasSsh ? "display:none" : ""}">
@@ -101,10 +113,10 @@ NODE.portDrawer = (dev, port, hasSsh, onChanged, opts = {}) => {
         <div class="card" style="padding:10px;background:var(--bg3)">
           <div class="mute sm" style="margin-bottom:6px">${t("Port State & Diagnostics")}</div>
           <div class="row sm">
-            <button class="btn sm" style="border-color:var(--green);color:var(--green)" data-pa="admin_up">▲ ${t("Enable (No Shut)")}</button>
-            <button class="btn sm dng" data-pa="admin_down">▼ ${t("Disable (Shut)")}</button>
-            <button class="btn sm" data-pa="bounce">↻ ${t("Bounce Port")}</button>
-            <button class="btn sm" data-pa="show">🔍 ${t("Show Live Status")}</button>
+            <button class="btn sm" data-pa="admin_up">${t("Enable (No Shut)")}</button>
+            <button class="btn sm dng" data-pa="admin_down">${t("Disable (Shut)")}</button>
+            <button class="btn sm" data-pa="bounce">${ic("refresh")}${t("Bounce Port")}</button>
+            <button class="btn sm" data-pa="show">${ic("search")}${t("Show Live Status")}</button>
           </div>
         </div>
         <div class="card" style="padding:10px;background:var(--bg3)">
@@ -196,7 +208,7 @@ NODE.portDrawer = (dev, port, hasSsh, onChanged, opts = {}) => {
     await api(`/me/session-ssh/${dev.id}`, { method: "DELETE" }).catch(() => {});
     hasSsh = false;
     $("#sshCredBox", m).style.display = "block";
-    const bdg = $("#sshBadge", m); bdg.className = "chip c-warning right"; bdg.textContent = "🔒 " + t("Personal SSH Login Required");
+    const bdg = $("#sshBadge", m); bdg.className = "chip c-warning right"; bdg.textContent = t("Personal SSH Login Required");
     toast(t("Session SSH credential cleared"));
   });
   $("#pExec", m).onclick = () => { if (pendingAct) runAct(pendingAct.action, pendingAct.value, false) };
@@ -223,13 +235,13 @@ NODE.faceplate = async (container, did, opts = {}) => {
     const pcfgs = opts.portConfigs || {};
     const portBtn = p => {
       const cls = !p.admin_up ? "adm" : p.oper_up ? ((p.util_pct || 0) >= 80 ? "warn" : "up") : "dn";
-      const pc = pcfgs[p.name] || {};
-      const vBadge = pc.vlan ? "V" + pc.vlan : pc.mode === "trunk" ? "TRK" : pc.ip ? "L3" : "";
-      const tip = [p.name, !p.admin_up ? "Admin Down" : p.oper_up ? "Up" : "Down", vBadge ? (pc.vlan ? "VLAN " + pc.vlan : pc.mode) : "", shortSpd(p.bw_bps || p.speed_bps), pc.description || p.purpose || p.alias, p.peer ? "↔ " + p.peer.device + " " + p.peer.port : ""].filter(Boolean).join(" · ");
+      const pc = pcfgs[p.name] || {}, pm = portMode(p);
+      const vBadge = pc.vlan ? "V" + pc.vlan : pc.mode === "trunk" ? "TRUNK" : pc.ip ? "L3" : pm.badge;
+      const tip = [p.name, !p.admin_up ? "Admin Down" : p.oper_up ? "Up" : "Down", pc.vlan ? "VLAN " + pc.vlan : pc.mode || pm.text, (p.addrs || []).join(", "), shortSpd(p.bw_bps || p.speed_bps), pc.description || p.purpose || p.alias, p.peer ? "↔ " + p.peer.device + " " + p.peer.port : ""].filter(Boolean).join(" · ");
       return html`<button type="button" class="fp-port ${p.media} ${cls} ${p.flagged ? "fl" : ""}" data-pid="${p.id}" title="${tip}">
         ${p.flagged ? html`<span class="fp-star">★</span>` : ""}<i class="fp-pled"></i>
         ${raw(p.media === "sfp" ? SFP_SVG : RJ45_SVG)}
-        <span class="fp-pnm">${shortPort(p.name)}</span>
+        <span class="fp-pnm">${faceNo(p.name)}</span>
         ${vBadge ? html`<span class="fp-vlan">${vBadge}</span>` : html`<span class="fp-pspd">${shortSpd(p.bw_bps || p.speed_bps) || (p.oper_up ? "UP" : "DN")}</span>`}
       </button>`;
     };
@@ -242,8 +254,8 @@ NODE.faceplate = async (container, did, opts = {}) => {
             <span><i class="${data.has_ssh ? "" : "off"}"></i>SSH</span>
           </div>
           <div>
-            <b>${opts.linkDevice ? html`<a href="#/device/${d.id}" style="color:#f8fafc">${d.name}</a>` : d.name}</b>
-            <span class="sm" style="color:#94a3b8;margin-left:6px">${d.vendor || ""} ${d.model || ""} · <span class="mono">${d.ip}</span></span>
+            <b>${opts.linkDevice ? html`<a href="#/device/${d.id}" style="color:inherit">${d.name}</a>` : d.name}</b>
+            <span class="sm" style="color:var(--mute);margin-left:6px">${d.vendor || ""} ${d.model || ""} · <span class="mono">${d.ip}</span></span>
           </div>
           <div class="row sm right" style="gap:6px">
             <span class="chip c-up">${upN} Up</span>
@@ -260,12 +272,12 @@ NODE.faceplate = async (container, did, opts = {}) => {
         ${logi.length ? html`<details class="fp-log" ${!rj.length && !sfp.length ? "open" : ""}><summary>${t("Logical / Virtual / Sub-interfaces")} (${logi.length})</summary>
           <div class="fp-chips">${logi.map(p => html`<button type="button" class="fp-lchip ${!p.admin_up ? "adm" : p.oper_up ? "up" : ""}" data-pid="${p.id}" title="${p.purpose || p.alias || p.name}"><i></i>${p.flagged ? "★ " : ""}${p.name}</button>`)}</div></details>` : ""}
         <div class="fp-leg">
-          <span><i style="background:#22c55e"></i>Link Up</span>
-          <span><i style="background:#f59e0b"></i>High Util (≥80%)</span>
-          <span><i style="background:#475569"></i>Link Down</span>
-          <span><i style="background:#ef4444"></i>Admin Shut</span>
-          <span><b style="color:#38bdf8">★</b>Monitored</span>
-          <span class="right" style="color:#cbd5e1">${t("Click any port to inspect traffic or configure via SSH")}</span>
+          <span><i style="background:var(--green)"></i>Link Up</span>
+          <span><i style="background:var(--amber)"></i>High Util (≥80%)</span>
+          <span><i style="background:var(--mute)"></i>Link Down</span>
+          <span><i style="background:var(--red)"></i>Admin Shut</span>
+          <span><b style="color:var(--teal)">★</b>Monitored</span>
+          <span class="right" style="color:var(--mute)">${t("Click any port to inspect traffic or configure via SSH")}</span>
         </div>
       </div>`.s;
     $("#fpRef", container)?.addEventListener("click", () => draw().catch(fail));
@@ -284,23 +296,30 @@ NODE.ifCard = async (el, d) => {
   const isNet = !d.category || d.category === "network";
   const st = { q: "", show: "flagged", view: isNet ? "faceplate" : "table" }, op = canOp(); let rows = await api(`/devices/${d.id}/interfaces`), ui;
   if (!rows.some(r => r.flagged)) st.show = "up";
+  const readAt = () => rows.map(r => r.port_at).filter(Boolean).sort().at(-1);
   const draw = async () => {
-    const q = st.q.toLowerCase(), l = rows.filter(r => (st.show === "all" || (st.show === "flagged" ? r.flagged : r.oper_up)) && (!q || (r.name + " " + r.alias + " " + r.purpose).toLowerCase().includes(q)));
-    el.innerHTML = html`<div class="card" style="margin-top:14px"><div class="hd"><h3>${t("Interfaces")}</h3><span class="mute sm">${rows.filter(r => r.flagged).length} ${t("flagged")} · ${rows.length} ${t("ports")}</span>
+    const q = st.q.toLowerCase(), l = rows.filter(r => (st.show === "all" || (st.show === "flagged" ? r.flagged : r.oper_up)) && (!q || (r.name + " " + r.alias + " " + r.purpose + " " + portMode(r).text + " " + (r.addrs || []).join(" ")).toLowerCase().includes(q)));
+    const hasIp = l.some(r => r.addrs?.length), hasMode = l.some(r => portMode(r).text);
+    el.innerHTML = html`<div class="card" style="margin-top:14px"><div class="hd"><h3>${t("Interfaces")}</h3><span class="mute sm">${rows.filter(r => r.flagged).length} ${t("flagged")} · ${rows.length} ${t("ports")}${readAt() ? html` · ${t("IP and VLAN read")} ${ago(readAt())}` : ""}</span>${op ? html`<button class="btn sm" id="iread">${ic("refresh")}${t("Read ports")}</button>` : ""}
         <div class="seg right">${[["faceplate", t("Faceplate")], ["matrix", t("Port matrix")], ["table", t("Table")]].map(([k, l2]) => html`<label><input type="radio" name="ivw" value="${k}" ${st.view === k ? "checked" : ""}><i>${l2}</i></label>`)}</div></div>
       ${st.view === "faceplate" ? html`<div id="fpHost"></div>` : html`
       <div class="bar"><input id="iq" placeholder="${t("Find a port or description")}" value="${st.q}" style="max-width:260px"><div class="seg">${[["flagged", t("Flagged")], ["up", t("Up")], ["all", t("All")]].map(([k, l2]) => html`<label><input type="radio" name="ish" value="${k}" ${st.show === k ? "checked" : ""}><i>${l2}</i></label>`)}</div>
         <span class="mute sm">${l.length} ${t("shown")}</span></div>
       ${op && st.view === "table" ? selbar(html`<button class="btn sm" data-fl="1">${t("Flag for monitoring")}…</button><button class="btn sm" data-fl="0">${t("Unflag")}</button><button class="btn sm pri" id="ilive">Live Monitor</button>`) : ""}
-      ${st.view === "matrix" ? html`<div class="pmat">${l.map(r => html`<div class="pcell ${r.oper_up ? "up" : "dn"}" data-mg="${r.id}" title="${r.name} · ${r.purpose || r.alias || ""}">
+      ${st.view === "matrix" ? html`<div class="pmat">${l.map(r => html`<div class="pcell ${r.oper_up ? "up" : "dn"}" data-mg="${r.id}" title="${[r.name, r.purpose || r.alias, portMode(r).text, (r.addrs || []).join(", ")].filter(Boolean).join(" · ")}">
         <div class="ph"><i class="led"></i><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${r.flagged ? "★ " : ""}${r.name}</span></div>
         <div class="ps">${r.purpose || r.alias || (r.oper_up ? "Up" : "Down")}</div>
-        <div class="ps mono">${r.bw_bps ? bps(r.bw_bps) : bps(r.speed_bps)}</div></div>`)}</div>`
-      : html`<div class="tw" style="max-height:420px;overflow:auto"><table class="dtab"><thead><tr>${op ? html`<th class="chk"><input type="checkbox" class="allchk" aria-label="${t("Select all")}"></th>` : ""}<th>${t("Port")}</th><th>${t("Status")}</th><th class="c2">${t("Speed")}</th><th>${t("Description")}</th><th></th></tr></thead><tbody>
+        <div class="ps mono">${r.bw_bps ? bps(r.bw_bps) : bps(r.speed_bps)}</div>${portMode(r).text || r.addrs?.length ? html`<div class="ps">${r.addrs?.length ? r.addrs[0] : portMode(r).text}</div>` : ""}</div>`)}</div>`
+      : html`<div class="tw" style="max-height:420px;overflow:auto"><table class="dtab"><thead><tr>${op ? html`<th class="chk"><input type="checkbox" class="allchk" aria-label="${t("Select all")}"></th>` : ""}<th>${t("Port")}</th><th>${t("Status")}</th><th class="c2">${t("Speed")}</th>${hasIp ? html`<th>${t("IP address")}</th>` : ""}${hasMode ? html`<th>${t("Port type")}</th>` : ""}<th>${t("Description")}</th><th></th></tr></thead><tbody>
       ${l.map(r => html`<tr>${op ? html`<td class="chk"><input type="checkbox" class="rowchk" value="${r.id}" aria-label="${r.name}"></td>` : ""}<td><b>${r.flagged ? "★ " : ""}${r.name}</b></td><td>${chip(r.oper_up ? "up" : "down")}</td><td class="c2">${r.bw_bps ? bps(r.bw_bps) + " " + t("committed") : bps(r.speed_bps)}</td>
+        ${hasIp ? html`<td class="mono sm">${(r.addrs || []).join(", ")}</td>` : ""}${hasMode ? html`<td class="pmode"><b>${portMode(r).type}</b><div class="mute sm">${portMode(r).vlan}</div></td>` : ""}
         <td>${r.purpose ? html`<b>${r.purpose}</b>` : r.alias}${r.purpose && r.alias && r.purpose !== r.alias ? html`<div class="mute sm">${r.alias}</div>` : ""}</td><td class="nowrap">${r.flagged ? html`<button class="btn sm" data-g="${r.id}">${t("Graph")}</button>${op ? html`<button class="btn sm" data-ed="${r.id}">${t("Edit")}</button>` : ""}` : ""}</td></tr>`)}</tbody></table></div>`}
       ${l.length ? "" : html`<div class="empty">${st.show === "flagged" ? t("Nothing flagged yet. Show All or Up, tick the ports that carry an ISP link or other crucial traffic, then Flag.") : t("No ports match")}</div>`}`}</div>`.s;
     $$("[name=ivw]", el).forEach(r => r.onchange = () => { st.view = r.value; draw() });
+    $("#iread", el)?.addEventListener("click", async e => {
+      e.target.closest("button").disabled = true;
+      try { const x = await post(`/devices/${d.id}/ports/read`); toast(`${t("Ports read")}: ${x.read}/${x.ports}${x.detail ? " · " + x.detail : ""}`); await reload() } catch (er) { fail(er); draw() }
+    });
     const reload = async () => { rows = await api(`/devices/${d.id}/interfaces`); ui = null; draw() };
     if (st.view === "faceplate") {
       await NODE.faceplate($("#fpHost", el), d.id, { onChanged: reload });
@@ -399,7 +418,7 @@ NODE.ifGraph = async (iid, hours) => {
           <div class="seg"><label><input type="radio" name="mst" value="0" ${!mrtg ? "checked" : ""}><i>Modern</i></label><label><input type="radio" name="mst" value="1" ${mrtg ? "checked" : ""}><i>Classic MRTG</i></label></div>
           <button class="btn sm ${live ? "pri" : ""}" id="glv">${live ? "● LIVE" : "Live"}</button>
           <button class="btn sm" id="gsw">${swap ? "TX as In" : "RX as In"}</button>
-          <button class="btn sm" id="gfw" title="Open in Floating Monitor">⧉ Float</button>
+          <button class="btn sm" id="gfw" title="Open in Floating Monitor">Float</button>
           ${canOp() ? html`<button class="btn sm" id="ied">${t("Edit")}</button>` : ""}
           <button class="btn sm" data-act="closeModal">${t("Close")}</button>
         </div></div>
@@ -443,7 +462,7 @@ NODE.pages.ifaces = async v => {
     const peak = r => Math.max(r.in_p95 || 0, r.out_p95 || 0); if (st.sort === "busy") l.sort((a, b) => peak(b) - peak(a)); else if (st.sort === "quiet") l.sort((a, b) => peak(a) - peak(b));
     const d1 = new Date(), d0 = new Date(d1 - NODE.range * 60000), day = x => x.toISOString().slice(0, 10);
     v.innerHTML = html`${intro(t("Interfaces: the ports you flagged (ISP links, B2B connections, uplinks) with inbound and outbound bandwidth against the bandwidth you buy. Flag ports on the device page, Interfaces card, and enter the committed bandwidth there."))}<div class="bar"><span class="mute sm">${l.length} ${t("flagged ports")} · ${t("figures cover the last")} ${hours < 48 ? hours + " h" : Math.round(hours / 24) + " d"}</span>
-        <button class="btn sm pri right" id="flive">⧉ Live Monitor</button>
+        <button class="btn sm pri right" id="flive">Live Monitor</button>
         <a class="btn sm" href="/api/reports/interfaces?date_from=${day(d0)}&date_to=${day(d1)}&format=csv" download>${t("Download bandwidth report (CSV)")}</a></div>
       ${fpanel(st, F)}
       <div class="tw"><table class="dtab" id="iftab"><thead><tr><th class="chk"><input type="checkbox" class="allchk" aria-label="${t("Select all")}"></th><th>${t("Site")}</th><th>${t("Device")} · ${t("Port")}</th><th>${t("Purpose")}</th><th class="c2">${t("Committed")}</th><th>${t("In now")}</th><th>${t("Out now")}</th><th class="c2">${t("In 95th")}</th><th class="c2">${t("Out 95th")}</th><th>${t("Used at peak")}</th></tr></thead><tbody>
@@ -489,3 +508,5 @@ Object.assign(NODE.ID, { "committed": "komitmen", "Committed bandwidth (Mbit/s)"
   "port speed; set the real bandwidth with Edit": "kecepatan port; isi bandwidth sebenarnya dengan Edit", "Port speed": "Kecepatan port", "Site (for the on-duty widget)": "Lokasi (untuk widget bertugas)",
   "History and graphs are kept for flagged ports. Percentages are calculated against the committed bandwidth, not the port speed.": "Riwayat dan grafik disimpan untuk port yang ditandai. Persentase dihitung terhadap bandwidth komitmen, bukan kecepatan port.",
   "Leave the bandwidth empty to keep what is set, 0 to fall back to the port speed.": "Kosongkan untuk mempertahankan nilai sekarang, 0 untuk kembali ke kecepatan port." });
+Object.assign(NODE.ID, { "all": "semua", "Routed (IP)": "Routed (IP)", "VLAN interface": "Interface VLAN", "Member of": "Anggota", "native": "native", "allowed": "allowed", "IP and VLAN are not read yet. Press Read ports on the device page.": "IP dan VLAN belum dibaca. Tekan Baca port di halaman perangkat.", "Forget login": "Lupakan login", "Read ports": "Baca port", "Ports read": "Port terbaca", "IP and VLAN read": "IP dan VLAN dibaca",
+  "devices up": "perangkat aktif", "Links up": "Link aktif", "Ports known": "Port diketahui", "with settings that do not match": "dengan setelan tidak cocok", "80% used or more": "Terpakai 80% atau lebih", "Down or full": "Putus atau penuh", "10 Gbps or more": "10 Gbps atau lebih", "port found by NODE, not yet confirmed": "port hasil temuan NODE, belum dipastikan", "Click to compare both ports": "Klik untuk membandingkan kedua port", "Port not known": "Port belum diketahui" });

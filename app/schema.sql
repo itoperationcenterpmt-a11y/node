@@ -357,3 +357,15 @@ ALTER TABLE shift_handovers ADD COLUMN IF NOT EXISTS read_at timestamptz;
 CREATE TABLE IF NOT EXISTS log_daily (
   day date NOT NULL, kind text NOT NULL CHECK (kind IN ('firewall','logs')), site text NOT NULL, total bigint NOT NULL, data jsonb NOT NULL,
   complete boolean NOT NULL DEFAULT true, updated_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (day, kind, site));
+-- 2.6: what a port is for (IP addresses, VLAN mode, aggregate) and where a neighbour's MAC address was learned
+ALTER TABLE interfaces ADD COLUMN IF NOT EXISTS addrs text[] NOT NULL DEFAULT '{}';
+ALTER TABLE interfaces ADD COLUMN IF NOT EXISTS vlan_mode text NOT NULL DEFAULT '';
+ALTER TABLE interfaces ADD COLUMN IF NOT EXISTS pvid int;
+ALTER TABLE interfaces ADD COLUMN IF NOT EXISTS vlans text NOT NULL DEFAULT '';
+ALTER TABLE interfaces ADD COLUMN IF NOT EXISTS lag text NOT NULL DEFAULT '';
+ALTER TABLE interfaces ADD COLUMN IF NOT EXISTS port_at timestamptz;
+CREATE TABLE IF NOT EXISTS port_hints (device_id int NOT NULL REFERENCES devices(id) ON DELETE CASCADE, peer_id int NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+  port text NOT NULL, seen_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (device_id, peer_id));
+-- descriptions that were cut at the first line kept a stray quote, and the software line had been taken for the model
+UPDATE devices SET sys_descr=ltrim(sys_descr,'"') WHERE sys_descr LIKE '"%';
+UPDATE devices SET model='' WHERE model LIKE '%Comware Platform Software%';

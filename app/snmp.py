@@ -104,9 +104,24 @@ def _base(cred: dict, host: str, tool: str, req_timeout: int | None = None, retr
 _LINE = re.compile(r"^\.?(\d+(?:\.\d+)*)\s+(.*)$")
 
 
+def model_of(descr: str) -> str:
+    """The model out of a system description. Comware puts its software first and the hardware on the next line."""
+    d = (descr or "").strip().strip('"').strip()
+    m = re.search(r"(?:Release|Feature|Version)\s+\S+[\s,]+((?:HPE?|H3C|Aruba)\s.+?)\s*(?:Copyright|$)", d, re.S) if "Platform Software" in d else None
+    if m:
+        return m.group(1).strip()[:60]
+    return "" if "Platform Software" in d else d.split("\n")[0][:60].strip()
+
+
 def _parse(out: str):
     rows = []
-    for ln in out.splitlines():
+    lines: list[str] = []
+    for ln in out.splitlines():  # a long hex string or a multi-line description continues on the next lines, which do not start with an OID
+        if lines and lines[-1].count('"') % 2 and not re.match(r"^\.\d+(\.\d+)+\s", ln):
+            lines[-1] = lines[-1].rstrip() + " " + ln.strip()
+        else:
+            lines.append(ln)
+    for ln in lines:
         m = _LINE.match(ln.strip())
         if not m:
             continue
@@ -140,18 +155,20 @@ def get(host, cred, oids, timeout=15, req_timeout=None, retries=None):
     return dict(_parse(out))
 
 
-def walk(host, cred, oid, timeout=40, req_timeout=None, retries=None):
+def walk(host, cred, oid, timeout=40, req_timeout=None, retries=None, hexa=False):
     tool = "snmpbulkwalk" if str(cred.get("version", "2c")) != "1" else "snmpwalk"
     base = _base(cred, host, tool, req_timeout=req_timeout, retries=retries)
     if tool == "snmpbulkwalk":
         base = base[:1] + ["-Cr20"] + base[1:]
+    if hexa:  # bitmaps: without this a printable byte would come back as a letter
+        base = base[:1] + ["-Ox"] + base[1:]
     return _parse(_run(base + [oid.lstrip(".")], timeout))
 
 
-def table(host, cred, oid, timeout=40, req_timeout=None, retries=None):
+def table(host, cred, oid, timeout=40, req_timeout=None, retries=None, hexa=False):
     """Walk a column and return {index_suffix: value}."""
     pre = oid.strip(".") + "."
-    return {o[len(pre):]: v for o, v in walk(host, cred, oid, timeout=timeout, req_timeout=req_timeout, retries=retries) if o.startswith(pre)}
+    return {o[len(pre):]: v for o, v in walk(host, cred, oid, timeout=timeout, req_timeout=req_timeout, retries=retries, hexa=hexa) if o.startswith(pre)}
 
 
 def to_int(v, default=0):

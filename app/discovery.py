@@ -129,7 +129,7 @@ def probe(ip: str, creds: list, known_ips: set | None = None):
         except snmp.SnmpError:
             nports = 0
         base.update(snmp=True, cred_id=cid, sys_name=name, sys_descr=descr[:300], sys_oid=oid, vendor=v or vendor, os_profile=prof, nports=nports,
-                    category="network", role=guess_role(descr, snmp.to_int(g.get("1.3.6.1.2.1.1.7.0")), nports), model=(descr.split("\n")[0][:60]))
+                    category="network", role=guess_role(descr, snmp.to_int(g.get("1.3.6.1.2.1.1.7.0")), nports), model=snmp.model_of(descr))
         break
     if not base["snmp"]:
         base["category"], base["role"] = classify_endpoint(ports, hostname, vendor)

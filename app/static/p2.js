@@ -8,52 +8,6 @@ const ROLE_ICON = {
   core: "M12 3l7 4v10l-7 4-7-4V7zM9 12h6", firewall: "M12 3l7 3v6c0 4-3 7-7 9-4-2-7-5-7-9V6zM9 12h6M12 9v6", router: "M12 5v14M5 12h14M9 8l3-3 3 3M9 16l3 3 3-3M8 9l-3 3 3 3M16 9l3 3-3 3",
   distribution: "M5 9h14v6H5zM8 12h.01M11 12h.01M14 12h.01", access: "M5 9h14v6H5zM8 12h.01M11 12h.01M14 12h.01M17 12h.01", ap: "M12 17v.01M8.5 13.5a5 5 0 0 1 7 0M5.5 10.5a9 9 0 0 1 13 0", server: "M6 5h12v5H6zM6 14h12v5H6zM9 7.5h.01M9 16.5h.01", other: "M12 12h.01M7 12a5 5 0 1 0 10 0 5 5 0 0 0-10 0",
 };
-const stCol = s => s === "down" ? "#ef4444" : s === "degraded" ? "#f59e0b" : s === "up" ? "#10b981" : "#64748b";
-const utilCol = u => u >= 95 ? "#ef4444" : u >= 80 ? "#f59e0b" : u >= 1 ? "#10b981" : "#10b981";
-const LINK_TYPE_META = {
-  data: { color: "#10b981", pill: "", name: "Data / LAN" },
-  mgmt: { color: "#60a5fa", pill: "MGMT", name: "Management (MGMT)" },
-  uplink: { color: "#22d3ee", pill: "UPLINK", name: "Uplink / Trunk" },
-  sdwan: { color: "#a78bfa", pill: "SD-WAN", name: "SD-WAN / WAN" },
-  backup: { color: "#f59e0b", pill: "BACKUP", name: "Backup / Standby" },
-};
-const linkColor = l => {
-  if (!l.up) return "#ef4444";
-  if ((l.util || 0) >= 95) return "#ef4444";
-  if ((l.util || 0) >= 80) return "#f59e0b";
-  const lt = l.link_type || (l.proto === "sdwan" ? "sdwan" : "data");
-  return (LINK_TYPE_META[lt] || LINK_TYPE_META.data).color;
-};
-const linkBadgeText = l => {
-  if (l.label) return l.label;
-  const lt = l.link_type || (l.proto === "sdwan" ? "sdwan" : "data");
-  return (LINK_TYPE_META[lt] || LINK_TYPE_META.data).pill || "";
-};
-const DIRECT_LAYER = {
-  interchange: 0,
-  edge: 1, firewall: 1, router: 1, gateway: 1,
-  management: 2, controller: 2,
-  core: 3,
-  distribution: 4, access: 4, ap: 4,
-  gate: 5,
-};
-const topoLayer = n => {
-  const role = (n.role || "other").toLowerCase();
-  if (role in DIRECT_LAYER) return DIRECT_LAYER[role];
-  const txt = `${n.name || ""} ${n.model || ""} ${n.vendor || ""}`.toLowerCase();
-  const tags = (n.tags || []).map(x => String(x).toLowerCase());
-  if (/interchange|\bix\b|peering/.test(txt) || tags.includes("interchange")) return 0;
-  if (/ngfw|firewall|sangfor|forti|palo|iag|waf|\bedge\b|\bisp\b/.test(txt) || tags.some(x => ["edge", "security", "isp"].includes(x))) return 1;
-  if (/panorama|mgmt|manage|\bnms\b|controller/.test(txt) || tags.some(x => ["mgmt", "management"].includes(x))) return 2;
-  if (/\bcore\b/.test(txt) || tags.includes("core")) return 3;
-  if (/switch|ruijie|aruba|comware|h3c|catalyst|nexus|mikrotik|\bdist\b/.test(txt) || tags.some(x => ["dist", "distribution", "switch", "access"].includes(x))) return 4;
-  return 5;
-};
-const topoLayerRank = n => {
-  const role = (n.role || "other").toLowerCase();
-  const order = { interchange: 0, edge: 0, firewall: 1, router: 2, gateway: 3, management: 0, controller: 1, core: 0, distribution: 0, access: 1, ap: 2, gate: 0, server: 1, pc: 2, camera: 3, nvr: 4, sensor: 5, other: 9 };
-  return order[role] ?? 9;
-};
 const topoDeviceIcon = n => {
   if (ROLE_ICON[n.role]) return ROLE_ICON[n.role];
   const txt = `${n.name || ""} ${n.model || ""}`.toLowerCase();
@@ -111,60 +65,11 @@ function orientTopoLink(link, aDev, bDev, posA, posB, useDepth = false) {
   } else if (posA && posB && Math.abs(posA.x - posB.x) >= 4) {
     swap = posB.x < posA.x;
   } else {
-    const ra = topoLayerRank(aDev || {}), rb = topoLayerRank(bDev || {});
-    if (ra !== rb) swap = rb < ra;
+    swap = (bDev?.name || "") < (aDev?.name || "");
   }
   return swap
     ? { src: posB, dst: posA, srcDev: bDev, dstDev: aDev, swapped: true }
     : { src: posA, dst: posB, srcDev: aDev, dstDev: bDev, swapped: false };
-}
-
-/* Compute curved quadratic Bezier path and its midpoint for layered architecture view */
-function topoCurve(a, b, idx = 0, total = 1, obstacles = [], clearR = 34) {
-  const spread = total > 1 ? (idx - (total - 1) / 2) * 26 : 0;
-  const sameRow = Math.abs(a.y - b.y) < 12;
-  let cx, cy;
-  if (sameRow) {
-    const colGap = Math.abs((b._col ?? 0) - (a._col ?? 0));
-    cx = (a.x + b.x) / 2;
-    if (colGap >= 2) {
-      cy = a.y - (64 + (colGap - 2) * 20) - Math.abs(spread);
-    } else {
-      cy = a.y + (spread || 0);
-    }
-  } else {
-    const dx = b.x - a.x, dy = b.y - a.y;
-    const baseCx = Math.abs(dx) < 18 ? a.x + spread : a.x + dx * 0.36 + spread;
-    const baseCy = Math.abs(dx) < 18 ? (a.y + b.y) / 2 : a.y + dy * 0.54;
-    cx = baseCx; cy = baseCy;
-    if (obstacles.length) {
-      const hitScore = (tx, ty) => {
-        let pen = 0;
-        for (let i = 1; i < 16; i++) {
-          const t = i / 16, mt = 1 - t;
-          const px = mt * mt * a.x + 2 * mt * t * tx + t * t * b.x;
-          const py = mt * mt * a.y + 2 * mt * t * ty + t * t * b.y;
-          for (let oi = 0; oi < obstacles.length; oi++) {
-            const d = Math.hypot(px - obstacles[oi].x, py - obstacles[oi].y);
-            if (d < clearR) pen += (clearR - d) * (clearR - d);
-          }
-        }
-        return pen;
-      };
-      if (hitScore(cx, cy) > 0) {
-        const shifts = [56, -56, 98, -98, 144, -144];
-        let bestPen = hitScore(cx, cy);
-        for (const sh of shifts) {
-          const p = hitScore(baseCx + sh, baseCy);
-          if (p < bestPen) { bestPen = p; cx = baseCx + sh; if (p === 0) break }
-        }
-      }
-    }
-  }
-  const d = `M ${a.x.toFixed(1)} ${a.y.toFixed(1)} Q ${cx.toFixed(1)} ${cy.toFixed(1)} ${b.x.toFixed(1)} ${b.y.toFixed(1)}`;
-  const mx = 0.25 * a.x + 0.5 * cx + 0.25 * b.x;
-  const my = 0.25 * a.y + 0.5 * cy + 0.25 * b.y;
-  return { d, mx, my };
 }
 
 NODE.pages.topology = async v => {
@@ -300,11 +205,11 @@ NODE.pages.topology = async v => {
       <form id="lkf" ${srcMode === "auto" ? "hidden" : ""}>
         <div class="topo-form-row">
           <label class="f"><span>${t("Device A")}</span><select name="a_dev" id="lkDevA" required>${devOpts(devs, aSel)}</select></label>
-          <label class="f"><span>${t("Port A")} <small class="mute">(${t("optional")})</small></span><input name="a_port" value="${aPortVal || ""}" placeholder="eth1/1, Gi0/1…"></label>
+          <label class="f"><span>${t("Port A")} <small class="mute">(${t("optional")})</small></span><input name="a_port" value="${aPortVal || ""}" placeholder="eth1/1, Gi0/1…" list="lkPA" autocomplete="off"><datalist id="lkPA"></datalist></label>
         </div>
         <div class="topo-form-row">
           <label class="f"><span>${t("Device B")} <small class="mute">(${t("same site")})</small></span><select name="b_dev" id="lkDevB" required>${devOpts(initPeers, bSel)}</select></label>
-          <label class="f"><span>${t("Port B")} <small class="mute">(${t("optional")})</small></span><input name="b_port" value="${bPortVal || ""}" placeholder="Gi0/24, Port 1…"></label>
+          <label class="f"><span>${t("Port B")} <small class="mute">(${t("optional")})</small></span><input name="b_port" value="${bPortVal || ""}" placeholder="Gi0/24, Port 1…" list="lkPB" autocomplete="off"><datalist id="lkPB"></datalist></label>
         </div>
         <div class="topo-form-row">
           <label class="f"><span>${t("Flow type")}</span>
@@ -335,8 +240,14 @@ NODE.pages.topology = async v => {
       selB.innerHTML = devOpts(peers, pickB).s;
       selB.disabled = !peers.length;
     };
-    $("#lkDevA", m)?.addEventListener("change", () => syncManualPeers());
-    syncManualPeers(bSel);
+    const fillPorts = async (sel, list) => {
+      const id = +$(sel, m)?.value, el = $(list, m); if (!el) return; el.innerHTML = ""; if (!id) return;
+      const l = await api(`/devices/${id}/interfaces`).catch(() => []); if (+$(sel, m)?.value !== id) return;
+      el.innerHTML = l.map(p => html`<option value="${p.name}">${[p.oper_up ? t("Up") : t("Down"), p.purpose || p.alias, portMode(p).text].filter(Boolean).join(" · ")}</option>`.s).join("");
+    };
+    $("#lkDevA", m)?.addEventListener("change", () => { syncManualPeers(); fillPorts("#lkDevA", "#lkPA"); fillPorts("#lkDevB", "#lkPB") });
+    $("#lkDevB", m)?.addEventListener("change", () => fillPorts("#lkDevB", "#lkPB"));
+    syncManualPeers(bSel); fillPorts("#lkDevA", "#lkPA"); fillPorts("#lkDevB", "#lkPB");
 
     const syncSrcPane = (nextSrc, pickDevId = null) => {
       srcMode = nextSrc;
@@ -427,6 +338,8 @@ NODE.pages.topology = async v => {
     }
   };
 
+  const openLink = l => { hideTip(); NODE.linkPanel(l, by()[l.a], by()[l.b], { canEdit, edit: openLinkModal, done: () => load(false) }) };
+
   /* ---------- Floating Hover Tooltip ---------- */
   const tipEl = () => $("#tptip", v);
   const moveTip = e => {
@@ -488,7 +401,7 @@ NODE.pages.topology = async v => {
       </div>
       <div class="tt-ports">
         <span>${t("Source")}: <b class="mono">${l.proto || "manual"}</b></span>
-        ${canEdit ? html`<span class="tt-hint">${t("Click to edit")}</span>` : ""}
+        <span class="tt-hint">${t("Click to compare both ports")}</span>
       </div>
     `.s;
     tp.hidden = false;
@@ -531,16 +444,16 @@ NODE.pages.topology = async v => {
             <i class="topo-nb-dot" style="background:${linkColor(l)}"></i>
             <a href="#" data-sel="${o.id}"><b>${srcDev?.name || "?"} → ${dstDev?.name || "?"}</b></a>
             ${badge ? html`<span class="topo-nb-tag" style="border-color:${linkColor(l)};color:${linkColor(l)}">${badge}</span>` : ""}
-            <div class="sm mute">${sp || "—"} → ${dp || "—"}${l.util ? ` · ${Math.round(l.util)}%` : ""}</div>
+            <div class="sm mute">${sp || dp ? html`<span class="mono">${shortPort(sp) || "?"} → ${shortPort(dp) || "?"}</span>` : t("Port not known")}${l.util ? ` · ${Math.round(l.util)}%` : ""}</div>${(() => { const m = portMode((l.a === s.id ? l.a_if : l.b_if) || {}); return m.text ? html`<div class="sm">${m.text}</div>` : "" })()}${l.issues?.length ? html`<div class="sm" style="color:var(--amber)">${l.issues.map(linkIssue).join("; ")}</div>` : ""}
           </div>
-          ${canEdit ? html`<button class="btn sm" data-edlk="${l.id}" title="${t("Edit")}">${ic("edit")}</button>` : ""}
+          <button class="btn sm" data-edlk="${l.id}">${t("Ports")}</button>
         </div>`;
       }) : html`<div class="sm mute">${t("No connections yet.")}</div>`}
     `.s;
     $("[data-x]", side)?.addEventListener("click", () => { sel = null; renderAll() });
     $("#sdAddLk", side)?.addEventListener("click", () => openLinkModal(null, s.id));
     $$("[data-sel]", side).forEach(a => a.onclick = e => { e.preventDefault(); sel = +a.dataset.sel; renderAll() });
-    $$("[data-edlk]", side).forEach(b => b.onclick = () => openLinkModal(linkBy()[+b.dataset.edlk]));
+    $$("[data-edlk]", side).forEach(b => b.onclick = () => openLink(linkBy()[+b.dataset.edlk]));
   };
 
   /* ---------- Layered Architecture View (Default — matching video design) ---------- */
@@ -564,164 +477,17 @@ NODE.pages.topology = async v => {
       const bRoot = siteMap.get(b).some(n => n.root) || /head office|\bho\b|pusat/i.test(b) ? 0 : 1;
       return aRoot - bRoot || a.localeCompare(b);
     });
-    const LAYER_TITLES = [
-      t("LAYER 1 — INTERCHANGE"),
-      t("LAYER 2 — EDGE"),
-      t("LAYER 3 — MANAGEMENT"),
-      t("LAYER 4 — CORE"),
-      t("LAYER 5 — DISTRIBUTION"),
-      t("LAYER 6 — GATE"),
-    ];
-
-    const cards = siteNames.map((siteName, sIdx) => {
-      const devs = siteMap.get(siteName);
-      const idSet = new Set(devs.map(d => d.id));
-      const siteLinks = data.links.filter(l => idSet.has(l.a) && idSet.has(l.b));
-      const upDevs = devs.filter(d => d.status === "up").length;
-      const downDevs = devs.filter(d => d.status === "down").length;
-      const upLinks = siteLinks.filter(l => l.up).length;
-      const stCls = downDevs === 0 && upDevs === devs.length ? "ok" : upDevs === 0 && devs.length ? "bad" : "warn";
-      const stTxt = stCls === "ok" ? t("Healthy") : stCls === "bad" ? t("Down") : t("Degraded");
-
-      /* Group devices into the 6 architectural layers (non-empty layers shown in exact 1..6 order) */
-      const buckets = [[], [], [], [], [], []];
-      devs.forEach(d => buckets[topoLayer(d)].push(d));
-      buckets.forEach(arr => arr.sort((a, b) => topoLayerRank(a) - topoLayerRank(b) || a.name.localeCompare(b.name)));
-      const activeLayers = buckets.map((arr, idx) => ({ idx, title: LAYER_TITLES[idx], devs: arr })).filter(L => L.devs.length);
-
-      /* Adaptive single-screen sizing based on number of active rows & widest layer */
-      const maxInAny = Math.max(1, ...activeLayers.map(L => L.devs.length));
-      const maxPerRow = maxInAny <= 6 ? 6 : maxInAny <= 8 ? 8 : 10;
-      const totalRows = activeLayers.reduce((sum, L) => sum + Math.ceil(L.devs.length / maxPerRow), 0);
-      const maxCols = Math.max(3, ...activeLayers.map(L => Math.min(maxPerRow, L.devs.length)));
-      const tier = totalRows <= 2
-        ? { r: 23, colW: 190, headGap: 52, rowGap: 112, footGap: 76, layerGap: 10, sc: 1.0 }
-        : totalRows === 3
-        ? { r: 20, colW: 180, headGap: 45, rowGap: 100, footGap: 66, layerGap: 8, sc: 0.92 }
-        : totalRows === 4
-        ? { r: 18, colW: 170, headGap: 40, rowGap: 88, footGap: 58, layerGap: 7, sc: 0.84 }
-        : totalRows === 5
-        ? { r: 16.5, colW: 162, headGap: 35, rowGap: 80, footGap: 52, layerGap: 6, sc: 0.78 }
-        : { r: 15, colW: 152, headGap: 32, rowGap: 72, footGap: 46, layerGap: 5, sc: 0.72 };
-
-      const W = Math.max(1060, maxCols * tier.colW);
-      const padX = 44;
-      const pos = {};
-      const layerHeaders = [];
-      let curY = 16;
-
-      activeLayers.forEach((L, li) => {
-        if (li > 0) curY += tier.layerGap;
-        layerHeaders.push({ y: curY, title: L.title });
-        const rows = [];
-        for (let i = 0; i < L.devs.length; i += maxPerRow) rows.push(L.devs.slice(i, i + maxPerRow));
-        curY += tier.headGap;
-        rows.forEach((row, ri) => {
-          if (ri > 0) curY += tier.rowGap;
-          const usable = W - padX * 2;
-          const step = usable / Math.max(row.length, 1);
-          row.forEach((d, ci) => {
-            const x = row.length === 1 ? W / 2 : padX + step * (ci + 0.5);
-            pos[d.id] = { x, y: curY, _col: ci, _layer: L.idx, _row: ri };
-          });
-        });
-        curY += tier.footGap;
-      });
-      const H = Math.max(190, curY + 6);
-
-      /* Group parallel links between same pair */
-      const pairCount = {}, pairSeen = {};
-      siteLinks.forEach(l => { const k = `${l.a}-${l.b}`; pairCount[k] = (pairCount[k] || 0) + 1 });
-
-      const svgLinks = siteLinks.map(l => {
-        const pa = pos[l.a], pb = pos[l.b]; if (!pa || !pb) return "";
-        const { src, dst } = orientTopoLink(l, B[l.a], B[l.b], pa, pb, false);
-        const k = `${l.a}-${l.b}`, idx = pairSeen[k] || 0; pairSeen[k] = idx + 1;
-        const obstacles = devs.filter(d => d.id !== l.a && d.id !== l.b).map(d => pos[d.id]).filter(Boolean);
-        const { d, mx, my } = topoCurve(src, dst, idx, pairCount[k], obstacles, tier.r + 14);
-        const c = linkColor(l);
-        const badge = linkBadgeText(l);
-        const bw = badge ? Math.max(42, badge.length * 6.4 + 16) : 0;
-        const isLit = sel != null && (l.a === sel || l.b === sel);
-        const isDim = sel != null && !isLit;
-        return `<g class="topo-lk-g ${l.up ? "up" : "dn"} ${isLit ? "lit" : ""} ${isDim ? "dim" : ""}" data-lk="${l.id}">
-          <path class="topo-lk-glow" d="${d}" stroke="${c}"/>
-          <path class="topo-lk-flow ${l.up ? "" : "dn"}" d="${d}" stroke="${c}"/>
-          <path class="topo-lk-hit" d="${d}"/>
-          ${badge ? `<g class="topo-lk-pill" transform="translate(${mx.toFixed(1)} ${my.toFixed(1)}) scale(${tier.sc.toFixed(2)})">
-            <rect x="${(-bw / 2).toFixed(1)}" y="-9" width="${bw.toFixed(1)}" height="18" rx="5" stroke="${c}"/>
-            <text y="3.2" text-anchor="middle" fill="${c}">${esc(badge)}</text>
-          </g>` : ""}
-        </g>`;
-      }).join("");
-
-      const svgLayers = layerHeaders.map(lh => `
-        <g class="topo-lh">
-          <text x="28" y="${lh.y}" class="topo-lh-txt">${esc(lh.title)}</text>
-          <line x1="28" y1="${lh.y + 6}" x2="${W - 28}" y2="${lh.y + 6}" class="topo-lh-line"/>
-        </g>`).join("");
-
-      const r = tier.r, haloR = r + 5, spofR = r + 7.5, icScale = (r / 28).toFixed(2), icOff = (-12 * (r / 28)).toFixed(1);
-      const pillW = Math.round(r * 1.35), pillH = Math.max(11, Math.round(r * 0.56));
-      const nmY = (r + pillH * 0.5 + 13 * tier.sc).toFixed(1);
-      const subY = (r + pillH * 0.5 + 25 * tier.sc).toFixed(1);
-      const ipY = (r + pillH * 0.5 + 37 * tier.sc).toFixed(1);
-
-      const svgNodes = devs.map(d => {
-        const p = pos[d.id], c = stCol(d.status);
-        const isSel = sel === d.id;
-        const stLbl = d.status === "up" ? "UP" : d.status === "down" ? "DOWN" : d.status === "degraded" ? "WARN" : "UNK";
-        const sub = d.model || t("role_" + d.role);
-        const shortName = d.name.length > 20 ? d.name.slice(0, 19) + "…" : d.name;
-        const shortSub = sub.length > 22 ? sub.slice(0, 21) + "…" : sub;
-        return `<g class="topo-arch-nd ${isSel ? "sel" : ""} st-${d.status || "unknown"}" data-n="${d.id}" transform="translate(${p.x.toFixed(1)} ${p.y.toFixed(1)})">
-          <circle class="nd-halo" r="${haloR.toFixed(1)}" stroke="${c}" fill="${c}"/>
-          ${spof.has(d.id) ? `<circle r="${spofR.toFixed(1)}" fill="none" stroke="#f59e0b" stroke-width="1.2" stroke-dasharray="3 4" opacity=".85"/>` : ""}
-          <circle class="nd-body" r="${r.toFixed(1)}" stroke="${c}"/>
-          <g transform="translate(${icOff} ${icOff}) scale(${icScale})"><path class="nd-ic" d="${topoDeviceIcon(d)}"/></g>
-          <g transform="translate(0 ${(r - 1).toFixed(1)})">
-            <rect class="nd-pill" x="${(-pillW / 2).toFixed(1)}" y="${(-pillH / 2).toFixed(1)}" width="${pillW}" height="${pillH}" rx="${(pillH / 2).toFixed(1)}" fill="${c}"/>
-            <text class="nd-pill-t" y="${(pillH * 0.22).toFixed(1)}" text-anchor="middle" style="font-size:${(7.8 * tier.sc).toFixed(1)}px">${stLbl}</text>
-          </g>
-          ${d.alerts ? `<g transform="translate(${(r * 0.78).toFixed(1)} ${(-r * 0.78).toFixed(1)})"><circle r="${Math.max(6.5, r * 0.32).toFixed(1)}" fill="#ef4444" stroke="var(--topo-node-bg)" stroke-width="1.5"/><text y="2.6" text-anchor="middle" class="nd-al-t">${d.alerts}</text></g>` : ""}
-          <text class="nd-name" y="${nmY}" text-anchor="middle" style="font-size:${(11.2 * tier.sc).toFixed(1)}px">${esc(shortName)}</text>
-          <text class="nd-sub" y="${subY}" text-anchor="middle" style="font-size:${(9.6 * tier.sc).toFixed(1)}px">${esc(shortSub)}</text>
-          <text class="nd-ip" y="${ipY}" text-anchor="middle" style="font-size:${(9.4 * tier.sc).toFixed(1)}px">${esc(d.ip)}</text>
-        </g>`;
-      }).join("");
-
-      const sm = sitesMeta[siteName];
-      const subParts = [sm?.region, sm?.segment].filter(Boolean);
-      const subtitle = subParts.length
-        ? `${t("Network Architecture")} · ${subParts.join(" • ")}`
-        : `${t("Network Architecture")} · ${activeLayers.length > 1 ? t("Security & Distribution Layers") : t("Managed Infrastructure")}`;
-
-      return `<section class="topo-site-card" data-site="${esc(siteName)}">
-        <header class="topo-site-hd">
-          <div class="topo-site-id">
-            <div class="topo-site-ico"><svg viewBox="0 0 24 24"><path d="M4 21V7l8-4 8 4v14M9 21v-4h6v4M9 11h.01M15 11h.01M9 14h.01M15 14h.01"/></svg></div>
-            <div>
-              <h3>${esc(siteName)}</h3>
-              <div class="topo-site-sub">${esc(subtitle)}</div>
-            </div>
-          </div>
-          <div class="topo-health-pill ${stCls}"><i></i><span>${upDevs}/${devs.length} Up • ${esc(stTxt)}</span></div>
-        </header>
-        <div class="topo-stage-wrap">
-          <svg class="topo-stage" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">
-            ${svgLayers}
-            <g class="topo-links-layer">${svgLinks}</g>
-            <g class="topo-nodes-layer">${svgNodes}</g>
-          </svg>
-        </div>
-        <footer class="topo-site-ft">
-          <div class="topo-ft-stats">
-            <span>${t("Total Devices")}: <b>${devs.length}</b></span>
-            <span>${t("Active Links")}: <b class="${upLinks ? "ok" : ""}">${upLinks} ${t("Link")}</b>${siteLinks.length !== upLinks ? ` / ${siteLinks.length}` : ""}</span>
-          </div>
-          <div class="topo-live"><i></i><span>${t("Real-time updates active")}</span></div>
-        </footer>
-      </section>`;
+    const cards = siteNames.map(siteName => {
+      const devs = siteMap.get(siteName), idSet = new Set(devs.map(d => d.id)), siteLinks = data.links.filter(l => idSet.has(l.a) && idSet.has(l.b));
+      const upDevs = devs.filter(d => d.status === "up").length, downDevs = devs.filter(d => d.status === "down").length, upLinks = siteLinks.filter(l => l.up).length;
+      const stCls = upDevs === devs.length ? "ok" : downDevs === devs.length ? "bad" : "warn", ends = siteLinks.length * 2, known = siteLinks.reduce((n, l) => n + !!l.a_port + !!l.b_port, 0);
+      const bad = siteLinks.filter(l => l.issues?.length).length, sm = sitesMeta[siteName], sub = [sm?.region, sm?.segment].filter(Boolean).join(" · ");
+      return html`<section class="topo-site-card" data-site="${siteName}">
+        <header class="topo-site-hd"><div><h3>${siteName}</h3>${sub ? html`<div class="topo-site-sub">${sub}</div>` : ""}</div>
+          <div class="topo-health-pill ${stCls}"><i></i><span>${upDevs}/${devs.length} ${t("devices up")}</span></div></header>
+        <div class="topo-stage-wrap">${raw(topoSvg(devs, siteLinks, { sel, spof }))}</div>
+        <footer class="topo-site-ft">${siteLinks.length ? html`<span>${t("Links up")} <b>${upLinks}/${siteLinks.length}</b></span><span>${t("Ports known")} <b>${known}/${ends}</b></span>` : html`<span>${t("No connections yet.")}</span>`}${bad ? html`<span style="color:var(--amber)">${bad} ${t("with settings that do not match")}</span>` : ""}</footer>
+      </section>`.s;
     }).join("");
 
     /* Cross-site WAN / SD-WAN links strip */
@@ -729,7 +495,7 @@ NODE.pages.topology = async v => {
     const crossHtml = crossLinks.length ? `<section class="topo-site-card topo-wan-card">
       <header class="topo-site-hd">
         <div class="topo-site-id">
-          <div class="topo-site-ico"><svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zM2 12h20M12 2a15 15 0 0 1 0 20M12 2a15 15 0 0 0 0 20"/></svg></div>
+          
           <div>
             <h3>${t("Inter-Site Links (WAN / SD-WAN)")}</h3>
             <div class="topo-site-sub">${t("Cross-location connections between managed sites")}</div>
@@ -756,6 +522,7 @@ NODE.pages.topology = async v => {
       }).join("")}</div>
     </section>` : "";
 
+    host.classList.toggle("many", siteNames.length > 1);
     host.innerHTML = cards + crossHtml;
 
     /* Bind interactions on layered cards */
@@ -765,7 +532,7 @@ NODE.pages.topology = async v => {
         showNodeTip(B[id], e);
         const card = el.closest(".topo-site-card");
         if (card) {
-          $$(".topo-lk-g", card).forEach(g => {
+          $$(".tm-lk", card).forEach(g => {
             const lk = linkBy()[+g.dataset.lk];
             const hit = lk && (lk.a === id || lk.b === id);
             g.classList.toggle("hov-lit", hit);
@@ -776,16 +543,17 @@ NODE.pages.topology = async v => {
       el.addEventListener("mousemove", moveTip);
       el.addEventListener("mouseleave", () => {
         hideTip();
-        $$(".topo-lk-g", host).forEach(g => g.classList.remove("hov-lit", "hov-dim"));
+        $$(".tm-lk", host).forEach(g => g.classList.remove("hov-lit", "hov-dim"));
       });
       el.addEventListener("click", e => { e.stopPropagation(); sel = sel === id ? null : id; renderAll() });
     });
+    $$("[tabindex]", host).forEach(el => el.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); el.dispatchEvent(new MouseEvent("click", { bubbles: true })) } });
     $$("[data-lk]", host).forEach(el => {
       const lk = linkBy()[+el.dataset.lk];
       el.addEventListener("mouseenter", e => showLinkTip(lk, e));
       el.addEventListener("mousemove", moveTip);
       el.addEventListener("mouseleave", hideTip);
-      el.addEventListener("click", e => { e.stopPropagation(); if (canEdit && lk) openLinkModal(lk) });
+      el.addEventListener("click", e => { e.stopPropagation(); if (lk) openLink(lk) });
     });
   };
 
@@ -809,11 +577,11 @@ NODE.pages.topology = async v => {
       const c = stCol(n.status), r = n.root ? 26 : 22;
       return `<g class="nd ${sel === n.id ? "sel" : ""}" data-n="${n.id}" transform="translate(${n.x} ${n.y})" style="cursor:pointer">
         <circle class="ring" r="${r}" stroke="${c}"/>
-        ${spof.has(n.id) ? `<circle r="${r + 5}" fill="none" stroke="#f59e0b" stroke-dasharray="2 4" opacity=".85"/>` : ""}
+        ${spof.has(n.id) ? `<circle r="${r + 5}" fill="none" stroke="var(--amber)" stroke-dasharray="2 4" opacity=".85"/>` : ""}
         <g transform="translate(-9 -9) scale(.75)"><path class="ic" d="${topoDeviceIcon(n)}"/></g>
         <text y="${r + 15}" text-anchor="middle" style="font-weight:600">${esc(n.name)}</text>
-        <text y="${r + 28}" text-anchor="middle" style="fill:#38bdf8;font-size:9.5px;font-family:var(--f-mono)">${esc(n.ip)}</text>
-        ${n.alerts ? `<circle cx="${r - 4}" cy="${-(r - 4)}" r="8" fill="#ef4444"/><text x="${r - 4}" y="${-(r - 7)}" text-anchor="middle" style="fill:#fff;font-size:10px;font-weight:700">${n.alerts}</text>` : ""}
+        <text y="${r + 28}" text-anchor="middle" style="fill:var(--mute);font-size:9.5px;font-family:var(--f-mono)">${esc(n.ip)}</text>
+        ${n.alerts ? `<circle cx="${r - 4}" cy="${-(r - 4)}" r="8" fill="var(--red)"/><text x="${r - 4}" y="${-(r - 7)}" text-anchor="middle" style="fill:#fff;font-size:10px;font-weight:700">${n.alerts}</text>` : ""}
       </g>`;
     }).join("");
     $("#vp", v).setAttribute("transform", `translate(${vp.x} ${vp.y}) scale(${vp.k})`);
@@ -829,7 +597,7 @@ NODE.pages.topology = async v => {
       el.addEventListener("mouseenter", e => showLinkTip(lk, e));
       el.addEventListener("mousemove", moveTip);
       el.addEventListener("mouseleave", hideTip);
-      el.addEventListener("click", e => { e.stopPropagation(); if (canEdit && lk) openLinkModal(lk) });
+      el.addEventListener("click", e => { e.stopPropagation(); if (lk) openLink(lk) });
     });
   };
 
@@ -856,7 +624,7 @@ NODE.pages.topology = async v => {
       <button class="btn" id="rl">${t("Re-layout")}</button>
       <span class="mute sm right" id="tm"></span>
     </div>
-    <div class="topo-hint mute sm">${t("Hover over a device to view performance details and port status.")}${canEdit ? " " + t("Click any link to edit or delete the connection flow.") : ""}</div>
+    <div class="tm-leg sm mute"><span><i style="background:var(--green)"></i>${t("Up")}</span><span><i style="background:var(--amber)"></i>${t("80% used or more")}</span><span><i style="background:var(--red)"></i>${t("Down or full")}</span><span><i class="thick"></i>${t("10 Gbps or more")}</span><span><i class="spof"></i>${t("Single point of failure")}</span><span><em>Te1/0/1</em> ${t("port found by NODE, not yet confirmed")}</span></div>
     <div class="topo-wrap">
       <div class="topo-arch" id="tl"></div>
       <div class="topo" id="tp" hidden>
@@ -867,11 +635,7 @@ NODE.pages.topology = async v => {
           <button class="btn sm" id="zf">${ic("fit")}</button>
         </div>
         <div class="leg">
-          <span style="color:#10b981">● ${t("Data / Up")}</span>
-          <span style="color:#60a5fa">● MGMT</span>
-          <span style="color:#22d3ee">● Uplink</span>
-          <span style="color:#f59e0b">● &gt;80% / Backup</span>
-          <span style="color:#ef4444">● &gt;95% / ${t("down")}</span>
+          <span><i style="background:var(--green)"></i>${t("Up")}</span><span><i style="background:var(--amber)"></i>${t("80% used or more")}</span><span><i style="background:var(--red)"></i>${t("Down or full")}</span>
         </div>
       </div>
       <div class="side topo-side hide" id="side"></div>

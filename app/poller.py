@@ -2,7 +2,7 @@
 and the scheduled jobs (analysis, backups, topology discovery, retention)."""
 import threading, time, traceback, datetime as dt
 from concurrent.futures import ThreadPoolExecutor
-from . import alerting, backup, clients, config, ifaces, db, duty, insight, logdaily, netutil, notify, settings, snmp, security, topology
+from . import alerting, backup, clients, config, ifaces, db, duty, insight, logdaily, netutil, notify, portinfo, settings, snmp, security, topology
 
 log = config.log
 _prev: dict = {}
@@ -95,6 +95,8 @@ def snmp_collect(dev, c, profile, tick):
             out["sys_name"] = v
         elif k == OID["sysdescr"]:
             out["sys_descr"] = v[:500]
+            if snmp.model_of(v) and (not dev.get("model") or "Platform Software" in dev["model"]):
+                out["model"] = snmp.model_of(v)
         elif k == OID["sysoid"]:
             out["sys_oid"] = v
     oper = snmp.table(ip, c, OID["ifoper"])
@@ -112,6 +114,11 @@ def snmp_collect(dev, c, profile, tick):
                      ON CONFLICT (device_id,if_index) DO UPDATE SET name=EXCLUDED.name,descr=EXCLUDED.descr,alias=EXCLUDED.alias,speed_bps=EXCLUDED.speed_bps,mac=EXCLUDED.mac,admin_up=EXCLUDED.admin_up,oper_up=EXCLUDED.oper_up,updated_at=now()""",
                   (dev["id"], int(idx), nm, descr.get(idx, ""), alias.get(idx, "")[:200], snmp.to_int(hs.get(idx)) * 1_000_000, snmp.mac(macs.get(idx, "")), admin.get(idx, "1").startswith("up") or admin.get(idx, "1").startswith("1"), oper[idx].startswith("up") or oper[idx].startswith("1")))
         collect_sensors(dev, c)
+    if portinfo.due(dev["id"]):
+        try:
+            portinfo.refresh(dev, c)
+        except Exception as e:  # extra knowledge about ports must never cost a poll
+            log.warning("port details of %s: %s", dev["name"], e)
     hin, hout = snmp.table(ip, c, OID["hcin"]), snmp.table(ip, c, OID["hcout"])
     ierr = snmp.table(ip, c, OID["inerr"])
     now = time.time()
@@ -211,7 +218,7 @@ def apply(dev, s):
     upd = dict(status=status, fail_count=fails, last_poll=now)
     if s["reachable"]:
         upd["last_seen"] = now
-    for k in ("uptime_s", "sys_name", "sys_descr", "sys_oid"):
+    for k in ("uptime_s", "sys_name", "sys_descr", "sys_oid", "model"):
         if s.get(k) not in (None, ""):
             upd[k] = s[k]
     sets = ",".join(f"{k}=%s" for k in upd)

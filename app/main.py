@@ -6,7 +6,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
-from . import alerting, analyzer, backup as app_backup, bulk, chatops, clients, cmdb, dashboards, config, configure, db, desktop, discovery, duty, feed, flow, i18n, ifaces, importer, insight, integrations, ipam, logdaily, maint, mine, monitor, people, sites, reports, netutil, notify, poller, security, seed, settings, siem, snmp, soc, ssh, sso, topology
+from . import alerting, analyzer, backup as app_backup, bulk, chatops, clients, cmdb, dashboards, config, configure, db, desktop, discovery, duty, feed, flow, i18n, ifaces, importer, insight, integrations, ipam, logdaily, maint, mine, monitor, people, portinfo, sites, reports, netutil, notify, poller, security, seed, settings, siem, snmp, soc, ssh, sso, topology
 from .security import audit, need
 
 STATIC = pathlib.Path(__file__).parent / "static"
@@ -533,9 +533,11 @@ def device(did: int, u=R):
     d["events"] = db.q("SELECT ts,kind,detail FROM device_events WHERE device_id=%s ORDER BY ts DESC LIMIT 30", (did,))
     d["insights"] = db.q("SELECT id,severity,title,detail FROM insights WHERE device_id=%s AND active", (did,))
     d["health"] = insight.health_scores().get(did)
-    d["links"] = db.q("""SELECT l.*, CASE WHEN l.a_dev=%s THEN b.name ELSE a.name END peer, CASE WHEN l.a_dev=%s THEN l.a_port ELSE l.b_port END local_port,
-                         CASE WHEN l.a_dev=%s THEN l.b_port ELSE l.a_port END peer_port FROM links l JOIN devices a ON a.id=l.a_dev JOIN devices b ON b.id=l.b_dev
-                         WHERE l.a_dev=%s OR l.b_dev=%s""", (did,) * 5)
+    peers = {p["id"]: p for p in db.q("SELECT id,name,ip,role,site,status FROM devices WHERE id=%s OR id IN (SELECT a_dev FROM links WHERE b_dev=%s UNION SELECT b_dev FROM links WHERE a_dev=%s)", (did, did, did))}
+    d["links"] = []
+    for l in portinfo.fill_links([{**l, "a": l["a_dev"], "b": l["b_dev"]} for l in db.q("SELECT * FROM links WHERE a_dev=%s OR b_dev=%s ORDER BY id", (did, did))], peers):
+        me, o = ("a", "b") if l["a"] == did else ("b", "a")
+        d["links"].append({"id": l["id"], "proto": l["proto"], "peer_id": l[o], "peer": peers[l[o]]["name"], "local_port": l[me + "_port"], "peer_port": l[o + "_port"], "local_if": l[me + "_if"], "issues": l["issues"]})
     return d
 
 
@@ -728,8 +730,12 @@ def topo(site: str = "", u=R):
            "label": l.get("label") or "", "link_type": l.get("link_type") or ("sdwan" if l["proto"] == "sdwan" else "data"),
            "util": max(util.get((l["a_dev"], l["a_port"]), 0), util.get((l["b_dev"], l["b_port"]), 0))}
           for l in links if l["a_dev"] in keep and l["b_dev"] in keep]
+    ls = portinfo.fill_links(ls, devs)
     for l in ls:
-        l["up"] = devs[l["a"]]["status"] != "down" and devs[l["b"]]["status"] != "down"
+        for e in ("a", "b"):  # traffic of a port that was only found now
+            l["util"] = max(l["util"], util.get((l[e], l[e + "_port"]), 0))
+        known = [l[e + "_if"]["oper_up"] for e in ("a", "b") if l[e + "_if"] and l[e + "_src"] in ("lldp", "manual", "mac")]  # a port found by its text is not proof of a broken cable
+        l["up"] = devs[l["a"]]["status"] != "down" and devs[l["b"]]["status"] != "down" and all(known)
     un = db.q("SELECT * FROM unmanaged_neighbors ORDER BY device_id")
     s_devs = {k: v for k, v in devs.items() if k in keep}
     s_adj = {k: {x for x in v if x in keep} for k, v in adj.items() if k in keep}
