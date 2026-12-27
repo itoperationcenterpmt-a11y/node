@@ -2,7 +2,7 @@
 and the scheduled jobs (analysis, backups, topology discovery, retention)."""
 import threading, time, traceback, datetime as dt
 from concurrent.futures import ThreadPoolExecutor
-from . import alerting, backup, clients, config, ifaces, db, duty, insight, logdaily, netutil, notify, portinfo, settings, snmp, security, topology
+from . import alerting, backup, clients, config, ifaces, db, duty, insight, logdaily, netutil, notify, portinfo, porttrack, settings, snmp, security, topology
 
 log = config.log
 _prev: dict = {}
@@ -113,6 +113,7 @@ def snmp_collect(dev, c, profile, tick):
             db.ex("""INSERT INTO interfaces(device_id,if_index,name,descr,alias,speed_bps,mac,admin_up,oper_up,updated_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,now())
                      ON CONFLICT (device_id,if_index) DO UPDATE SET name=EXCLUDED.name,descr=EXCLUDED.descr,alias=EXCLUDED.alias,speed_bps=EXCLUDED.speed_bps,mac=EXCLUDED.mac,admin_up=EXCLUDED.admin_up,oper_up=EXCLUDED.oper_up,updated_at=now()""",
                   (dev["id"], int(idx), nm, descr.get(idx, ""), alias.get(idx, "")[:200], snmp.to_int(hs.get(idx)) * 1_000_000, snmp.mac(macs.get(idx, "")), admin.get(idx, "1").startswith("up") or admin.get(idx, "1").startswith("1"), oper[idx].startswith("up") or oper[idx].startswith("1")))
+        porttrack.speeds(dev, [(int(i), names.get(i) or descr.get(i) or f"if{i}", snmp.to_int(hs.get(i)) * 1_000_000) for i in oper if oper[i].startswith(("up", "1"))])
         collect_sensors(dev, c)
     if portinfo.due(dev["id"]):
         try:
@@ -225,8 +226,8 @@ def apply(dev, s):
     db.ex(f"UPDATE devices SET {sets} WHERE id=%s", list(upd.values()) + [dev["id"]])
     if (st_old == "down") != (status == "down") and st_old != "unknown":
         event(dev["id"], "status", f"{st_old} -> {status}")
-    for p in s.get("ports", []):
-        db.ex("UPDATE interfaces SET oper_up=%s WHERE device_id=%s AND name=%s AND oper_up IS DISTINCT FROM %s", (p["oper"], dev["id"], p["name"], p["oper"]))
+    if s.get("ports"):
+        porttrack.state(dev, [p for p in s["ports"] if db.q("UPDATE interfaces SET oper_up=%s WHERE device_id=%s AND name=%s AND oper_up IS DISTINCT FROM %s RETURNING id", (p["oper"], dev["id"], p["name"], p["oper"]))])
     return status, rows
 
 
@@ -376,6 +377,7 @@ def maybe_jobs():
         threading.Thread(target=_quiet, args=("log summary and purge", siem.purge), daemon=True).start()  # counting millions of rows must not hold up polling
     if now - _last.get("log_today", 0) > 3600:
         _last["log_today"] = now
+        alerting.resolve_stale("port:", 86400)  # a changed port has no all clear of its own; it stays in the port history
         threading.Thread(target=_quiet, args=("log summary of today", lambda: logdaily.run(1, False)), daemon=True).start()
     if now - _last["retention"] > 86400:
         _last["retention"] = now
@@ -389,6 +391,7 @@ def maybe_jobs():
         db.purge_batched("metrics", "ts < now() - (%s * interval '1 day')", (days,))
         db.purge_batched("metrics", "NOT EXISTS (SELECT 1 FROM devices d WHERE d.id = metrics.device_id)")
         db.purge_batched("device_events", "ts < now() - interval '90 days'")
+        porttrack.purge()
         db.purge_batched("client_counts", "ts < now() - interval '90 days'")
         db.purge_batched("wifi_counts", "ts < now() - interval '90 days'")
         db.purge_batched("config_jobs", "started_at < now() - interval '180 days'")

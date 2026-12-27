@@ -9,6 +9,8 @@ const ROLE_ICON = {
   distribution: "M5 9h14v6H5zM8 12h.01M11 12h.01M14 12h.01", access: "M5 9h14v6H5zM8 12h.01M11 12h.01M14 12h.01M17 12h.01", ap: "M12 17v.01M8.5 13.5a5 5 0 0 1 7 0M5.5 10.5a9 9 0 0 1 13 0", server: "M6 5h12v5H6zM6 14h12v5H6zM9 7.5h.01M9 16.5h.01", other: "M12 12h.01M7 12a5 5 0 1 0 10 0 5 5 0 0 0-10 0",
 };
 const topoDeviceIcon = n => {
+  const L = topoLayer(n); // the drawing puts a core switch in the core row by its name, so its icon must say the same
+  if (L < 6 && ROLE_LAYER[n.role] !== L) return ROLE_ICON[["interchange", "firewall", "management", "core", "distribution", "access"][L]] || ROLE_ICON.other;
   if (ROLE_ICON[n.role]) return ROLE_ICON[n.role];
   const txt = `${n.name || ""} ${n.model || ""}`.toLowerCase();
   if (/panorama|mgmt|manage/.test(txt)) return ROLE_ICON.management;
@@ -54,12 +56,12 @@ function orientTopoLink(link, aDev, bDev, posA, posB, useDepth = false) {
     : { src: posA, dst: posB, srcDev: aDev, dstDev: bDev, swapped: false };
 }
 
-NODE.pages.topology = async v => {
-  let rawData, data, sel = null, mode = lsGet("node.topo.view") || "layered", vp = { x: 0, y: 0, k: 1 };
+NODE.pages.topology = async (v, r) => {
+  let rawData, data, sel = +r?.q?.get("sel") || null, mode = lsGet("node.topo.view") || "layered", vp = { x: 0, y: 0, k: 1 };
   const pts = new Map(); let drag = null, pinch = 0;
   const st = NODE.F.topology ||= {};
   const ownScope = S.user?.scope === "own";
-  let topoSite = ownScope ? (S.user.site || "") : (st.site !== undefined ? st.site : (NODE.F.devices?.site !== undefined ? NODE.F.devices.site : (S.site || "")));
+  let topoSite = ownScope ? (S.user.site || "") : (r?.q?.has("site") ? r.q.get("site") : st.site !== undefined ? st.site : (NODE.F.devices?.site !== undefined ? NODE.F.devices.site : (S.site || "")));
   const syncTopoSite = s => {
     topoSite = s || "";
     st.site = topoSite;
@@ -401,7 +403,7 @@ NODE.pages.topology = async v => {
     side.innerHTML = html`
       <div class="row"><h3 style="margin:0">${s.name}</h3><button class="btn sm right" data-x>${ic("close")}</button></div>
       <div class="row" style="margin:8px 0">${chip(s.status)}${score(s.health)}</div>
-      <div class="sm mute">${s.ip} · ${(s.model || "").toLowerCase().startsWith((s.vendor || "").toLowerCase()) ? s.model : `${s.vendor} ${s.model}`}<br>${s.site} · ${t("role_" + s.role)}${s.root ? " · " + t("root") : ""}<br>
+      <div class="sm mute">${s.ip} · ${(s.model || "").toLowerCase().startsWith((s.vendor || "").toLowerCase()) ? s.model : `${s.vendor} ${s.model}`}<br>${brandChip(s)} ${s.site} · ${t("role_" + s.role)}${s.root ? " · " + t("root") : ""}<br>
         ${t("Ports")}: ${s.ports_total ? `${s.ports_up}/${s.ports_total} UP` : "-"} · ${t("Links")}: ${nLinks.length}
         ${s.cpu != null || s.mem != null || s.ping_ms != null ? html`<br>CPU ${s.cpu != null ? Math.round(s.cpu) + "%" : "-"} · RAM ${s.mem != null ? Math.round(s.mem) + "%" : "-"} · ${s.ping_ms != null ? num(s.ping_ms, 1) + " ms" : "-"}` : ""}
         ${spof.has(s.id) ? html`<br><span style="color:var(--amber)">${t("Single point of failure")}</span>` : ""}
@@ -459,12 +461,12 @@ NODE.pages.topology = async v => {
       const devs = siteMap.get(siteName), idSet = new Set(devs.map(d => d.id)), siteLinks = data.links.filter(l => idSet.has(l.a) && idSet.has(l.b));
       const upDevs = devs.filter(d => d.status === "up").length, downDevs = devs.filter(d => d.status === "down").length, upLinks = siteLinks.filter(l => l.up).length;
       const stCls = upDevs === devs.length ? "ok" : downDevs === devs.length ? "bad" : "warn", ends = siteLinks.length * 2, known = siteLinks.reduce((n, l) => n + !!l.a_port + !!l.b_port, 0);
-      const bad = siteLinks.filter(l => l.issues?.length).length, sm = sitesMeta[siteName], sub = [sm?.region, sm?.segment].filter(Boolean).join(" · ");
+      const bad = siteLinks.filter(l => l.issues?.length).length, sm = sitesMeta[siteName], sub = [sm?.address, sm?.region, sm?.segment].filter(Boolean).join(" · ");
       return html`<section class="topo-site-card" data-site="${siteName}">
         <header class="topo-site-hd"><div><h3>${siteName}</h3>${sub ? html`<div class="topo-site-sub">${sub}</div>` : ""}</div>
-          <div class="topo-health-pill ${stCls}"><i></i><span>${upDevs}/${devs.length} ${t("devices up")}</span></div></header>
+          <div class="topo-health-pill ${stCls}"><i></i><span>${upDevs}/${devs.length} ${t("devices up")}</span></div><button class="btn sm topo-pr" data-print="${siteName}" title="${t("Print")} ${siteName}" aria-label="${t("Print")} ${siteName}">${ic("print")}</button></header>
         <div class="topo-stage-wrap">${raw(topoSvg(devs, siteLinks, { sel, spof }))}</div>
-        <footer class="topo-site-ft">${siteLinks.length ? html`<span>${t("Links up")} <b>${upLinks}/${siteLinks.length}</b></span><span>${t("Ports known")} <b>${known}/${ends}</b></span>` : html`<span>${t("No connections yet.")}</span>`}${bad ? html`<span style="color:var(--amber)">${bad} ${t("with settings that do not match")}</span>` : ""}</footer>
+        <footer class="topo-site-ft"><div class="topo-brands">${brandCount(devs).filter(x => x.b).map(({ b, n }) => brandChip(b, n))}</div>${siteLinks.length ? html`<span>${t("Links up")} <b>${upLinks}/${siteLinks.length}</b></span><span>${t("Ports known")} <b>${known}/${ends}</b></span>` : html`<span>${t("No connections yet.")}</span>`}${bad ? html`<span style="color:var(--amber)">${bad} ${t("with settings that do not match")}</span>` : ""}</footer>
       </section>`.s;
     }).join("");
 
@@ -503,6 +505,7 @@ NODE.pages.topology = async v => {
     host.classList.toggle("many", siteNames.length > 1);
     host.innerHTML = cards + crossHtml;
 
+    $$("[data-print]", host).forEach(b => b.onclick = e => { e.stopPropagation(); NODE.topoPrint(data, b.dataset.print) });
     /* Bind interactions on layered cards */
     $$("[data-n]", host).forEach(el => {
       const id = +el.dataset.n;
@@ -566,8 +569,9 @@ NODE.pages.topology = async v => {
         <circle class="ring" r="${r}" stroke="${c}"/><circle r="${r}" fill="${c}" opacity=".13"/>
         ${spof.has(n.id) ? `<circle r="${r + 5}" fill="none" stroke="var(--amber)" stroke-dasharray="2 4" opacity=".85"/>` : ""}
         <g transform="translate(-9 -9) scale(.75)"><path class="ic" d="${topoDeviceIcon(n)}"/></g>
+        ${(bd => bd && k > .5 ? `<rect x="${-(topoText(bd.label, "700 7.5px") + 8) / 2}" y="${r - 9}" width="${topoText(bd.label, "700 7.5px") + 8}" height="11" rx="3" fill="${bd.bg}"/><text y="${r - .8}" text-anchor="middle" style="fill:${bd.fg};font-size:7.5px;font-weight:700">${esc(bd.label)}</text>` : "")(brandOf(n))}
         <g class="nl ${shown.has(n.id) ? "" : "off"}"><text y="${r + 14 / k}" text-anchor="middle" style="font-weight:600;font-size:${11 / k}px">${esc(n.name)}</text>
-        ${ip ? `<text y="${r + 27 / k}" text-anchor="middle" style="fill:var(--mute);font-size:${10 / k}px;font-family:var(--f-mono)">${esc(n.ip)}</text>` : ""}</g>
+        ${ip ? `<rect x="${-(topoText(n.ip, "400 10px monospace") / 2 + 3) / k}" y="${r + 18 / k}" width="${(topoText(n.ip, "400 10px monospace") + 6) / k}" height="${12 / k}" rx="${3 / k}" fill="var(--topo-card)"/><text y="${r + 27 / k}" text-anchor="middle" style="fill:var(--mute);font-size:${10 / k}px;font-family:var(--f-mono)">${esc(n.ip)}</text>` : ""}</g>
         ${n.alerts ? `<circle cx="${r - 4}" cy="${-(r - 4)}" r="8" fill="var(--red)"/><text x="${r - 4}" y="${-(r - 7)}" text-anchor="middle" style="fill:#fff;font-size:10px;font-weight:700">${n.alerts}</text>` : ""}
       </g>`;
     }).join("");
@@ -591,6 +595,8 @@ NODE.pages.topology = async v => {
   const renderAll = () => {
     if (!data) return;
     $("#tm", v).textContent = `${data.nodes.length} ${t("devices")} · ${data.links.length} ${t("links")}${data.unmanaged.length ? " · " + data.unmanaged.length + " " + t("unmanaged") : ""}`;
+    const gb = $("#tgap", v), has = by(), miss = data.links.filter(l => !/^(sdwan|mgmt)$/.test(linkType(l)) && ["a", "b"].some(k => !l[k + "_port"] && has[l[k]]?.ports_total)).length;
+    if (gb) { gb.hidden = !miss; gb.textContent = `${miss} ${t("without a port")}` }
     $("#tl", v).hidden = mode !== "layered";
     $("#tp", v).hidden = mode !== "graph";
     $("#rl", v).hidden = mode !== "graph";
@@ -609,6 +615,8 @@ NODE.pages.topology = async v => {
       ${canEdit ? html`<button class="btn pri" id="addlk">${ic("plus")}${t("Add connection flow")}</button>` : ""}
       <button class="btn" id="rd">${ic("refresh")}${t("Rediscover links")}</button>
       <button class="btn" id="rl">${t("Re-layout")}</button>
+      ${canEdit ? html`<button class="btn" id="tgap" hidden></button>` : ""}
+      <button class="btn" id="tprint">${ic("print")}${t("Print")}</button>
       <span class="mute sm right" id="tm"></span>
     </div>
     <div class="tm-leg sm mute"><span><i style="background:var(--green)"></i>${t("Up")}</span><span><i style="background:var(--amber)"></i>${t("80% used or more")}</span><span><i style="background:var(--red)"></i>${t("Down or full")}</span><span><i class="thick"></i>${t("10 Gbps or more")}</span><span><i class="spof"></i>${t("Single point of failure")}</span><span><em>Te1/0/1</em> ${t("port found by NODE, not yet confirmed")}</span></div>
@@ -638,6 +646,8 @@ NODE.pages.topology = async v => {
     applySiteFilter(true);
   });
   $("#addlk", v)?.addEventListener("click", () => openLinkModal(null, sel));
+  $("#tprint", v).onclick = () => NODE.topoPrint(data, topoSite);
+  $("#tgap", v)?.addEventListener("click", () => NODE.topoGaps(topoSite, () => load(false)));
   $("#tl", v).addEventListener("click", () => { if (sel != null) { sel = null; renderAll() } });
   const zoom = (f, cx, cy) => { const el = $("#tp", v).getBoundingClientRect(); cx = cx ?? el.width / 2; cy = cy ?? el.height / 2; const k = Math.max(.15, Math.min(4, vp.k * f)); vp.x = cx - (cx - vp.x) * k / vp.k; vp.y = cy - (cy - vp.y) * k / vp.k; vp.k = k; drawGraph() };
   $("#zi", v).onclick = () => zoom(1.3); $("#zo", v).onclick = () => zoom(1 / 1.3); $("#zf", v).onclick = () => { fit(); drawGraph() };

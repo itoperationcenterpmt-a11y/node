@@ -2,7 +2,7 @@
 and automatic topology (LLDP and CDP neighbour tables, resolved against known devices)."""
 import ipaddress, re, socket, threading, time, uuid
 from concurrent.futures import ThreadPoolExecutor
-from . import config, db, netutil, security, snmp, settings, topology
+from . import config, db, netutil, oui, security, snmp, settings, topology
 
 log = config.log
 JOBS: dict = {}
@@ -57,7 +57,7 @@ def guess_role(descr: str, services: int, nports: int):
 
 SERVICES = {22: "ssh", 23: "telnet", 80: "http", 443: "https", 445: "smb", 554: "rtsp", 1883: "mqtt", 3389: "rdp", 5900: "vnc",
             8000: "hik-sdk", 8554: "rtsp-alt", 8883: "mqtts", 9100: "print", 502: "modbus", 37777: "dahua"}
-# shortcut: tiny MAC vendor hint list (first 3 bytes), only to label cameras and IoT boards. Upgrade to a full OUI file when needed.
+# short names for the makers that decide the type of a found device; every other maker comes from oui.py
 OUI = {"44:19:b6": "Hikvision", "bc:ad:28": "Hikvision", "c0:56:e3": "Hikvision", "3c:ef:8c": "Dahua", "90:02:a9": "Dahua", "00:40:8c": "Axis", "ac:cc:8e": "Axis",
        "b8:27:eb": "Raspberry Pi", "dc:a6:32": "Raspberry Pi", "e4:5f:01": "Raspberry Pi", "24:0a:c4": "Espressif", "30:ae:a4": "Espressif"}
 
@@ -109,7 +109,7 @@ def probe(ip: str, creds: list, known_ips: set | None = None):
     if not ok and not ports:
         return None
     mac = arp_mac(ip)
-    vendor = OUI.get(mac[:8], "")
+    vendor = OUI.get(mac[:8], "") or oui.vendor(mac)
     try:
         hostname = socket.gethostbyaddr(ip)[0]
     except OSError:
@@ -337,10 +337,22 @@ def _looks_descr(port: str) -> bool:
     return " " in (port or "").strip()
 
 
+def _moved(did: int, port: str, new: int, here: set):
+    """Another device answers on a port that led somewhere else until now: write it down, uplinks do not move by themselves."""
+    from . import porttrack
+    old = db.q1("""SELECT d.id, d.name FROM links l JOIN devices d ON d.id = CASE WHEN l.a_dev=%s THEN l.b_dev ELSE l.a_dev END WHERE l.proto IN ('lldp','cdp') AND d.id <> %s
+                   AND ((l.a_dev=%s AND l.a_port=%s) OR (l.b_dev=%s AND l.b_port=%s)) ORDER BY l.last_seen DESC LIMIT 1""", (did, new, did, port, did, port)) if port else None
+    if old and old["id"] not in here:
+        porttrack.save({"id": did}, [(port, "neighbour", old["name"], db.q1("SELECT name FROM devices WHERE id=%s", (new,))["name"])])
+
+
 def store(did: int, nbrs: list, devs: list, macs: dict, set_src: bool = False):
     seen_links, seen_un = 0, 0
-    for n in nbrs:
-        other = resolve(n, devs, macs)
+    found = [(n, resolve(n, devs, macs)) for n in nbrs]
+    here: dict[str, set] = {}
+    for n, other in found:
+        here.setdefault((n["local"] or "").strip(), set()).add(other)
+    for n, other in found:
         if other and other != did:
             a, b = (did, other) if did < other else (other, did)
             lp = (n["local"] or "").strip()
@@ -366,6 +378,7 @@ def store(did: int, nbrs: list, devs: list, macs: dict, set_src: bool = False):
                     db.ex(f"UPDATE links SET last_seen=now(), src_dev={src_sql} WHERE id=%s", (did, ex["id"]))
             else:
                 db.ex("INSERT INTO links(a_dev,a_port,b_dev,b_port,proto,src_dev) VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING", (a, ap, b, bp, n["proto"], did))
+                _moved(did, lp, other, here[lp])
             seen_links += 1
         elif not other and (n["name"] or n["ip"]):
             db.ex("""INSERT INTO unmanaged_neighbors(device_id,local_port,remote_name,remote_port,remote_ip,remote_mac,proto) VALUES (%s,%s,%s,%s,%s,%s,%s)

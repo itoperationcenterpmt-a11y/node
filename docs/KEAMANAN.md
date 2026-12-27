@@ -38,6 +38,10 @@ Di balik reverse proxy (Nginx/Traefik), atur `FORWARDED_ALLOW_IPS` (bawaan `127.
 
 Push konfigurasi tidak punya rollback otomatis. Backup sebelum dan sesudah tersimpan dan diff-nya terlihat, jadi pemulihan dilakukan dengan mengirim kembali isi backup sebelumnya, secara manual.
 
+SNMP v2c mengirim community dan jawabannya tanpa enkripsi. Administration > Credentials menandai login seperti itu; **How to switch to v3** memuat perintah per merek. Coba di satu switch dulu, tekan **Test**, baru pindahkan sisanya.
+
+Riwayat MAC per port disimpan 30 hari dan riwayat perubahan port 365 hari. Akun yang dibatasi satu site hanya bisa mencari di site-nya.
+
 Telnet mengirim kata sandi tanpa enkripsi. Pakai hanya bila perangkat tidak punya SSH.
 
 Aplikasi melayani HTTP biasa. Letakkan di belakang reverse proxy HTTPS dan set `COOKIE_SECURE=true`.

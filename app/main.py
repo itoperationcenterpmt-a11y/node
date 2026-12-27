@@ -6,11 +6,11 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
-from . import alerting, analyzer, backup as app_backup, bulk, cache, chatops, checks, clients, cmdb, dashboards, config, configure, db, desktop, discovery, duty, feed, flow, i18n, ifaces, importer, insight, integrations, ipam, logdaily, maint, mine, monitor, people, portinfo, sites, reports, netutil, notify, poller, security, seed, settings, siem, snmp, soc, ssh, sso, trendmicro, topology, unlock
+from . import alerting, analyzer, backup as app_backup, bulk, cache, chatops, checks, clients, cmdb, dashboards, config, configure, db, desktop, discovery, duty, feed, flow, i18n, ifaces, importer, insight, integrations, ipam, logdaily, maint, mine, monitor, pathfind, people, portinfo, porttrack, sites, reports, netutil, notify, poller, security, seed, settings, siem, snmp, soc, ssh, sso, trendmicro, topology, unlock
 from .security import audit, need
 
 STATIC = pathlib.Path(__file__).parent / "static"
-VERSION = "2.6.1"
+VERSION = "2.7.0"
 CATEGORIES = {"network", "pc", "cctv", "iot", "other"}
 DEFAULT_PORT = {"pc": 3389, "cctv": 554, "iot": 1883}  # service port that proves the device is alive when it drops ping
 
@@ -1503,7 +1503,16 @@ class CredIn(BaseModel):
 
 @api.get("/admin/credentials")
 def creds(u=A):
-    return db.q("SELECT id,name,kind,created_at FROM credentials ORDER BY kind,name")
+    rows = db.q("SELECT c.id,c.name,c.kind,c.created_at,c.data_enc,(SELECT count(*) FROM devices d WHERE c.id IN (d.snmp_cred,d.ssh_cred)) devices FROM credentials c ORDER BY kind,name")
+    for r in rows:  # only how safe the login is, never what is in it
+        enc = r.pop("data_enc")
+        if r["kind"] == "snmp":
+            try:
+                x = security.dec(enc)
+                r["version"], r["level"] = str(x.get("version", "2c")), x.get("level", "authPriv") if str(x.get("version")) == "3" else ""
+            except Exception:
+                r["version"] = r["level"] = ""
+    return rows
 
 
 @api.post("/admin/credentials")
@@ -1800,7 +1809,7 @@ async def terminal(ws: WebSocket, did: int, proto: str = "ssh"):
 
 
 app.websocket("/ws/desktop")(desktop.ws_desktop)
-for r_ in (analyzer.router, chatops.router, sso.router, ipam.router, duty.router, checks.router, trendmicro.router, desktop.router, people.router, feed.router, reports.router, importer.router, app_backup.router, cmdb.router, siem.router, soc.router, logdaily.router, flow.router, monitor.router, maint.router, bulk.router, sites.router, ifaces.router, dashboards.router, clients.router, integrations.router, mine.router, unlock.router):
+for r_ in (analyzer.router, chatops.router, sso.router, ipam.router, duty.router, checks.router, trendmicro.router, desktop.router, people.router, feed.router, reports.router, importer.router, app_backup.router, cmdb.router, siem.router, soc.router, logdaily.router, flow.router, monitor.router, maint.router, bulk.router, sites.router, ifaces.router, dashboards.router, clients.router, integrations.router, mine.router, unlock.router, porttrack.router, pathfind.router):
     api.include_router(r_)
 app.include_router(api, prefix="/api")
 app.include_router(api, prefix="/api/v1", include_in_schema=False)

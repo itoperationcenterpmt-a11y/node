@@ -2,6 +2,17 @@
 
 Every change to NODE is listed here. Changes made inside a running system (devices, IPAM, roster, users, settings, scans, remote sessions) are recorded in Admin > Audit log.
 
+## 2.7.0
+
+- **Merek terlihat**: tiap perangkat di Topology memakai kartu dengan warna dan nama merek, model, dan titik status. Jumlah perangkat per merek tertulis di bawah gambar tiap cabang.
+- **Cetak Topology**: tombol **Print** membuat dokumen A4 atau A3 dengan logo dan nama perusahaan, nomor dokumen, revisi, legenda, tabel koneksi (port, VLAN, IP), dan daftar perangkat. Semua cabang sekaligus memakai halaman depan. Satu cabang juga bisa disimpan sebagai gambar PNG.
+- **Find a Device** (Network): ketik IP, MAC, atau nama komputer untuk melihat switch, port, VLAN, pembuat kartu jaringan, dan jalurnya sampai firewall dan ISP.
+- **Riwayat port** (Interfaces > Changes): perubahan VLAN, kecepatan, IP, agregat, perangkat, dan tetangga dicatat selama setahun. Perubahan pada uplink membuka alert; matikan lewat pengaturan `port_change_alerts`.
+- **Port menganggur** (Interfaces > Unused ports): port fisik per switch yang tidak dipakai selama 7 sampai 180 hari, bisa diunduh sebagai CSV.
+- **Komputer tanpa agent** (Endpoint Protection > In the network, no agent): perangkat yang terlihat di jaringan tetapi tidak dilaporkan Vision One, dicocokkan lewat MAC, IP, dan nama.
+- **Koneksi tanpa port**: tombol di Topology mengumpulkan link yang portnya belum diketahui; port dipilih dari daftar.
+- **SNMPv3**: Credentials menunjukkan login yang belum terenkripsi, jumlah perangkat yang memakainya, dan langkah pindah untuk HPE Comware, Aruba AOS-CX, dan Palo Alto.
+
 ## 2.6.1
 
 - **VLAN dan IP port**: bila kosong, halaman perangkat, Interfaces, dan Topology menuliskan sebabnya. Data yang di-restore dari server lain bisa dibuka dengan **Open with the old key** (`SECRET_KEY` server asal, dipakai sekali, tidak disimpan) atau login SNMP diisi ulang lewat **Enter again**. Tombol **Read all ports** membaca semua perangkat sekaligus dan menyebut perangkat yang gagal beserta alasannya. Halaman Interfaces punya kolom IP / VLAN.

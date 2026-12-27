@@ -379,3 +379,18 @@ CREATE TABLE IF NOT EXISTS ep_agents (src_id int NOT NULL REFERENCES integration
   isolated boolean NOT NULL DEFAULT false, manager text NOT NULL DEFAULT '', site text NOT NULL DEFAULT '', PRIMARY KEY (src_id, id));
 CREATE TABLE IF NOT EXISTS ep_alerts (src_id int NOT NULL REFERENCES integrations(id) ON DELETE CASCADE, id text NOT NULL, title text NOT NULL, severity text NOT NULL, score int, status text NOT NULL DEFAULT '', open boolean NOT NULL DEFAULT true,
   link text NOT NULL DEFAULT '', description text NOT NULL DEFAULT '', created_at timestamptz, updated_at timestamptz, endpoints jsonb NOT NULL DEFAULT '[]', site text NOT NULL DEFAULT '', PRIMARY KEY (src_id, id));
+-- 2.7: where every MAC address was learned, what changed on a port, and since when a port is unused
+CREATE TABLE IF NOT EXISTS port_macs (device_id int NOT NULL REFERENCES devices(id) ON DELETE CASCADE, mac text NOT NULL, port text NOT NULL, vlan int,
+  since timestamptz NOT NULL DEFAULT now(), last_seen timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (device_id, mac));
+CREATE INDEX IF NOT EXISTS port_macs_mac ON port_macs(mac);
+CREATE TABLE IF NOT EXISTS port_changes (id bigserial PRIMARY KEY, device_id int NOT NULL REFERENCES devices(id) ON DELETE CASCADE, port text NOT NULL, field text NOT NULL,
+  old text NOT NULL DEFAULT '', new text NOT NULL DEFAULT '', uplink boolean NOT NULL DEFAULT false, at timestamptz NOT NULL DEFAULT now());
+CREATE INDEX IF NOT EXISTS port_changes_at ON port_changes(at DESC);
+CREATE INDEX IF NOT EXISTS port_changes_dev ON port_changes(device_id, at DESC);
+ALTER TABLE interfaces ADD COLUMN IF NOT EXISTS port_live boolean NOT NULL DEFAULT false;
+ALTER TABLE interfaces ADD COLUMN IF NOT EXISTS last_speed bigint;
+ALTER TABLE interfaces ADD COLUMN IF NOT EXISTS last_up timestamptz;
+ALTER TABLE interfaces ADD COLUMN IF NOT EXISTS down_since timestamptz;
+ALTER TABLE interfaces ADD COLUMN IF NOT EXISTS first_seen timestamptz NOT NULL DEFAULT now();
+ALTER TABLE ep_agents ADD COLUMN IF NOT EXISTS macs text[] NOT NULL DEFAULT '{}';
+ALTER TABLE ep_agents ADD COLUMN IF NOT EXISTS ips text[] NOT NULL DEFAULT '{}';

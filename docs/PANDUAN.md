@@ -20,7 +20,22 @@ Halaman perangkat dan Interfaces menampilkan jenis port, misalnya `access 20` at
 
 Kalau VLAN dan IP kosong, baca catatan kuning di atas daftar port. Sebab yang paling sering: database di-restore dari server lain sehingga login SNMP terkunci (lihat INSTALL.md, bagian memindahkan data). Setelah login SNMP bisa dibaca, tekan **Read all ports** di halaman Interfaces; tanpa itu NODE membacanya sendiri tiap jam.
 
+### Port yang menganggur dan riwayat port
+
+Interfaces > **Unused ports** menampilkan port fisik yang tidak dipakai. Kata "at least" (minimal) di depan jumlah hari berarti NODE belum tahu keadaan sebelum switch menyala atau sebelum mulai memantau, jadi angka harinya bisa lebih besar. Port yang menuju perangkat lain atau ditandai tidak dihitung menganggur.
+
+Interfaces > **Changes** mencatat perubahan VLAN, kecepatan, IP, agregat, perangkat, dan tetangga selama 365 hari. VLAN, IP, dan perangkat dibaca tiap jam, jadi perubahan yang dibatalkan di antara dua pembacaan tidak tercatat. Perubahan pada uplink atau port yang ditandai membuka alert yang menutup sendiri setelah sehari. Matikan dengan `port_change_alerts` = `false`.
+
+## Find a Device
+
+Network > **Find a Device**. Ketik IP, MAC (semua bentuk penulisan), atau nama komputer. Hasilnya switch, port, VLAN, sejak kapan, dan jalur sampai firewall dan ISP. MAC diambil dari tabel switch tiap jam dan disimpan 30 hari, jadi perangkat yang baru dicolok muncul paling lambat satu jam kemudian. Bila beberapa MAC ada di satu port, biasanya ada switch tanpa manajemen, access point, atau host virtual di sana.
+
 ## Topology
+
+**Print** membuka pilihan cabang, ukuran kertas, nomor dokumen, dan isi. Pilih "Save as PDF" di jendela cetak browser untuk menyimpan PDF. Logo dan nama perusahaan diambil dari Administration > Appearance dan Settings; selama kosong, logo NODE yang dipakai.
+
+Tombol **n without a port** berisi link yang portnya tidak bisa ditemukan sendiri. Pilih portnya sekali, dan gambar serta cetakan langsung memakainya.
+
 
 Peta dibuat otomatis dari LLDP dan CDP. Garis berwarna teal berarti utilisasi normal, kuning di atas 80 persen, merah di atas 95 persen atau putus. Lingkaran putus-putus kuning di sekeliling sebuah node menandai titik tunggal kegagalan. Angka merah di pojok node adalah jumlah alert aktifnya. Node berlabel tanda tanya adalah tetangga yang terlihat lewat LLDP tetapi belum menjadi perangkat terpantau.
 

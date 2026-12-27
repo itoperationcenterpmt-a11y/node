@@ -3,7 +3,7 @@ A client is counted once per MAC address and stays "online" while its ARP entry 
 import ipaddress, re, threading, traceback
 from concurrent.futures import ThreadPoolExecutor
 from fastapi import APIRouter, Depends
-from . import config, db, discovery, security, settings, snmp
+from . import config, db, oui, security, settings, snmp
 from .security import need
 
 log = config.log
@@ -97,7 +97,7 @@ def lst(site: str = "", q: str = "", limit: int = 300, offset: int = 0, u=R):
                     LEFT JOIN wifi_clients w ON lower(replace(w.mac,'-',':'))=lower(c.mac) WHERE {' AND '.join(w)}
                     ORDER BY c.site, c.ip LIMIT %s OFFSET %s""", a + [max(1, min(limit, 1000)), max(0, offset)])
     for r in rows:
-        r["vendor"] = discovery.OUI.get(r["mac"][:8], "")
+        r["vendor"] = oui.vendor(r["mac"])
     return rows
 
 

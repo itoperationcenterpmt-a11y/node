@@ -56,7 +56,7 @@ const ICON = {
   socmon: "M3 4h18v12H3zM8 20h8M12 16v4M6.5 10.5h2.2l1.3-3 1.8 5.5 1.3-2.5h4.4",
   socana: "M12 3l7.5 3.2v5c0 4.4-3.1 7.7-7.5 9.1-4.4-1.4-7.5-4.7-7.5-9.1v-5L12 3zM9.2 11.6l2 2 3.8-4",
   trash: "M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6",
-  prev: "M15 6l-6 6 6 6", next: "M9 6l6 6-6 6", play: "M8 5l11 7-11 7V5z", pause: "M7 5h3v14H7zM14 5h3v14h-3z",
+  prev: "M15 6l-6 6 6 6", next: "M9 6l6 6-6 6", play: "M8 5l11 7-11 7V5z", pause: "M7 5h3v14H7zM14 5h3v14h-3z", info: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M12 7.4v1.4M12 11v6", print: "M7 9V4h10v5M7 18H4V9h16v9h-3M7 14h10v6H7z",
 };
 const ic = n => raw(`<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICON[n] || ""}"/></svg>`);
 
@@ -274,7 +274,7 @@ NODE.range = (() => { try { return +localStorage.getItem("node.range") || 1440 }
 const TABS = {
   alerts: [["alerts", "Active Alerts"], ["insights", "Insights"], ["maintenance", "Maintenance"]],
   devices: [["devices", "Devices"], ["servers", "Servers"], ["apps", "Applications"], ["discovery", "Discovery"]],
-  network: [["geomap", "Branch Map"], ["topology", "Topology"], ["ifaces", "Interfaces"], ["traffic", "Traffic"], ["clients", "Clients"], ["wifi", "Wireless"]],
+  network: [["geomap", "Branch Map"], ["topology", "Topology"], ["path", "Find a Device"], ["ifaces", "Interfaces"], ["traffic", "Traffic"], ["clients", "Clients"], ["wifi", "Wireless"]],
   security: [["soc", "SOC Monitoring"], ["socanalyst", "Threat Analyst"], ["epp", "Endpoint Protection"], ["siem", "Event Logs"], ["siemrules", "Detection Rules"]],
   access: [["ssh", "SSH Console"], ["desktop", "Remote Desktop"], ["remote", "Network Tools"], ["sshlog", "Session Audit"]],
   shift: [["handover", "Handover"], ["checks", "Daily Checks"], ["people", "Personnel"]],
@@ -282,7 +282,7 @@ const TABS = {
   reports: [["reports", "Reports"], ["sla", "SLA Compliance"]],
 };
 /* a role lists the pages it may open (S.user.menus, "*" = all). Admin is for the admin level only. */
-const menuOk = p => { const m = S.user.menus || ["*"]; return m.includes("*") || (p === "geomap" ? (m.includes("geomap") || m.includes("sites") || m.includes("topology")) : (p === "soc" || p === "socanalyst") ? (m.includes("soc") || m.includes("siem")) : m.includes(p === "device" ? "devices" : p === "sla" ? "reports" : p === "handover" ? "people" : p === "sshlog" ? "ssh" : p)) };
+const menuOk = p => { const m = S.user.menus || ["*"]; return m.includes("*") || (p === "geomap" ? (m.includes("geomap") || m.includes("sites") || m.includes("topology")) : (p === "soc" || p === "socanalyst") ? (m.includes("soc") || m.includes("siem")) : m.includes(p === "device" ? "devices" : p === "sla" ? "reports" : p === "handover" ? "people" : p === "sshlog" ? "ssh" : p === "path" ? (m.includes("clients") ? "clients" : "topology") : p)) };
 const tabOk = x => menuOk(x[0]) && (x[0] !== "import" || S.user.role === "admin");
 const pagesOf = n => TABS[n[0]] ? TABS[n[0]].map(x => x[0]) : [n[3]];
 const entryOk = n => n[0] === "admin" ? S.user.role === "admin" : pagesOf(n).some(menuOk);
@@ -692,7 +692,7 @@ document.addEventListener("click", e => {
   }
   const a = e.target.closest("[data-act]"); if (a && NODE.ACT[a.dataset.act]) { e.preventDefault(); const r = NODE.ACT[a.dataset.act](a, e); if (r?.catch) r.catch(fail) }
 });
-window.addEventListener("hashchange", route);
+window.addEventListener("hashchange", () => { closeModal(); route() });
 
 NODE.start = async function () {
   setLang(lsGet("node.lang.v2") || "en");

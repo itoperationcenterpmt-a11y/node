@@ -82,6 +82,8 @@ Admin > Integrations > External Data Sources > Add data source. NODE hanya memba
 
 Jalan pintasnya ada di Security > Endpoint Protection > **Connect Vision One**. Tekan **Test**, lalu **Run now**. **Test** memeriksa endpoint dan alert satu per satu, jadi terlihat izin mana yang belum diberikan. Vision One memberi status agent, versi, dan alert. Apex Central memberi daftar agent yang terdaftar tanpa status pelaporan, jadi statusnya tertulis *Registered*. Alert baru masuk ke Event Logs dengan jenis `trendmicro`; alert yang lebih tua dari satu hari pada penarikan pertama hanya tampil di Endpoint Protection. Komputer dicocokkan ke cabang lewat IP dan subnet di IPAM.
 
+**In the network, no agent** membandingkan daftar agent dengan perangkat yang terlihat satu hari terakhir (tabel ARP firewall, klien Wi-Fi, dan perangkat terdaftar). Yang cocok lewat MAC, IP, atau nama tidak ditampilkan. Jenisnya ditebak dari nama, sistem, dan pembuat kartu jaringan, jadi periksa dulu sebelum menganggapnya pelanggaran.
+
 ## CORS
 
 Bila halaman Dashboard memanggil API ini langsung dari browser, isi `CORS_ORIGINS` dengan asalnya, misalnya `https://dashboard.contoh.id`. Dengan token, cookie tidak diperlukan.

@@ -161,6 +161,7 @@ def start_read(site: str = "") -> str:
 
 
 @router.post("/ports/read")
-def read_all(request: Request, u=O):
-    audit(request, "device.ports.read", "all devices")
-    return {"job": start_read(ifaces.own(u))}
+def read_all(request: Request, site: str = "", u=O):
+    site = ifaces.own(u) or site
+    audit(request, "device.ports.read", site or "all devices")
+    return {"job": start_read(site)}

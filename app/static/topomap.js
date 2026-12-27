@@ -32,13 +32,13 @@ const topoLayer = n => {
 };
 
 /* ---- layout: rows, order inside a row, x positions, height of the gaps ---- */
-const TM = { cardW: 236, cardH: 64, gapX: 40, perRow: 7, pad: 24, head: 26 };
+const TM = { cardW: 252, cardH: 74, gapX: 40, perRow: 7, pad: 24, head: 26 };
 /* The text at the end of a cable: the port, and what it carries once that is known */
 const pinText = p => p.port ? shortPort(p.port) + (p.mode ? " · " + p.mode : "") : "";
 const topoText = (() => { const c = document.createElement("canvas").getContext("2d"); return (s, f) => { c.font = f + " " + getComputedStyle(document.body).fontFamily; return c.measureText(s).width } })();
 const topoCut = (s, w, f) => { if (topoText(s, f) <= w) return s; while (s && topoText(s + "…", f) > w) s = s.slice(0, -1); return s.trimEnd() + "…" };
 const topoMore = d => d.status === "down" ? t("Down") : d.ports_total ? `${d.ports_up}/${d.ports_total} ${t("ports up")}` : "";
-function topoPlan(devs, links) {
+function topoPlan(devs, links, tight) {
   const nodes = new Map(devs.map(d => [d.id, { id: d.id, d, layer: topoLayer(d), sub: 0, x: 0 }])), nb = new Map(devs.map(d => [d.id, []]));
   links = links.filter(l => nodes.has(l.a) && nodes.has(l.b) && l.a !== l.b);
   links.forEach(l => { nb.get(l.a).push(l.b); nb.get(l.b).push(l.a) });
@@ -82,7 +82,7 @@ function topoPlan(devs, links) {
   nodes.forEach(n => {
     n.bot = []; n.top = [];
     chains.forEach(c => { if (c.a === n) n.bot.push({ c, w: pinW(c.p.up), end: "u" }); if (c.b === n) (c.a.row === c.b.row ? n.bot : n.top).push({ c, w: pinW(c.p.down), end: "v" }) });
-    n.w = Math.max(TM.cardW, topoText(n.d.name.slice(0, 30), "650 12px") + 82, (n.d.ip + topoMore(n.d)).length * 6.4 + 84, ...[n.bot, n.top].map(s => s.reduce((a, p) => a + p.w, 0) + 20));
+    n.w = Math.max(TM.cardW, topoText(n.d.name.slice(0, 30), "650 12px") + 92, (n.d.ip + topoMore(n.d)).length * 6.4 + 94, ...[n.bot, n.top].map(s => s.reduce((a, p) => a + p.w, 0) + 20));
   });
   const adj = new Map(); segs.forEach(s => { if (s.flat) return; (adj.get(s.u) || adj.set(s.u, []).get(s.u)).push(s.v); (adj.get(s.v) || adj.set(s.v, []).get(s.v)).push(s.u) });
   const mean = (n, dir) => { const o = (adj.get(n) || []).filter(m => dir === 0 || (dir < 0 ? m.row < n.row : m.row > n.row)); return o.length ? o.reduce((a, m) => a + m.x, 0) / o.length : null };
@@ -115,7 +115,7 @@ function topoPlan(devs, links) {
   // the space under a row grows with how far its cables travel sideways, so the curves stay gentle
   const gaps = rows.map((_, i) => {
     const g = segs.filter(s => s.gap === i), far = Math.max(0, ...g.map(s => Math.abs(s.x1 - s.x2)));
-    return { any: g.length > 0, tag: g.some(s => s.last && !s.flat && linkBadgeText(s.c.l)), h: 58 + Math.min(54, far * .09) };
+    return { any: g.length > 0, tag: g.some(s => s.last && !s.flat && linkBadgeText(s.c.l)), h: tight ? 42 + Math.min(30, far * .05) : 58 + Math.min(54, far * .09) };
   });
   const heads = new Set(bands.map(b => b.from));
   let y = 10; const ys = rows.map((_, i) => { if (heads.has(i)) y += TM.head - (i ? 12 : 0); const top = y; y += TM.cardH + (gaps[i].any ? gaps[i].h + (gaps[i].tag ? 20 : 0) : i === rows.length - 1 ? 18 : 24); return top });
@@ -129,8 +129,8 @@ function topoPlan(devs, links) {
 }
 
 /* ---- one site as SVG ---- */
-function topoSvg(devs, links, { sel, spof }) {
-  const P = topoPlan(devs, links), f = v => (+v).toFixed(1), H = TM.cardH;
+function topoSvg(devs, links, { sel, spof, paper }) {
+  const P = topoPlan(devs, links, paper), f = v => (+v).toFixed(1), H = TM.cardH;
   const heads = P.bands.map(b => `<text class="tm-lay" x="${TM.pad}" y="${P.ys[b.from] - 11}">${esc(t(TOPO_LAYERS[b.L]))}</text>`).join("");
   const pin = (x, y, p, down) => p.port ? `<text class="tm-port ${/^(mac|address|description)$/.test(p.src) ? "guess" : ""}" x="${f(x + 6)}" y="${f(y + (down ? 13 : -6))}">${esc(pinText(p))}</text>` : "";
   let lines = "", texts = "";
@@ -145,17 +145,17 @@ function topoSvg(devs, links, { sel, spof }) {
   }
   const cards = P.nodes.map(n => {
     const d = n.d, x = n.x - n.w / 2, y = P.ys[n.row], linked = n.bot.length + n.top.length, cut = (s, k) => s.length > k ? s.slice(0, k - 1) + "…" : s, down = d.status === "down";
-    const model = String(d.model || "").replace(/^["']/, "") || d.vendor || (ROLE_LAYER[d.role] === n.layer ? t("role_" + d.role) : ""), more = topoMore(d);
+    const model = modelName(d, false) || (brandOf(d) ? "" : d.vendor) || (d.role === "interchange" ? t("Internet link") : ROLE_LAYER[d.role] === n.layer ? t("role_" + d.role) : ""), more = topoMore(d), b = brandOf(d), bw = b ? topoText(b.label, "700 9px") + 12 : 0, tx = 66 + (b ? bw + 6 : 0);
     return `<g class="tm-nd ${down ? "down" : ""} ${sel === d.id ? "sel" : ""} ${linked ? "" : "alone"}" data-n="${d.id}" transform="translate(${f(x)} ${y})" style="color:${stCol(d.status)}" tabindex="0" role="button" aria-label="${esc(d.name)}">
       <rect class="tm-sh" y="3" width="${f(n.w)}" height="${H}" rx="14"/><rect class="tm-card" width="${f(n.w)}" height="${H}" rx="14"/>
-      <circle class="tm-dot" cx="31" cy="${H / 2}" r="18"/><g transform="translate(21 ${H / 2 - 10}) scale(.833)"><path class="tm-ic" d="${topoDeviceIcon(d)}"/></g>
-      <text class="tm-nm" x="58" y="22">${esc(cut(d.name, 30))}</text>
-      <text class="tm-ip" x="58" y="38">${esc(d.ip)}${more ? `<tspan class="${down ? "tm-dn" : "tm-md"}"> · ${esc(more)}</tspan>` : ""}</text>
-      <text class="tm-md" x="58" y="53">${esc(topoCut(model, n.w - 58 - (spof.has(d.id) ? 30 : 16), "10.5px"))}</text>
+      <rect class="tm-tile" x="12" y="${H / 2 - 21}" width="42" height="42" rx="11"${b ? ` style="--b:${b.bg}"` : ""}/><g transform="translate(22 ${H / 2 - 11}) scale(.917)"><path class="tm-ic" d="${topoDeviceIcon(d)}"/></g><circle class="tm-dot" cx="51" cy="${H / 2 + 18}" r="5.5"/>
+      <text class="tm-nm" x="66" y="23">${esc(cut(d.name, 30))}</text>
+      <text class="tm-ip" x="66" y="40">${esc(d.ip)}${more ? `<tspan class="${down ? "tm-dn" : "tm-md"}"> · ${esc(more)}</tspan>` : ""}</text>
+      ${b ? `<rect x="66" y="48" width="${f(bw)}" height="15" rx="4" fill="${b.bg}"/><text class="tm-bt" x="${f(66 + bw / 2)}" y="58.8" text-anchor="middle" fill="${b.fg}">${esc(b.label)}</text>` : ""}<text class="tm-md" x="${f(tx)}" y="59">${esc(topoCut(model, n.w - tx - (spof.has(d.id) ? 30 : 14), "10.5px"))}</text>
       ${spof.has(d.id) ? `<circle class="tm-spof" cx="${f(n.w - 14)}" cy="${H - 14}" r="4"><title>${esc(t("Single point of failure"))}</title></circle>` : ""}
       ${d.alerts ? `<g transform="translate(${f(n.w - 9)} 5)"><circle class="tm-al" r="9.5"/><text class="tm-alt" y="3.6" text-anchor="middle">${d.alerts > 99 ? "99" : d.alerts}</text></g>` : ""}</g>`;
   }).join("");
-  return `<svg class="tm" viewBox="0 0 ${f(P.W)} ${f(P.H)}" style="max-width:${Math.round(P.W * 1.12)}px;min-width:${Math.round(P.W * .82)}px"><g>${lines}</g>${heads}<g>${texts}</g><g>${cards}</g></svg>`;
+  return `<svg class="tm" viewBox="0 0 ${f(P.W)} ${f(P.H)}" ${paper ? "" : `style="max-width:${Math.round(P.W * 1.12)}px;min-width:${Math.round(P.W * .82)}px"`}><g>${lines}</g>${heads}<g>${texts}</g><g>${cards}</g></svg>`;
 }
 
 /* ---- how sure is the port, in words ---- */
@@ -177,7 +177,7 @@ NODE.linkPanel = (l, A, B, { canEdit, edit, done } = {}) => {
   const m = NODE.drawer(html`<div class="dp"><div class="row"><h2>${t("Connection")}</h2><button class="btn sm" data-act="closeModal">${t("Close")}</button></div>
     <div class="row sm">${chip(l.up ? "up" : "down")}<span class="chip c-unknown">${linkBadgeText(l) || t(LINK_TYPE_META[linkType(l)].name)}</span>${l.util ? html`<span class="mute">${Math.round(l.util)}% ${t("used")}</span>` : ""}</div>
     ${l.issues?.length ? html`<div class="tm-note"><b>${t("The two ends do not match")}</b><ul>${l.issues.map(i => html`<li>${linkIssue(i)}</li>`)}</ul></div>` : ""}
-    <div class="tw"><table class="cmp"><thead><tr><th></th>${top.map(k => html`<th><a href="#/device/${D[k].id}" data-go>${D[k].name}</a><div class="mute sm mono">${D[k].ip}</div></th>`)}</tr></thead><tbody>${rows.map(r => html`<tr><td class="mute">${r[0]}</td><td>${r[1] || "–"}</td><td>${r[2] || "–"}</td></tr>`)}</tbody></table></div>
+    <div class="tw"><table class="cmp"><thead><tr><th></th>${top.map(k => html`<th><a href="#/device/${D[k].id}" data-go>${D[k].name}</a><div class="mute sm mono">${D[k].ip}</div>${brandChip(D[k])}</th>`)}</tr></thead><tbody>${rows.map(r => html`<tr><td class="mute">${r[0]}</td><td>${r[1] || "–"}</td><td>${r[2] || "–"}</td></tr>`)}</tbody></table></div>
     ${top.some(k => l[k + "_port"] && !l[k + "_if"]?.vlan_mode && !l[k + "_if"]?.addrs?.length) ? html`<div id="lpn"></div>` : ""}
     ${canEdit ? html`<div class="row">${guessed ? html`<button class="btn sm pri" id="lpOk">${t("Confirm these ports")}</button>` : ""}<button class="btn sm" id="lpEd">${ic("edit")}${t("Edit connection")}</button></div>` : ""}</div>`);
   $$("[data-go]", m).forEach(a => a.addEventListener("click", () => m.remove()));

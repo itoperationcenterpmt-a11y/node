@@ -77,6 +77,7 @@ NODE.portDrawer = (dev, port, hasSsh, onChanged, opts = {}) => {
     ${(() => { const pm = portMode(port), f = [[t("Port type"), pm.type], ["VLAN", port.vlan_mode === "trunk" && port.vlans ? `${t("native")} ${port.pvid || "–"} · ${t("allowed")} ${port.vlans === "all" ? t("all") : port.vlans}` : pm.vlan], [t("IP address"), (port.addrs || []).join(", ")], [t("Link aggregation"), port.lag]].filter(x => x[1]);
       return f.length ? html`<dl class="kv" style="margin-top:12px">${f.map(([k, v2]) => html`<div><dt>${k}</dt><dd class="mono">${v2}</dd></div>`)}</dl>` : html`<p class="mute sm" style="margin:12px 0 0">${t("IP and VLAN are not read yet. Press Read ports on the device page.")}</p>` })()}
 
+    <div id="pHist"></div>
     <div class="row sm" style="margin-top:12px;padding-bottom:12px;border-bottom:1px solid var(--line)">
       ${port.flagged ? html`<button class="btn sm pri" id="pGr">${t("MRTG Graph")}</button><button class="btn sm" id="pFl">Live Monitor</button>` : ""}
       ${canOp() ? html`<button class="btn sm" id="pEd">${port.flagged ? t("Edit Monitoring / Bandwidth") : t("Flag for Monitoring")}</button>` : ""}
@@ -146,6 +147,7 @@ NODE.portDrawer = (dev, port, hasSsh, onChanged, opts = {}) => {
         <pre class="out mono" id="pOut" style="max-height:200px;overflow:auto;font-size:11.5px;margin:0"></pre>
       </div>
     </div>` : ""}`);
+  api(`/ports/changes?days=365&limit=6&device=${dev.id}&port=${encodeURIComponent(port.name)}`).then(c => { const el = $("#pHist", m); if (el && c.rows.length) el.innerHTML = html`<details class="pf-d" style="margin-top:12px" open><summary>${t("What changed on this port")} (${c.rows.length})</summary>${changeList(c.rows, false)}</details>`.s }).catch(() => { });
 
   $("#pPeer", m)?.addEventListener("click", () => m.remove());
   $("#pSsh", m)?.addEventListener("click", () => m.remove());
@@ -455,20 +457,21 @@ NODE.ifGraph = async (iid, hours) => {
 NODE.pages.ifaces = async v => {
   const st = NODE.F.ifaces ||= { sort: "site" };
   const draw = async () => {
+    if (st.view) return NODE.ifaceViews[st.view](v, st, draw);
     const hours = Math.max(1, Math.ceil(NODE.range / 60)), rows = (await api("/interfaces?hours=" + hours)).filter(r => !S.site || r.site === S.site), q = (st.q || "").toLowerCase();
     const F = [{ k: "q", label: t("Device, port, IP, VLAN or purpose"), type: "text" }, { k: "site", label: t("Site"), type: "select", opts: siteOpts(rows) },
       { k: "sort", label: t("Order"), type: "seg", opts: [["site", t("By site")], ["busy", t("Busiest first")], ["quiet", t("Quietest first")]] }];
     const l = rows.filter(r => (!st.site || r.site === st.site) && (!q || [r.device, r.name, r.purpose, r.alias, portMode(r).text, ...(r.addrs || [])].join(" ").toLowerCase().includes(q)));
     const peak = r => Math.max(r.in_p95 || 0, r.out_p95 || 0); if (st.sort === "busy") l.sort((a, b) => peak(b) - peak(a)); else if (st.sort === "quiet") l.sort((a, b) => peak(a) - peak(b));
     const d1 = new Date(), d0 = new Date(d1 - NODE.range * 60000), day = x => x.toISOString().slice(0, 10);
-    v.innerHTML = html`${intro(t("Interfaces: the ports you flagged (ISP links, B2B connections, uplinks) with inbound and outbound bandwidth against the bandwidth you buy. Flag ports on the device page, Interfaces card, and enter the committed bandwidth there."))}<div class="bar"><span class="mute sm">${l.length} ${t("flagged ports")} · ${t("figures cover the last")} ${hours < 48 ? hours + " h" : Math.round(hours / 24) + " d"}</span>
+    v.innerHTML = html`<div class="bar">${NODE.ifaceSeg(st)}<span class="mute sm">${l.length} ${t("flagged ports")} · ${t("figures cover the last")} ${hours < 48 ? hours + " h" : Math.round(hours / 24) + " d"}</span>
         <button class="btn sm pri right" id="flive">Live Monitor</button>
         ${canOp() ? html`<button class="btn sm" id="frd">${ic("refresh")}${t("Read all ports")}</button>` : ""}<a class="btn sm" href="/api/reports/interfaces?date_from=${day(d0)}&date_to=${day(d1)}&format=csv" download>${t("Download bandwidth report (CSV)")}</a></div>
       <div id="ipn"></div>${fpanel(st, F)}
       <div class="tw"><table class="dtab" id="iftab"><thead><tr><th class="chk"><input type="checkbox" class="allchk" aria-label="${t("Select all")}"></th><th>${t("Site")}</th><th>${t("Device")} · ${t("Port")}</th><th>${t("Purpose")}</th><th>IP / VLAN</th><th class="c2">${t("Committed")}</th><th>${t("In now")}</th><th>${t("Out now")}</th><th class="c2">${t("95th, in / out")}</th><th>${t("Used at peak")}</th></tr></thead><tbody>
       ${l.map(r => html`<tr class="click" data-i="${r.id}"><td class="chk"><input type="checkbox" class="rowchk" value="${r.id}" aria-label="${r.name}"></td><td>${r.site}</td><td><a href="#/device/${r.device_id}"><b>${r.device}</b></a><div class="mute sm">${r.name} ${r.oper_up ? "" : chip("down")}</div></td><td>${r.purpose || r.alias}</td><td class="pmode">${r.addrs?.length ? html`<b class="mono">${r.addrs.join(", ")}</b>` : ""}${portMode(r).text ? html`<div class="${r.addrs?.length ? "mute sm" : ""}">${portMode(r).type}</div><div class="mute sm">${portMode(r).vlan}</div>` : r.addrs?.length ? "" : "–"}</td><td class="c2">${bps(r.limit_bps)}</td><td class="mono">${bps(r.in_now)}</td><td class="mono">${bps(r.out_now)}</td><td class="mono c2 nowrap">${bps(r.in_p95)} / ${bps(r.out_p95)}</td><td style="min-width:110px">${meter(r.util_max, 70, 90)}</td></tr>`)}</tbody></table></div>
       ${l.length ? "" : html`<div class="empty">${rows.length ? t("No ports match") : t("No port is flagged yet. Open a device, tick the ports that carry an ISP link, a B2B connection or an uplink, and press Flag for monitoring.")}</div>`}`.s;
-    const ui = selUI(v);
+    NODE.ifaceSegBind(v, st, draw); const ui = selUI(v);
     $$("[data-i]", v).forEach(r => r.onclick = e => { if (!e.target.closest("a,input,.chk")) NODE.ifGraph(+r.dataset.i) });
     NODE.enhanceTable($("#iftab", v), { id: "ifaces", columns: true, pageSize: 50 });
     NODE.portNote($("#ipn", v), { done: draw });
@@ -476,7 +479,7 @@ NODE.pages.ifaces = async v => {
     $("#flive", v).onclick = () => { const ids = ui.pick(); if (!ids.length) return toast(t("Tick 1 to 4 ports first"), true); NODE.liveTraffic(ids) };
     fbind(v, st, F, draw);
   };
-  await draw(); every(60, draw);
+  await draw(); every(60, () => { if (!document.activeElement?.closest("select,input")) return draw() });
 };
 
 /* ---- site delete: an empty site goes at once, otherwise move its things or delete them too ---- */

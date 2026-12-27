@@ -19,7 +19,8 @@ H3C_TYPE = "1.3.6.1.4.1.25506.8.35.1.1.1.5"  # hh3cifVLANType: trunk 1, access 2
 CISCO_TRUNK, CISCO_NATIVE, CISCO_VMVLAN = "1.3.6.1.4.1.9.9.46.1.6.1.1.14", "1.3.6.1.4.1.9.9.46.1.6.1.1.5", "1.3.6.1.4.1.9.9.68.1.2.2.1.2"
 CISCO_ALLOWED = ("1.3.6.1.4.1.9.9.46.1.6.1.1.4", "1.3.6.1.4.1.9.9.46.1.6.1.1.17", "1.3.6.1.4.1.9.9.46.1.6.1.1.18", "1.3.6.1.4.1.9.9.46.1.6.1.1.19")
 AGG = "1.2.840.10006.300.43.1.2.1.1.13"
-FDB_Q, FDB = "1.3.6.1.2.1.17.7.1.2.2.1.2", "1.3.6.1.2.1.17.4.3.1.2"
+FDB_Q, FDB_Q8, FDB = "1.3.6.1.2.1.17.7.1.2.2.1.2", "1.3.111.2.802.1.1.4.1.2.2.1.2", "1.3.6.1.2.1.17.4.3.1.2"
+IF_CHANGED, UPTIME = "1.3.6.1.2.1.2.2.1.9", "1.3.6.1.2.1.1.3.0"
 
 
 # ---------- small helpers ----------
@@ -135,15 +136,27 @@ def read_vlans(ip, c, vendor: str) -> dict[int, dict]:
     return out
 
 
-def read_fdb(ip, c) -> dict[str, int]:
-    """{mac: ifIndex} for addresses learned on a port."""
+def read_fdb(ip, c) -> list[tuple[str, int, int | None]]:
+    """[(mac, ifIndex, vlan)] for addresses learned on a port. The table index carries the VLAN on every switch we know that has one table per VLAN."""
     base = {snmp.to_int(p): snmp.to_int(i) for p, i in _tab(ip, c, BASEPORT).items()}
-    out = {}
-    for k, p in (_tab(ip, c, FDB_Q) or _tab(ip, c, FDB)).items():
-        o = k.split(".")[-6:]
-        if len(o) == 6 and snmp.to_int(p) > 0:
-            out[":".join(f"{int(x):02x}" for x in o)] = base.get(snmp.to_int(p), snmp.to_int(p))
+    if not base:
+        return []  # not a switch
+    out, rows = [], _tab(ip, c, FDB_Q) or _tab(ip, c, FDB_Q8) or _tab(ip, c, FDB)
+    for k, p in rows.items():
+        o = k.split(".")
+        if len(o) >= 6 and snmp.to_int(p) > 0:
+            v = int(o[-7]) if len(o) >= 7 and o[-7].isdigit() else 0
+            out.append((":".join(f"{int(x):02x}" for x in o[-6:]), base.get(snmp.to_int(p), snmp.to_int(p)), v if 1 <= v <= 4094 else None))
     return out
+
+
+def read_down(ip, c) -> dict[int, float]:
+    """{ifIndex: seconds since its state last changed}"""
+    try:
+        up = snmp.to_int(snmp.get(ip, c, [UPTIME]).get(UPTIME, 0))
+    except snmp.SnmpError:
+        return {}
+    return {snmp.to_int(i): (up - snmp.to_int(v)) / 100 for i, v in _tab(ip, c, IF_CHANGED).items() if 0 <= snmp.to_int(v) <= up}
 
 
 # ---------- configuration backup ----------
@@ -286,13 +299,14 @@ def _config_of(dev) -> dict:
 
 def refresh(dev: dict, c: dict | None) -> dict:
     """Read one device and store what its ports are. `c` is its SNMP login, or None to use the configuration backup only."""
+    from . import porttrack
     did, ip = dev["id"], dev["ip"]
     vendor = f"{dev.get('os_profile') or ''} {dev.get('vendor') or ''}".lower()
-    ifs = db.q("SELECT id, if_index, name, descr FROM interfaces WHERE device_id=%s", (did,))
-    addrs, vl, agg = {}, {}, {}
+    ifs = db.q("SELECT id,if_index,name,descr,oper_up,addrs,vlan_mode,pvid,vlans,lag,port_at,port_live FROM interfaces WHERE device_id=%s", (did,))
+    addrs, vl, agg, down, changed = {}, {}, {}, {}, []
     if c:
         addrs, vl = read_ips(ip, c), read_vlans(ip, c, vendor)
-        names = {r["if_index"]: r["name"] for r in ifs}
+        names, down = {r["if_index"]: r["name"] for r in ifs}, read_down(ip, c)
         agg = {snmp.to_int(i): names.get(snmp.to_int(a), "") for i, a in _tab(ip, c, AGG).items() if snmp.to_int(a) and snmp.to_int(a) != snmp.to_int(i)}
     conf = _config_of(dev)
     n = ips = vlans = 0
@@ -306,23 +320,32 @@ def refresh(dev: dict, c: dict | None) -> dict:
                 vlans += bool(x["vlan_mode"] or x["pvid"])
             elif not c:
                 continue  # the device did not answer: keep what is stored
-            t.execute("UPDATE interfaces SET addrs=%s, vlan_mode=%s, pvid=%s, vlans=%s, lag=%s, port_at=now() WHERE id=%s", (x["addrs"], x["vlan_mode"], x["pvid"], x["vlans"][:2000], x["lag"][:64], r["id"]))
+            x["vlans"], x["lag"], live = x["vlans"][:2000], x["lag"][:64], bool(vl.get(i))
+            if r["port_live"] and not live and dev.get("snmp_cred"):  # a switch that is silent for a moment keeps what it said last, the backup may be older
+                x.update({k: r[k] for k in ("vlan_mode", "pvid", "vlans", "lag")})
+                live = True
+            changed += [(r["name"], *d) for d in porttrack.compare(r, x, live, bool(agg), bool(addrs) or not c)]
+            t.execute("UPDATE interfaces SET addrs=%s, vlan_mode=%s, pvid=%s, vlans=%s, lag=%s, port_at=now(), port_live=%s, down_since = CASE WHEN oper_up THEN NULL WHEN %s::float8 IS NULL THEN down_since ELSE now() - (%s * interval '1 second') END WHERE id=%s",
+                      (x["addrs"], x["vlan_mode"], x["pvid"], x["vlans"], x["lag"], live, down.get(i), down.get(i) or 0, r["id"]))
+    porttrack.save(dev, changed)
     if c:
-        _hints(dev, c, ifs)
+        fdb = read_fdb(ip, c)
+        _hints(dev, fdb, ifs)
+        porttrack.store_macs(dev, fdb, names)
     return {"ports": len(ifs), "read": n, "ip": sum(len(a) for a in addrs.values()), "vlan": len(vl), "ips": ips, "vlans": vlans, "snmp": bool(c), "config": bool(conf)}
 
 
-def _hints(dev, c, ifs):
+def _hints(dev, fdb, ifs):
     """For links without a port on this side: find the port that learned the neighbour's MAC address."""
     did = dev["id"]
-    peers = db.q("""SELECT CASE WHEN a_dev=%s THEN b_dev ELSE a_dev END id FROM links
+    peers = fdb and db.q("""SELECT CASE WHEN a_dev=%s THEN b_dev ELSE a_dev END id FROM links
                     WHERE (a_dev=%s AND a_port='') OR (b_dev=%s AND b_port='')""", (did, did, did))
     if not peers:
         return
     macs = db.q("SELECT device_id, mac FROM interfaces WHERE device_id = ANY(%s) AND mac <> '' UNION SELECT id, lower(mac) FROM devices WHERE id = ANY(%s) AND coalesce(mac,'') <> ''", ([p["id"] for p in peers],) * 2)
     if not macs:
         return
-    fdb, names, hits = read_fdb(dev["ip"], c), {r["if_index"]: r["name"] for r in ifs}, defaultdict(lambda: defaultdict(int))
+    fdb, names, hits = {m: i for m, i, _ in fdb}, {r["if_index"]: r["name"] for r in ifs}, defaultdict(lambda: defaultdict(int))
     for m in macs:
         nm = names.get(fdb.get(m["mac"]))
         if nm:

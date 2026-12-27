@@ -15,7 +15,7 @@ DEFAULTS = {
     "app_title": "NODE", "login_subtitle": "", "default_density": "normal",
     "default_accent": "blue", "custom_accent_hex": "", "sidebar_style": "dark", "ui_radius": "10",
     "ticket_webhook_url": "", "ticket_webhook_auth": "", "sla_report_schedule": "off", "sla_last_sent": "",
-    "auto_diag_on_alert": "true",
+    "auto_diag_on_alert": "true", "port_change_alerts": "true",
     "oidc_enabled": "false", "oidc_label": "Sign in with SSO", "oidc_issuer_url": "", "oidc_client_id": "", "oidc_client_secret": "", "oidc_default_role": "viewer",
     "chatops_enabled": "false", "telegram_bot_token": "", "telegram_allowed_chats": "",
 }

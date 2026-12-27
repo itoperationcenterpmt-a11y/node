@@ -4,7 +4,7 @@
 Set up under Administration, Integrations. NODE never isolates an endpoint or changes a policy."""
 import base64, datetime as dt, hashlib, hmac, json, re, time, urllib.parse, uuid
 from fastapi import APIRouter, Depends
-from . import db, siem
+from . import db, oui, siem
 from .security import need, site_of
 
 router = APIRouter()
@@ -60,11 +60,14 @@ def v1_agent(e: dict) -> dict:
     a, s, o = e.get("eppAgent") or {}, e.get("edrSensor") or {}, e.get("os") or {}
     has = bool(a.get("version") or a.get("protectionManager"))
     ips = e.get("lastUsedIp") or e.get("ipAddresses") or ""
+    cards = [i for i in e.get("interfaces") or [] if isinstance(i, dict)]
+    many = lambda v: [x for x in (v if isinstance(v, list) else str(v or "").split(",")) if x]
     return {"id": e.get("agentGuid") or e.get("endpointName") or "", "name": e.get("displayName") or e.get("endpointName") or "", "ip": (ips[0] if isinstance(ips, list) and ips else ips) or "",
             "os": o.get("name") or o.get("platform") or "" if isinstance(o, dict) else str(o), "type": e.get("type") or "", "protection": (a.get("status") or "unknown").lower() if has else "none",
             "sensor": (s.get("status") or s.get("connectivity") or "").lower(), "version": a.get("version") or "", "update_state": a.get("componentUpdateStatus") or "", "policy": a.get("policyName") or "",
             "grp": a.get("endpointGroup") or "", "last_seen": _ts(a.get("lastConnectedDateTime") or s.get("lastConnectedDateTime")), "isolated": (e.get("isolationStatus") or "").lower() in ("on", "isolated", "pending"),
-            "manager": a.get("protectionManager") or ""}
+            "manager": a.get("protectionManager") or "", "ips": sorted({str(x).strip() for x in many(e.get("ipAddresses")) + many(e.get("lastUsedIp")) + [y for i in cards for y in many(i.get("ipAddresses"))]}),
+            "macs": sorted({m for m in map(oui.clean, many(e.get("macAddress")) + many(e.get("macAddresses")) + [i.get("macAddress") or "" for i in cards]) if m})}
 
 
 def v1_alert(a: dict) -> dict:
@@ -100,7 +103,7 @@ def apex_agents(src, sec) -> list[dict]:
 
 
 # ---------- store ----------
-AGENT_COLS = ("id", "name", "ip", "os", "type", "protection", "sensor", "version", "update_state", "policy", "grp", "last_seen", "isolated", "manager")
+AGENT_COLS = ("id", "name", "ip", "os", "type", "protection", "sensor", "version", "update_state", "policy", "grp", "last_seen", "isolated", "manager", "ips", "macs")
 
 
 def _sites():
@@ -122,7 +125,7 @@ def _sites():
 
 def store_agents(sid: int, agents: list[dict]):
     site = _sites()
-    rows = list({a["id"]: (sid, *[a[c] for c in AGENT_COLS], site(a["ip"])) for a in agents if a["id"]}.values())
+    rows = list({a["id"]: (sid, *[a.get(c, []) if c in ("ips", "macs") else a[c] for c in AGENT_COLS], site(a["ip"])) for a in agents if a["id"]}.values())
     with db.tx() as c:
         c.execute("DELETE FROM ep_agents WHERE src_id=%s", (sid,))
         with c.cursor() as cur:
@@ -202,7 +205,51 @@ def summary(site: str = "") -> dict:
 def epp_summary(site: str = "", u=R):
     src = db.q("SELECT id,name,kind,enabled,last_ok,last_at FROM integrations WHERE kind = ANY(%s) ORDER BY id", (list(KINDS),))
     w, a = _w(u, site)
-    return {**summary(site_of(u) or site), "sources": src, "sites": db.q(f"SELECT site, count(*) n, count(*) FILTER (WHERE {STATE} IN ('off','none','old')) bad FROM ep_agents WHERE true{w} GROUP BY 1 ORDER BY 3 DESC, 2 DESC", a)}
+    seen = unprotected(site_of(u) or site) if src else []
+    return {**summary(site_of(u) or site), "sources": src, "found": {k: sum(r["class"] == k for r in seen) for k in ("computer", "unknown", "other")}, "sites": db.q(f"SELECT site, count(*) n, count(*) FILTER (WHERE {STATE} IN ('off','none','old')) bad FROM ep_agents WHERE true{w} GROUP BY 1 ORDER BY 3 DESC, 2 DESC", a)}
+
+
+PC_NAME = re.compile(r"^(desktop|laptop|win|pc|nb|lt|ws|srv|server)[-_ ]?|[-_](pc|nb|lt|ws|laptop|desktop)([-_]|\d|$)", re.I)
+
+
+def unprotected(site: str = "") -> list[dict]:
+    """Devices seen in the network in the last day that no Trend Micro agent reports, matched by MAC address, IP address and computer name.
+    class: computer = most likely one that should have an agent, other = a printer, camera, phone or network device, unknown = the maker does not tell."""
+    ag = db.q("SELECT name, ip, ips, macs FROM ep_agents")
+    if not ag:
+        return []
+    short = lambda n: (n or "").split(".")[0].strip().upper()
+    ips, macs, names = {i for a in ag for i in [a["ip"], *a["ips"]] if i}, {m for a in ag for m in a["macs"]}, {short(a["name"]) for a in ag} - {""}
+    w, a = (" AND site=%s", [site]) if site else ("", [])
+    rows = db.q(f"SELECT id device_id, name, ip, coalesce(mac,'') mac, site, '' purpose, last_seen, 'device' source, role FROM devices WHERE enabled AND role IN ('pc','server') AND status<>'down'{w}", a)
+    rows += db.q(f"SELECT coalesce(nullif(hostname,''),'') AS name, ip, mac, site, ssid purpose, now() last_seen, 'wifi' source, coalesce(os,'') os FROM wifi_clients WHERE true{w}", a)
+    rows += db.q(f"SELECT '' AS name, host(ip) ip, mac, site, iface, purpose, last_seen, 'arp' source FROM clients WHERE last_seen > now() - interval '1 day'{w} ORDER BY last_seen DESC", a)
+    host = {str(r["ip"]): r["hostname"] for r in db.q("SELECT host(ip) ip, hostname FROM ips WHERE coalesce(hostname,'')<>''")}
+    out, seen = [], set()
+    for r in rows:
+        r["mac"] = oui.clean(r["mac"])
+        r["name"] = r["name"] or host.get(r["ip"], "")
+        key = r["mac"] or r["ip"]
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        if r["mac"] in macs or r["ip"] in ips or short(r["name"]) in names:
+            continue
+        kind, net = oui.kind(r["mac"]), (r["purpose"] or "").lower()
+        if r["source"] == "device" or PC_NAME.search(r["name"]) or re.search(r"windows|mac ?os|linux|chrome", r.get("os") or "", re.I):
+            cls = "computer"
+        elif kind in ("camera", "printer", "phone", "network", "iot", "mobile") or re.search(r"android|ios|iphone|ipad", r.get("os") or "", re.I) or re.search(r"cctv|camera|printer|voip|phone|iot|access door|guest|tamu", net):
+            cls = "other"
+        else:
+            cls = "computer" if kind == "computer" else "unknown"
+        out.append({"name": r["name"], "ip": r["ip"], "mac": r["mac"], "vendor": oui.vendor(r["mac"]), "kind": kind, "site": r["site"], "network": r["purpose"] or r.get("iface") or "", "source": r["source"],
+                    "last_seen": r["last_seen"], "device_id": r.get("device_id"), "class": cls})
+    return sorted(out, key=lambda r: (r["site"], r["name"] or "~", r["ip"]))
+
+
+@router.get("/epp/unprotected")
+def epp_unprotected(site: str = "", show: str = "computer", u=R):
+    return [r for r in unprotected(site_of(u) or site) if show == "all" or r["class"] == show][:3000]
 
 
 @router.get("/epp/agents")

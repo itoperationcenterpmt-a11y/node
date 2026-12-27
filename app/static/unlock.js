@@ -10,7 +10,7 @@ NODE.readPorts = async (btn, done, job) => {
     const j = await jobEnd(job || (await post("/ports/read")).job, x => { if (btn && x.total) btn.textContent = `${t("Reading ports")} ${x.done}/${x.total}` });
     if (!j.failed?.length) toast(`${t("Ports read")}: ${j.read} ${t("devices")}, ${j.ip} IP, ${j.vlan} ${t("ports with VLAN")}`);
     else modal(html`<h3>${t("Ports read")}</h3><p>${j.read} ${t("devices read")} · ${j.ip} IP · ${j.vlan} ${t("ports with VLAN")}</p>
-      <p class="mute sm">${j.failed.length} ${t("devices could not be read")}:</p><div class="tw" style="max-height:46vh;overflow:auto"><table><thead><tr><th>${t("Device")}</th><th>${t("Reason")}</th></tr></thead><tbody>${j.failed.map(f => html`<tr><td><a href="#/device/${f.id}" data-act="closeModal">${f.name}</a></td><td class="sm" style="white-space:normal">${t(f.why)}</td></tr>`)}</tbody></table></div>
+      <p class="mute sm">${j.failed.length} ${t("devices could not be read")}:</p><div class="tw" style="max-height:46vh;overflow:auto"><table><thead><tr><th>${t("Device")}</th><th>${t("Reason")}</th></tr></thead><tbody>${j.failed.map(f => html`<tr><td><a href="#/device/${f.id}">${f.name}</a></td><td class="sm" style="white-space:normal">${t(f.why)}</td></tr>`)}</tbody></table></div>
       <div class="row" style="justify-content:flex-end;margin-top:10px"><button class="btn" data-act="closeModal">${t("Close")}</button></div>`);
     done?.();
   } catch (e) { fail(e) }
@@ -61,4 +61,23 @@ Object.assign(NODE.ID, {
   "VLAN and IP cannot be read: the SNMP login was saved on another NODE server and is locked here.": "VLAN dan IP tidak bisa dibaca: login SNMP disimpan di server NODE lain dan terkunci di sini.", "VLAN and IP are empty because this device has no SNMP login.": "VLAN dan IP kosong karena perangkat ini belum punya login SNMP.",
   "VLAN and IP have not been read yet.": "VLAN dan IP belum dibaca.", "Ask an administrator to open it.": "Minta administrator membukanya.", "Open with the old key": "Buka dengan kunci lama", "Enter the login again": "Isi ulang login", "Read all ports": "Baca semua port",
   "locked": "terkunci", "Some logins came from another server and cannot be read here.": "Sebagian login berasal dari server lain dan tidak bisa dibaca di sini.", "Enter again": "Isi ulang", "A login saved under the same name replaces the old one, and every device that uses it keeps working.": "Login yang disimpan dengan nama yang sama menggantikan yang lama, dan semua perangkat yang memakainya langsung ikut.",
+});
+
+/* ---- SNMP version 3: what to type on each make, with places to fill in and never a real password ---- */
+const SNMP3 = {
+  "HPE Comware": ["snmp-agent sys-info version v3", "snmp-agent mib-view included NODE iso", "snmp-agent group v3 NODE privacy read-view NODE", "snmp-agent usm-user v3 <USER> NODE simple authentication-mode sha <AUTH-PASSWORD> privacy-mode aes128 <PRIV-PASSWORD>", "save"],
+  "Aruba AOS-CX": ["snmp-server vrf default", "snmpv3 user <USER> auth sha auth-pass plaintext <AUTH-PASSWORD> priv aes priv-pass plaintext <PRIV-PASSWORD>", "write memory"],
+  "Palo Alto": ["set deviceconfig system snmp-setting access-setting version v3 views NODE view all oid 1.3.6.1 option include mask 0xf0", "set deviceconfig system snmp-setting access-setting version v3 users <USER> view NODE authpwd <AUTH-PASSWORD> privpwd <PRIV-PASSWORD>", "commit"],
+};
+NODE.snmp3Guide = () => {
+  const m = modal(html`<div class="row"><h3>${t("Switch SNMP to version 3")}</h3><button class="btn sm right" data-act="closeModal">${t("Close")}</button></div>
+    <ol class="s3"><li>${t("Type these lines on one device first. Replace the words between < and > with your own.")}<div class="seg" style="margin:8px 0">${Object.keys(SNMP3).map((k, i) => html`<label><input type="radio" name="s3" value="${k}" ${i ? "" : "checked"}><i>${k}</i></label>`)}</div><pre class="out mono" id="s3o"></pre></li>
+      <li>${t("Save a new SNMP credential here with version 3, the same user, SHA, AES and level authPriv.")}</li><li>${t("Give that credential to the device in Devices, and press Test. Several devices at once: tick them and use Change.")}</li><li>${t("When every device answers, remove the old community from the devices and delete the old credential.")}</li></ol>
+    <p class="mute sm">${t("The exact words can differ per software version; check them with the manual of your version.")}</p>`);
+  const show = () => { $("#s3o", m).textContent = SNMP3[$("[name=s3]:checked", m).value].join("\n") }; $$("[name=s3]", m).forEach(r => r.onchange = show); show();
+};
+Object.assign(NODE.ID, {
+  "encrypted": "terenkripsi", "not encrypted": "tidak terenkripsi", "SNMP v1 and v2c send their password as plain text.": "SNMP v1 dan v2c mengirim kata sandinya tanpa enkripsi.", "Version 3 with authPriv encrypts it. Switch the devices over one by one; NODE keeps working with both.": "Versi 3 dengan authPriv mengenkripsinya. Pindahkan perangkat satu per satu; NODE tetap jalan dengan keduanya.", "How to switch to v3": "Cara pindah ke v3", "Switch SNMP to version 3": "Pindah ke SNMP versi 3",
+  "Type these lines on one device first. Replace the words between < and > with your own.": "Ketik baris ini di satu perangkat dulu. Ganti kata di antara < dan > dengan milik Anda.", "Save a new SNMP credential here with version 3, the same user, SHA, AES and level authPriv.": "Simpan kredensial SNMP baru di halaman ini dengan versi 3, user yang sama, SHA, AES dan level authPriv.",
+  "Give that credential to the device in Devices, and press Test. Several devices at once: tick them and use Change.": "Pasang kredensial itu ke perangkat di menu Devices, lalu tekan Uji. Beberapa perangkat sekaligus: centang lalu pakai Ubah.", "When every device answers, remove the old community from the devices and delete the old credential.": "Setelah semua perangkat menjawab, hapus community lama dari perangkat dan hapus kredensial lamanya.", "The exact words can differ per software version; check them with the manual of your version.": "Perintah bisa sedikit berbeda per versi software; cocokkan dengan manual versi Anda.",
 });
