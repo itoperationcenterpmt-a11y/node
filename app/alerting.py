@@ -5,7 +5,7 @@ from . import db, duty, maint, notify
 CAT = {"network": "NET", "pc": "PC", "cctv": "CCTV", "iot": "IOT"}
 KIND = {"device_down": "DWN", "high_cpu": "CPU", "high_mem": "MEM", "high_latency": "LAT", "packet_loss": "LOS", "if_down": "IFD", "high_util": "UTL",
         "siem": "SEC", "app_down": "APP", "app_slow": "APS", "tls_expiring": "TLS", "srv_cpu": "SCP", "srv_mem": "SMM", "srv_disk": "DSK", "srv_service": "SVC",
-        "agent_lost": "AGT", "port_change": "PCH", "new_device": "NEW", "poe_high": "POE", "flow_spike": "FLW", "port_scan": "SCN", "warranty": "AST"}
+        "agent_lost": "AGT", "port_change": "PCH", "new_device": "NEW", "poe_high": "POE", "vpn_attack": "VPN", "flow_spike": "FLW", "port_scan": "SCN", "warranty": "AST"}
 
 
 def code_for(kind: str, category: str, aid: int) -> str:

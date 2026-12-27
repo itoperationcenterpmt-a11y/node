@@ -4,7 +4,7 @@
 - a critical alert nobody acknowledged goes to the escalation channels, and to the ticketing tool when that is switched on"""
 import json, threading, time, traceback, urllib.request
 from fastapi import APIRouter, Depends, Response
-from . import config, db, duty, netutil, notify, poller, security, settings, ticketing
+from . import alerting, config, db, duty, i18n, netutil, notify, poller, security, settings, ticketing
 from .security import need
 
 log = config.log
@@ -118,6 +118,34 @@ def auto_ticket():
             db.ex("INSERT INTO audit(username,action,target,detail) VALUES ('system','alert.ticket.failed',%s,%s)", (str(a["id"]), str(e)[:300]))
 
 
+VPN_FP, VPN_WINDOW_MIN = "vpn:attack", 30  # Panorama logs arrive up to ten minutes late, so a shorter window would miss most of them
+VPN_FAILED = "log_type='globalprotect' AND (action='auth-failed' OR action LIKE '%%fail%%') AND ts > now() - (%s * interval '1 minute')"
+
+
+def vpn_attack():
+    """One alert, not one per log line, while VPN logins fail far more often than people mistype a password."""
+    limit = num("vpn_fail_alert")
+    row = db.q1("SELECT id, updated_at < now() - (%s * interval '1 minute') quiet FROM alerts WHERE fingerprint=%s AND state<>'resolved'", (VPN_WINDOW_MIN, VPN_FP))
+    seen = db.q1(f"SELECT count(*) n, count(DISTINCT src_ip) ips FROM soc_events WHERE {VPN_FAILED}", (VPN_WINDOW_MIN,)) if limit else {"n": 0, "ips": 0}
+    if limit and seen["n"] >= limit:
+        countries = ", ".join(r["src_country"] for r in db.q(f"SELECT src_country FROM soc_events WHERE {VPN_FAILED} AND src_country<>'' GROUP BY 1 ORDER BY count(*) DESC LIMIT 3", (VPN_WINDOW_MIN,)))
+        lang = settings.get("notify_lang")
+        title = i18n.render(i18n.item("alert.vpn_attack", n=seen["n"], min=VPN_WINDOW_MIN, ips=seen["ips"], countries=countries or "-"), lang)[:300]
+        if row:
+            db.ex("UPDATE alerts SET updated_at=now(), value=%s, title=%s WHERE id=%s", (seen["n"], title, row["id"]))
+            return
+        team, shift = duty.stamp()
+        why = {"cause": i18n.item("cause.vpn_attack"), "actions": [i18n.item("act.vpn_mfa"), i18n.item("act.vpn_block")]}
+        new = db.ex("""INSERT INTO alerts(kind,severity,title,fingerprint,value,analysis,duty_team,duty_shift,notified) VALUES ('vpn_attack','critical',%s,%s,%s,%s,%s,%s,true)
+                       ON CONFLICT (fingerprint) WHERE state <> 'resolved' DO NOTHING RETURNING id""", (title, VPN_FP, seen["n"], db.J(why), team, shift))
+        if new:
+            db.ex("UPDATE alerts SET code=%s WHERE id=%s", (alerting.code_for("vpn_attack", "network", new["id"]), new["id"]))
+            notify.dispatch(db.q1("SELECT * FROM alerts WHERE id=%s", (new["id"],)), "VPN", "opened")
+    elif row and (row["quiet"] or not limit):  # below the limit for as long as the window: it is over
+        db.ex("UPDATE alerts SET state='resolved', resolved_at=now(), updated_at=now() WHERE id=%s", (row["id"],))
+        notify.dispatch(db.q1("SELECT * FROM alerts WHERE id=%s", (row["id"],)), "VPN", "resolved")
+
+
 def _safe(job):
     try:
         job()
@@ -127,7 +155,7 @@ def _safe(job):
 
 def loop():
     while not _stop.wait(30):
-        for job in (self_check, escalate, auto_ticket):
+        for job in (self_check, vpn_attack, escalate, auto_ticket):
             _safe(job)
         if polling()["ok"] and time.time() - _mem["sent"] >= max(1, num("heartbeat_min")) * 60 - 5:
             _mem["sent"] = time.time()

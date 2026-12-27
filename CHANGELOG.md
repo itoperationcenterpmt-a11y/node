@@ -4,6 +4,7 @@ Every change to NODE is listed here. Changes made inside a running system (devic
 
 ## 2.8.1
 
+- **Alert serangan password VPN**: satu alert kritis saat login GlobalProtect gagal 500 kali atau lebih dalam 30 menit. Selesai sendiri setelah 30 menit di bawah batas. Batasnya di Administration > Notifications > Alert rules; 0 mematikannya.
 - **SOC Monitoring lebih cepat**: halaman memakai hasil yang disiapkan di latar, jadi tidak lagi menunggu hitungan jutaan log atau berakhir `Internal Server Error`. Database diberi memori bersama 512 MB (`shm_size` di `docker-compose.yml`).
 - **Cadangan selalu utuh**: berkas baru diberi nama setelah selesai ditulis.
 - **Laporan bulanan** terisi sejak aplikasi menyala, tidak menunggu satu jam.

@@ -151,7 +151,7 @@ NODE.pages.siemrules = async v => {
   const admin = S.user.role === "admin";
   const draw = async () => {
     const rows = await api("/siem/rules");
-    v.innerHTML = html`<div class="bar">${admin ? html`<button class="btn pri" data-r="">${ic("plus")}${t("Add rule")}</button>` : ""}<span class="mute sm">${t("A rule counts the incoming events that match it. These security matches are read here and in Security; they do not open alerts in the Alerts list or send notifications.")}</span></div>
+    v.innerHTML = html`<div class="bar">${admin ? html`<button class="btn pri" data-r="">${ic("plus")}${t("Add rule")}</button>` : ""}<span class="mute sm">${t("A rule counts the incoming events that match it. These security matches are read here and in Security; they do not open alerts in the Alerts list or send notifications. Only a wave of failed VPN logins does, set under Administration, Notifications.")}</span></div>
       <div class="tw"><table><thead><tr><th>${t("Rule")}</th><th class="hide-sm">${t("Match")}</th><th>${t("Trigger")}</th><th>${t("Alert")}</th><th class="hide-sm">${t("Matches")}</th><th></th></tr></thead><tbody>
       ${rows.map(r => html`<tr class="${r.enabled ? "" : "mute"}"><td><b>${r.name}</b><div class="mute sm">${r.tag}</div></td><td class="hide-sm"><code class="pat">${r.pattern || ""}${r.max_sev != null ? " severity ≤ " + r.max_sev : ""}</code></td>
         <td class="sm">${r.threshold}× / ${r.window_s}s</td><td>${chip(r.alert_sev)}</td><td class="hide-sm sm">${num(r.hits)}${r.last_hit ? html`<div class="mute">${ago(r.last_hit)}</div>` : ""}</td><td>${admin ? html`<button class="btn sm" data-r="${r.id}">${t("Edit")}</button>` : ""}</td></tr>`)}</tbody></table></div>`.s;

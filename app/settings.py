@@ -17,7 +17,7 @@ DEFAULTS = {
     "ticket_webhook_url": "", "ticket_webhook_auth": "", "sla_report_schedule": "off", "sla_last_sent": "",
     "ticket_auto": "off", "ticket_auto_min": 10,
     "alert_window_min": 5, "alert_down_min": 2, "alert_close_min": 5, "alert_regroup_min": 30, "escalate_after_min": 15, "heartbeat_url": "", "heartbeat_auth": "", "heartbeat_min": 5,
-    "foreign_vlans": "", "foreign_learn_days": 7, "db_restore_test_days": 7, "poe_warn_pct": 85, "sla_target": 99.5,
+    "foreign_vlans": "", "foreign_learn_days": 7, "db_restore_test_days": 7, "poe_warn_pct": 85, "vpn_fail_alert": 500, "sla_target": 99.5,
     "auto_diag_on_alert": "true", "port_change_alerts": "true",
     "oidc_enabled": "false", "oidc_label": "Sign in with SSO", "oidc_issuer_url": "", "oidc_client_id": "", "oidc_client_secret": "", "oidc_default_role": "viewer",
     "chatops_enabled": "false", "telegram_bot_token": "", "telegram_allowed_chats": "",
