@@ -1,5 +1,10 @@
 {
  "en": {
+  "cause.shared_net": "Slow or lost answers from {n} sites at once: most likely the line NODE itself uses, not the sites",
+  "cause.shared_site": "{n} devices at {site} show the same at once: most likely the internet link of the site",
+  "act.check_node_path": "Check the internet link and the VPN at the place where NODE runs",
+  "alert.new_device": "New device in VLAN {vlan} at {where}: {who}",
+  "alert.poe_high": "{dev} uses {value}% of its PoE power",
   "alert.device_down": "{dev} is unreachable",
   "alert.high_cpu": "CPU at {value}% on {dev}",
   "alert.high_mem": "Memory at {value}% on {dev}",
@@ -95,6 +100,11 @@
   "act.check_ap": "Check the power and the PoE port of the access point"
  },
  "id": {
+  "cause.shared_net": "Jawaban lambat atau hilang dari {n} site sekaligus: kemungkinan besar jalur yang dipakai NODE sendiri, bukan site-nya",
+  "cause.shared_site": "{n} perangkat di {site} mengalami hal yang sama bersamaan: kemungkinan besar link internet site itu",
+  "act.check_node_path": "Periksa link internet dan VPN di lokasi server NODE",
+  "alert.new_device": "Perangkat baru di VLAN {vlan} di {where}: {who}",
+  "alert.poe_high": "{dev} memakai {value}% daya PoE-nya",
   "alert.device_down": "{dev} tidak terjangkau",
   "alert.high_cpu": "CPU {value}% di {dev}",
   "alert.high_mem": "Memori {value}% di {dev}",

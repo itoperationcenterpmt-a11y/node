@@ -61,6 +61,30 @@ Buat kanal webhook di Admin > Notifications. Setiap alert baru, dan setiap alert
 
 Teks `cause`, `evidence`, dan `actions` sudah dirender dalam bahasa `notify_lang`. Objek `analysis` membawa versi berkode untuk penerima yang ingin merendernya sendiri. Header `Authorization` tambahan bisa diisi di kanal. Pengiriman gagal dicatat di audit log dengan aksi `notify.failed`.
 
+`event` berisi `opened`, `resolved`, `flapping` (masalah yang terus kembali), atau `escalated`. Pada `escalated` ada tambahan `site`, `waiting_min`, dan `on_duty` (`team`, `shift`, `coordinators`).
+
+## Mengawasi NODE dari luar
+
+Pilih salah satu, atau keduanya:
+
+- **NODE mengirim tanda hidup.** Isi alamatnya di Administration > Notifications > Alert rules. NODE mengirim POST setiap 5 menit selama pengukuran berjalan. Penerima memberi peringatan bila kiriman tidak datang, misalnya selama 15 menit.
+
+```json
+{"app": "NODE", "version": "2.8.0", "status": "ok", "devices": 126, "devices_down": 2, "critical_alerts": 2, "last_round_s": 12}
+```
+
+- **Monitor lain bertanya ke NODE.** `GET /api/health/polling` tanpa login menjawab 200 bila pengukuran berjalan dan 503 bila berhenti.
+
+## Tiket lewat webhook
+
+Tombol **Create ticket** dan tiket otomatis mengirim POST JSON ke alamat aplikasi tiket:
+
+```json
+{"alert_id": 42, "code": "NET-DWN-42", "severity": "critical", "title": "S03-FW is unreachable", "device": "S03-FW", "ip": "10.3.0.1", "site": "Site 03", "opened_at": "2026-11-08T09:14:00+00:00", "created_by": "NODE"}
+```
+
+Jawaban JSON dengan `number`, `ticket_id`, `key`, `ref`, atau `id` dipakai sebagai nomor tiket. Bila gagal, NODE mencoba lagi setelah 30 menit dengan `alert_id` yang sama, jadi penerima sebaiknya tidak membuat tiket kedua untuk `alert_id` yang sudah ada.
+
 ## Menyatukan ke ITOC Dashboard
 
 Ada dua jalur, dan keduanya bisa dipakai bersamaan.

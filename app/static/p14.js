@@ -4,9 +4,10 @@
 NODE.pages.clients = async v => {
   const st = NODE.F.clients ||= {}; let off = 0, rows = [];
   const draw = async () => {
+    if (st.view === "new") return NODE.newDevices(v, st, draw);
     const q = `site=${encodeURIComponent(st.site || S.site || "")}&q=${encodeURIComponent(st.q || "")}`, [s, l] = await Promise.all([api("/clients/summary"), api(`/clients?${q}&limit=300`)]); rows = l; off = 0;
     const F = [{ k: "q", label: t("IP, MAC or vendor"), type: "text" }, { k: "site", label: t("Site"), type: "select", opts: [["", t("All sites")], ...(S.sites || []).map(x => [x, x])] }];
-    v.innerHTML = html`<div class="card" style="margin-bottom:14px"><p class="sm" style="margin:0">${t("Clients are the end devices (PCs, phones, cameras, printers) connected to a site. NODE counts them from the ARP table of the site's core switch or router over SNMP, once per MAC address, and keeps a client online for 15 minutes after its last sighting. Your own registered devices and gateways are left out.")}</p></div>
+    v.innerHTML = html`<div class="bar">${NODE.clientSeg(st, 0)}</div><div class="card" style="margin-bottom:14px"><p class="sm" style="margin:0">${t("Clients are the end devices (PCs, phones, cameras, printers) connected to a site. NODE counts them from the ARP table of the site's core switch or router over SNMP, once per MAC address, and keeps a client online for 15 minutes after its last sighting. Your own registered devices and gateways are left out.")}</p></div>
       <div class="grid g4"><div class="card tile"><span class="k">${t("Clients online")}</span><span class="v">${num(s.total)}</span></div><div class="card tile"><span class="k">${t("Sites with a source")}</span><span class="v">${s.sites.length}</span></div>
         <div class="card tile ${s.no_source.length ? "warn" : "ok"}"><span class="k">${t("Sites without a source")}</span><span class="v">${s.no_source.length}</span><span class="s">${s.no_source.slice(0, 4).join(", ")}${s.no_source.length > 4 ? "…" : ""}</span></div>
         <div class="card tile"><span class="k">${t("Last update")}</span><span class="v" style="font-size:20px">${s.sites[0] ? ago(s.sites.map(x => x.last).sort().at(-1)) : "-"}</span><span class="s">${t("every 5 minutes")}</span></div></div>
@@ -17,7 +18,7 @@ NODE.pages.clients = async v => {
       <div class="tw"><table class="dtab"><thead><tr><th>IP</th><th>MAC</th><th class="c2">${t("Vendor")}</th><th>${t("Site")}</th><th class="c2">${t("Network")}</th><th class="c2">${t("Seen on")}</th><th class="c3">${t("First seen")}</th><th>${t("Last seen")}</th>${canOp() ? html`<th></th>` : ""}</tr></thead><tbody id="cb">${rows.map(row)}</tbody></table></div>
       ${rows.length ? "" : html`<div class="empty">${t("No clients match")}</div>`}${rows.length >= 300 ? html`<div class="row" style="justify-content:center;margin-top:10px"><button class="btn" id="more">${t("Load more")}</button></div>` : ""}`.s;
     const ser = await api(`/clients/series?hours=${Math.max(24, Math.ceil(NODE.range / 60))}&site=${encodeURIComponent(st.site || S.site || "")}`); $("#cser", v).innerHTML = ser.length > 1 ? bwChart(ser, null, { h: 150, fmt: x => num(x, 0) }).s : `<div class="empty">${esc(t("History builds up every 5 minutes"))}</div>`;
-    fbind(v, st, F, draw); $$("[data-s]", v).forEach(r => r.onclick = () => { st.site = r.dataset.s; draw() });
+    NODE.clientSegBind(v, st, draw); fbind(v, st, F, draw); $$("[data-s]", v).forEach(r => r.onclick = () => { st.site = r.dataset.s; draw() });
     $("#more", v)?.addEventListener("click", async e => { off += 300; const r = await api(`/clients?${q}&limit=300&offset=${off}`); $("#cb", v).insertAdjacentHTML("beforeend", r.map(x => row(x).s).join("")); if (r.length < 300) e.target.remove(); acts() });
     acts();
   };
@@ -28,7 +29,7 @@ NODE.pages.clients = async v => {
     $$("[data-pg]", v).forEach(b => b.onclick = async () => { b.disabled = true; try { const x = await post("/remote/ping", { host: b.dataset.pg }); toast(`${b.dataset.pg}: ${x.reachable ? t("answers") + " " + (x.avg_ms ?? "-") + " ms" : t("no answer")}`, !x.reachable) } catch (e) { fail(e) } b.disabled = false });
     $$("[data-kick]", v).forEach(b => b.onclick = () => confirmBox(t("Disconnect this client from the Wi-Fi? It may reconnect by itself."), async () => { try { await post("/wifi/disconnect", { mac: b.dataset.kick, ap_mac: b.dataset.ap, mode: "disconnect" }); toast(t("Client disconnected")) } catch (e) { fail(e) } }));
   };
-  await draw(); every(60, draw);
+  await draw(); every(60, async () => { if (!pageBusy(v)) await draw() });
 };
 
 /* ================= Reference: config and commands per brand / OS ================= */

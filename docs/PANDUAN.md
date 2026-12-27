@@ -53,6 +53,16 @@ Setiap alert punya bagian Analysis: dugaan penyebab dengan persentase keyakinan,
 
 Alert yang dihasilkan: perangkat tidak terjangkau, latensi tinggi, packet loss, CPU dan memori melewati ambang, port naik turun, dan utilisasi port tinggi. Semua ambang ada di Admin > Settings.
 
+Kapan alert dibuka dan ditutup diatur di Administration > Notifications > **Alert rules**. Satu ping yang hilang tidak membuka alert. Tanda **Comes and goes** berarti masalahnya sudah kembali beberapa kali; alert itu baru ditutup setelah 30 menit tenang. **Escalated** berarti tidak ada yang menekan Acknowledge dalam 15 menit. Bila banyak cabang terganggu pada saat yang sama, periksa dulu jalur internet NODE sendiri.
+
+## Perangkat baru
+
+Network > Clients > **New devices** menampilkan kartu jaringan yang belum pernah terlihat. Tekan **This is ours** untuk perangkat yang dikenal, atau **Find** untuk melihat switch dan portnya. Admin memilih VLAN yang membuka alert lewat **Choose VLANs**, misalnya VLAN server, kamera, dan manajemen. Ponsel dengan alamat MAC acak tidak ikut didaftar.
+
+## Laporan bulanan
+
+Reports > **Monthly report**: pilih bulan dan cabang, lalu **Print or save as PDF**. Target ketersediaan diatur di Settings (`sla_target`). Hari tanpa pengukuran dikosongkan. Waktu saat NODE sendiri terputus tidak dihitung dan lamanya disebutkan. Nama dan logo perusahaan diambil dari Administration > Appearance.
+
 ## Devices
 
 Tabel semua perangkat dengan status, skor, CPU dan memori. Admin dapat menambah perangkat manual atau lewat Discover. Halaman detail menampilkan ukuran CPU dan memori, grafik metrik apa pun yang tersedia untuk rentang satu jam sampai 14 hari, alert dan insight perangkat itu, tetangga, kejadian terbaru, dan tabel interface. Dari sini Anda membuka SSH, Telnet, berkas RDP, atau antarmuka web perangkat.
@@ -89,3 +99,5 @@ CPU dan memori dibaca dari HOST-RESOURCES-MIB. Bila perangkat memakai MIB vendor
 ## Notifikasi
 
 Kanal webhook mengirim JSON ke URL Anda, lengkap dengan analisis. Kanal email memakai SMTP. Setiap kanal punya tingkat minimum (info, warning, critical). Bahasa isi notifikasi mengikuti pengaturan `notify_lang`, terlepas dari bahasa yang sedang Anda pakai di layar. Tombol Send test mengirim pesan uji.
+
+Kanal bertanda **Escalation** hanya menerima alert kritis yang tidak ditanggapi, dan kabar saat alert itu selesai. Pakai untuk koordinator atau atasan. Nama dan nomor telepon koordinator diambil dari Shift > Personnel.

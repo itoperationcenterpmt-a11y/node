@@ -2,6 +2,19 @@
 
 Every change to NODE is listed here. Changes made inside a running system (devices, IPAM, roster, users, settings, scans, remote sessions) are recorded in Admin > Audit log.
 
+## 2.8.0
+
+- **Alert lebih tenang**: loss, latency, CPU, memori, dan beban link dinilai selama 5 menit, bukan dari satu ping. Perangkat atau link harus mati 2 menit sebelum alert dibuka, dan normal 5 menit sebelum alert ditutup. Masalah yang kembali dalam 30 menit membuka alert yang sama; yang terus hilang timbul tetap terbuka. Gangguan yang sama di banyak perangkat atau cabang diberitahukan sekali, beserta dugaan sebabnya. Semua angka ada di Administration > Notifications > **Alert rules**.
+- **Eskalasi**: alert kritis yang tidak ditanggapi selama 15 menit dikirim ke kanal bertanda **Escalation**, lengkap dengan tim dan koordinator yang bertugas.
+- **Pengawas NODE**: NODE mengirim tanda hidup ke sistem lain, memberi tahu kanal bila pengukuran berhenti, dan menyediakan `/api/health/polling` untuk monitor luar.
+- **Perangkat baru** (Network > Clients > New devices): kartu jaringan yang belum pernah terlihat, dengan switch dan portnya. VLAN yang diawasi membuka alert. Tujuh hari pertama di tiap cabang dipakai untuk mengenali perangkat yang sudah ada.
+- **Uji restore**: tiap minggu cadangan terbaru dimuat ke database sementara lalu dihapus lagi. Hasilnya tampil di halaman Backup dan Daily Checks.
+- **Laporan bulanan** (Reports > Monthly report): dua halaman A4 untuk manajemen, berisi ketersediaan per cabang, gangguan terlama, link terpadat, alert, proteksi, dan cadangan. Ringkasan hariannya disimpan bertahun-tahun.
+- **Ketersediaan lebih benar**: saat sepertiga perangkat atau lebih tidak menjawab bersamaan, yang terputus adalah NODE sendiri. Waktu itu tidak lagi dihitung sebagai gangguan cabang di Monthly report, SLA Compliance, dan laporan ketersediaan. Lamanya ditulis di laporan.
+- **Tiket otomatis**: alert kritis yang bertahan 10 menit bisa membuka tiket lewat webhook. Bawaannya mati.
+- **Daya PoE** per switch di Interfaces > Unused ports, dan alert bila terpakai di atas 85 %.
+- **Perbaikan**: header `Authorization` webhook tiket dikirim dalam bentuk terenkripsi sehingga selalu ditolak; teks halaman Backup salah menyebut kunci enkripsi ikut di dalam cadangan.
+
 ## 2.7.0
 
 - **Merek terlihat**: tiap perangkat di Topology memakai kartu dengan warna dan nama merek, model, dan titik status. Jumlah perangkat per merek tertulis di bawah gambar tiap cabang.

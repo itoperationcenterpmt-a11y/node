@@ -279,10 +279,10 @@ const TABS = {
   access: [["ssh", "SSH Console"], ["desktop", "Remote Desktop"], ["remote", "Network Tools"], ["sshlog", "Session Audit"]],
   shift: [["handover", "Handover"], ["checks", "Daily Checks"], ["people", "Personnel"]],
   sites: [["sites", "Sites"], ["ipam", "IPAM"], ["cmdb", "CMDB"], ["services", "Services"], ["import", "Data Import"]],
-  reports: [["reports", "Reports"], ["sla", "SLA Compliance"]],
+  reports: [["reports", "Reports"], ["monthly", "Monthly report"], ["sla", "SLA Compliance"]],
 };
 /* a role lists the pages it may open (S.user.menus, "*" = all). Admin is for the admin level only. */
-const menuOk = p => { const m = S.user.menus || ["*"]; return m.includes("*") || (p === "geomap" ? (m.includes("geomap") || m.includes("sites") || m.includes("topology")) : (p === "soc" || p === "socanalyst") ? (m.includes("soc") || m.includes("siem")) : m.includes(p === "device" ? "devices" : p === "sla" ? "reports" : p === "handover" ? "people" : p === "sshlog" ? "ssh" : p === "path" ? (m.includes("clients") ? "clients" : "topology") : p)) };
+const menuOk = p => { const m = S.user.menus || ["*"]; return m.includes("*") || (p === "geomap" ? (m.includes("geomap") || m.includes("sites") || m.includes("topology")) : (p === "soc" || p === "socanalyst") ? (m.includes("soc") || m.includes("siem")) : m.includes(p === "device" ? "devices" : p === "sla" || p === "monthly" ? "reports" : p === "handover" ? "people" : p === "sshlog" ? "ssh" : p === "path" ? (m.includes("clients") ? "clients" : "topology") : p)) };
 const tabOk = x => menuOk(x[0]) && (x[0] !== "import" || S.user.role === "admin");
 const pagesOf = n => TABS[n[0]] ? TABS[n[0]].map(x => x[0]) : [n[3]];
 const entryOk = n => n[0] === "admin" ? S.user.role === "admin" : pagesOf(n).some(menuOk);

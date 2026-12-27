@@ -2,7 +2,7 @@
 import csv, datetime as dt, io
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
-from . import db, duty, logdaily, netutil
+from . import db, duty, logdaily, netutil, rollup
 from .security import audit, need
 
 router = APIRouter()
@@ -70,7 +70,7 @@ def rep_availability(f):
     hp = " AND floor(extract(hour from p.ts))::int = ANY(%s)" if hrs else ""
     rows = db.q(f"""SELECT d.name,d.ip,d.site,d.category,d.role,count(*) polls, avg(m.value)*100 av,
                     (SELECT avg(value) FROM metrics p WHERE p.device_id=d.id AND p.key='ping_ms' AND p.ts >= %s AND p.ts < %s{hp}) ping
-                    FROM devices d JOIN metrics m ON m.device_id=d.id AND m.key='up' AND m.ts >= %s AND m.ts < %s{h}
+                    FROM devices d JOIN metrics m ON m.device_id=d.id AND m.key='up' AND m.ts >= %s AND m.ts < %s{h}{rollup.seen()}
                     WHERE d.enabled {w}{c} GROUP BY d.id ORDER BY av, d.name""",
                 [f["from"], f["to"], *([hrs] if hrs else []), f["from"], f["to"], *([hrs] if hrs else []), *a, *ca])
     return ["device", "ip", "site", "category", "role", "polls", "availability_%", "avg_ping_ms"], [[r["name"], r["ip"], r["site"], r["category"], r["role"], r["polls"], round(r["av"], 3), round(r["ping"], 1) if r["ping"] is not None else None] for r in rows]
@@ -248,7 +248,7 @@ def sla_board(days: int = 30, site: str = "", target: float = 99.9, u=Depends(ne
     w, a = _site(site)
     rows = db.q(f"""SELECT d.id, d.name, d.ip, d.site, d.role, d.status, count(*) polls,
                            avg(m.value)*100 av
-                    FROM devices d JOIN metrics m ON m.device_id=d.id AND m.key='up' AND m.ts >= %s AND m.ts < %s
+                    FROM devices d JOIN metrics m ON m.device_id=d.id AND m.key='up' AND m.ts >= %s AND m.ts < %s{rollup.seen()}
                     WHERE d.enabled {w} GROUP BY d.id ORDER BY av ASC, d.name""", [frm, now, *a])
     by_site: dict[str, list] = {}
     for r in rows:
@@ -260,7 +260,7 @@ def sla_board(days: int = 30, site: str = "", target: float = 99.9, u=Depends(ne
     vals = [r["av"] for r in rows]
     overall = round(sum(vals) / len(vals), 3) if vals else None
     return {
-        "days": days, "target": target, "overall_sla": overall,
+        "days": days, "target": target, "overall_sla": overall, "blind_minutes": round(rollup.blind_minutes(frm, now)),
         "total_devices": len(rows), "meeting_sla": sum(1 for x in vals if x >= target),
         "below_sla": sum(1 for x in vals if x < target),
         "sites": sites,

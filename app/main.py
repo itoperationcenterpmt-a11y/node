@@ -6,11 +6,11 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
-from . import alerting, analyzer, backup as app_backup, bulk, cache, chatops, checks, clients, cmdb, dashboards, config, configure, db, desktop, discovery, duty, feed, flow, i18n, ifaces, importer, insight, integrations, ipam, logdaily, maint, mine, monitor, pathfind, people, portinfo, porttrack, sites, reports, netutil, notify, poller, security, seed, settings, siem, snmp, soc, ssh, sso, trendmicro, topology, unlock
+from . import alerting, analyzer, backup as app_backup, bulk, cache, chatops, checks, clients, cmdb, dashboards, config, configure, db, desktop, discovery, duty, feed, flow, foreign, i18n, ifaces, importer, insight, integrations, ipam, logdaily, maint, mine, monitor, monthly, pathfind, people, portinfo, porttrack, sites, reports, netutil, notify, poller, security, seed, settings, siem, snmp, soc, ssh, sso, ticketing, trendmicro, topology, unlock, watch
 from .security import audit, need
 
 STATIC = pathlib.Path(__file__).parent / "static"
-VERSION = "2.7.0"
+VERSION = ticketing.VERSION = "2.8.0"
 CATEGORIES = {"network", "pc", "cctv", "iot", "other"}
 DEFAULT_PORT = {"pc": 3389, "cctv": 554, "iot": 1883}  # service port that proves the device is alive when it drops ping
 
@@ -51,6 +51,7 @@ async def lifespan(app):
     await asyncio.to_thread(people.link_sites)
     await asyncio.to_thread(alerting.backfill)
     poller.start()
+    watch.start()
     siem.start()
     flow.start()
     monitor.start()
@@ -61,6 +62,7 @@ async def lifespan(app):
     await flow.start_receivers()
     yield
     poller.stop()
+    watch.stop()
 
 
 DOCS = os.getenv("ENABLE_API_DOCS", "false").lower() in ("1", "true", "yes")  # the interactive API docs are off unless asked for
@@ -912,38 +914,12 @@ def ticket(aid: int, b: dict, request: Request, u=O):
 @api.post("/alerts/{aid}/create-ticket")
 def create_ticket(aid: int, request: Request, u=O):
     alert_or_404(aid, u)
-    url = str(settings.get("ticket_webhook_url") or "").strip()
-    if not url:
-        raise HTTPException(400, "Ticket webhook URL is not configured (Admin -> Settings -> ticket_webhook_url)")
-    a = db.q1("SELECT a.*, d.name device, d.ip, d.site FROM alerts a LEFT JOIN devices d ON d.id=a.device_id WHERE a.id=%s", (aid,))
-    import json, urllib.request
-    payload = {
-        "alert_id": a["id"], "code": a.get("code") or "", "severity": a["severity"],
-        "title": a["title"], "device": a.get("device") or "", "ip": a.get("ip") or "",
-        "site": a.get("site") or "", "opened_at": a["opened_at"].isoformat() if a.get("opened_at") else "",
-        "created_by": u["username"],
-    }
-    hdrs = {"Content-Type": "application/json", "User-Agent": f"NODE/{VERSION}"}
-    auth = str(settings.get("ticket_webhook_auth") or "").strip()
-    if auth:
-        hdrs["Authorization"] = auth
-    req = urllib.request.Request(url, data=json.dumps(payload).encode(), headers=hdrs, method="POST")
     try:
-        with netutil.safe_urlopen(req, timeout=10) as resp:
-            raw = resp.read(65536).decode("utf-8", "ignore")
+        ref = ticketing.create(aid, u["username"])
     except ValueError as e:
         raise HTTPException(400, str(e))
-    except Exception as e:
-        raise HTTPException(502, f"Ticketing webhook failed: {str(e)[:180]}")
-    ref = ""
-    try:
-        j = json.loads(raw)
-        if isinstance(j, dict):
-            ref = str(j.get("ticket_id") or j.get("key") or j.get("ref") or j.get("id") or "").strip()[:60]
-    except Exception:
-        pass
-    ref = ref or f"TKT-{aid}"
-    db.ex("UPDATE alerts SET ticket_ref=%s WHERE id=%s", (ref, aid))
+    except RuntimeError as e:
+        raise HTTPException(502, str(e))
     audit(request, "alert.ticket.create", str(aid), ref)
     return {"ok": True, "ticket_ref": ref}
 
@@ -1542,7 +1518,7 @@ def cred_del(cid: int, request: Request, u=A):
     return {"ok": True}
 
 
-_SECRET_SETTINGS = {"oidc_client_secret", "telegram_bot_token", "ticket_webhook_auth", "soc_ai_key"}
+_SECRET_SETTINGS = {"oidc_client_secret", "telegram_bot_token", "ticket_webhook_auth", "heartbeat_auth", "soc_ai_key"}
 
 
 def _mask_settings(d: dict) -> dict:
@@ -1604,6 +1580,7 @@ class ChIn(BaseModel):
     kind: str
     config: dict
     min_severity: str = "warning"
+    level: int = 1
     enabled: bool = True
 
 
@@ -1617,7 +1594,7 @@ def ch_save(b: ChIn, request: Request, u=A):
         except ValueError as e:
             raise HTTPException(400, str(e))
     audit(request, "channel.save", b.name)
-    return db.q1("INSERT INTO notify_channels(name,kind,config,min_severity,enabled) VALUES (%s,%s,%s,%s,%s) RETURNING id", (b.name, b.kind, db.J(notify.seal(b.config)), b.min_severity, b.enabled))
+    return db.q1("INSERT INTO notify_channels(name,kind,config,min_severity,level,enabled) VALUES (%s,%s,%s,%s,%s,%s) RETURNING id", (b.name, b.kind, db.J(notify.seal(b.config)), b.min_severity, 2 if b.level == 2 else 1, b.enabled))
 
 
 @api.delete("/admin/channels/{cid}")
@@ -1809,7 +1786,7 @@ async def terminal(ws: WebSocket, did: int, proto: str = "ssh"):
 
 
 app.websocket("/ws/desktop")(desktop.ws_desktop)
-for r_ in (analyzer.router, chatops.router, sso.router, ipam.router, duty.router, checks.router, trendmicro.router, desktop.router, people.router, feed.router, reports.router, importer.router, app_backup.router, cmdb.router, siem.router, soc.router, logdaily.router, flow.router, monitor.router, maint.router, bulk.router, sites.router, ifaces.router, dashboards.router, clients.router, integrations.router, mine.router, unlock.router, porttrack.router, pathfind.router):
+for r_ in (analyzer.router, chatops.router, sso.router, ipam.router, duty.router, checks.router, watch.router, foreign.router, monthly.router, trendmicro.router, desktop.router, people.router, feed.router, reports.router, importer.router, app_backup.router, cmdb.router, siem.router, soc.router, logdaily.router, flow.router, monitor.router, maint.router, bulk.router, sites.router, ifaces.router, dashboards.router, clients.router, integrations.router, mine.router, unlock.router, porttrack.router, pathfind.router):
     api.include_router(r_)
 app.include_router(api, prefix="/api")
 app.include_router(api, prefix="/api/v1", include_in_schema=False)

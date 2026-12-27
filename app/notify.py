@@ -9,14 +9,14 @@ _workers_started = False
 _wlock = threading.Lock()
 
 
-def payload(alert: dict, dev_name: str, event: str, lang: str):
+def payload(alert: dict, dev_name: str, event: str, lang: str, extra: dict | None = None):
     a = alert.get("analysis") or {}
     return {
         "event": event, "alert_id": alert["id"], "code": alert.get("code", ""), "severity": alert["severity"], "title": alert["title"], "device": dev_name,
         "kind": alert["kind"], "opened_at": alert["opened_at"].isoformat() if alert.get("opened_at") else None,
         "cause": render(a["cause"], lang) if a.get("cause") else None, "confidence": a.get("confidence"),
         "evidence": [render(x, lang) for x in a.get("evidence", [])], "actions": [render(x, lang) for x in a.get("actions", [])],
-        "impact": a.get("impact"), "analysis": a,
+        "impact": a.get("impact"), "analysis": a, **(extra or {}),
     }
 
 
@@ -72,6 +72,9 @@ def _send(ch: dict, p: dict):
         m["Subject"] = f"[NODE] {p['event'].upper()} {p['severity']} {p['code']}: {p['title']}"
         m["From"], m["To"] = c.get("from") or c.get("user"), c["to"]
         body = [p["title"], "", f"Error code: {p['code']}", f"Device: {p['device']}"]
+        if p.get("waiting_min"):
+            o = p["on_duty"]
+            body += [f"Nobody acknowledged this alert for {p['waiting_min']} minutes.", f"On duty: {o['team'] or '-'}, {o['shift']}"] + [f"Coordinator: {c['name']} {c['phone'] or ''}".rstrip() for c in o["coordinators"]]
         if p.get("cause"):
             body += [f"Probable cause: {p['cause']} ({int((p['confidence'] or 0) * 100)}%)", ""] + ["- " + e for e in p["evidence"]] + ["", "Actions:"] + ["- " + a for a in p["actions"]]
         m.set_content("\n".join(body))
@@ -109,11 +112,12 @@ def _ensure_workers():
             _workers_started = True
 
 
-def dispatch(alert: dict, dev_name: str, event: str, test_channel: int | None = None):
+def dispatch(alert: dict, dev_name: str, event: str, test_channel: int | None = None, extra: dict | None = None):
+    """Channels of level 1 hear about every alert. Channels of level 2 hear only about the ones nobody picked up, and when those are over."""
     _ensure_workers()
     lang = settings.get("notify_lang")
-    p = payload(alert, dev_name, event, lang)
-    chans = db.q("SELECT * FROM notify_channels WHERE enabled" + (" AND id=%s" if test_channel else ""), (test_channel,) if test_channel else None)
+    p = payload(alert, dev_name, event, lang, extra)
+    chans = db.q("SELECT * FROM notify_channels WHERE enabled" + (" AND id=%s" if test_channel else " AND level = ANY(%s)"), (test_channel or ([2] if event == "escalated" else [1, 2] if alert.get("escalated_at") else [1]),))
     if not chans:
         return
     try:

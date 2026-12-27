@@ -42,6 +42,10 @@ SNMP v2c mengirim community dan jawabannya tanpa enkripsi. Administration > Cred
 
 Riwayat MAC per port disimpan 30 hari dan riwayat perubahan port 365 hari. Akun yang dibatasi satu site hanya bisa mencari di site-nya.
 
+`/api/health/polling` bisa dibuka tanpa login dan hanya berisi status berjalan atau tidak serta umur putaran terakhir. Header `Authorization` untuk tanda hidup dan webhook tiket tersimpan terenkripsi.
+
+Uji restore memakai database sementara di server database yang sama dan langsung dihapus sesudahnya. Cadangan tidak memuat `SECRET_KEY`; simpan kunci itu terpisah, karena tanpa kunci itu login perangkat di dalam cadangan tidak bisa dibuka.
+
 Telnet mengirim kata sandi tanpa enkripsi. Pakai hanya bila perangkat tidak punya SSH.
 
 Aplikasi melayani HTTP biasa. Letakkan di belakang reverse proxy HTTPS dan set `COOKIE_SECURE=true`.

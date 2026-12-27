@@ -4,7 +4,7 @@ Read over SNMP once an hour (IP-MIB, Q-BRIDGE-MIB in both editions, the Comware 
 from the newest configuration backup. Links that LLDP / CDP could not see get their port from the MAC table, the interface subnet or the port description."""
 import ipaddress, random, re, time
 from collections import defaultdict
-from . import config, db, snmp
+from . import config, db, i18n, snmp
 
 log = config.log
 EVERY = 3600
@@ -148,6 +148,27 @@ def read_fdb(ip, c) -> list[tuple[str, int, int | None]]:
             v = int(o[-7]) if len(o) >= 7 and o[-7].isdigit() else 0
             out.append((":".join(f"{int(x):02x}" for x in o[-6:]), base.get(snmp.to_int(p), snmp.to_int(p)), v if 1 <= v <= 4094 else None))
     return out
+
+
+POE = "1.3.6.1.2.1.105.1.3.1.1"
+
+
+def read_poe(dev, c):
+    """Power over Ethernet per switch unit: what the supply can give and what is used. A switch without PoE has no such table."""
+    from . import alerting, settings
+    total, state, used = (_tab(dev["ip"], c, f"{POE}.{n}") for n in (2, 3, 4))
+    rows = [(snmp.to_int(i), float(snmp.to_int(w)), float(snmp.to_int(used.get(i, 0))), {1: "on", 2: "off", 3: "faulty"}.get(snmp.to_int(state.get(i, 0)), "")) for i, w in total.items() if snmp.to_int(w) > 0]
+    if not rows:
+        return
+    for unit, w, uw, st in rows:
+        db.ex("INSERT INTO device_poe(device_id,unit,power_w,used_w,state) VALUES (%s,%s,%s,%s,%s) ON CONFLICT (device_id,unit) DO UPDATE SET power_w=EXCLUDED.power_w, used_w=EXCLUDED.used_w, state=EXCLUDED.state, at=now()", (dev["id"], unit, w, uw, st))
+    top = max(uw / w * 100 for _, w, uw, _ in rows)
+    limit, fp = float(settings.get("poe_warn_pct")), f"poe:{dev['id']}"
+    if limit and top >= limit:
+        d = db.q1("SELECT * FROM devices WHERE id=%s", (dev["id"],))
+        alerting.open_alert(d, "poe_high", "warning", i18n.render(i18n.item("alert.poe_high", dev=d["name"], value=f"{top:.0f}")), fp, top)
+    elif top < limit - 5:
+        alerting.resolve(fp)
 
 
 def read_down(ip, c) -> dict[int, float]:
@@ -332,6 +353,7 @@ def refresh(dev: dict, c: dict | None) -> dict:
         fdb = read_fdb(ip, c)
         _hints(dev, fdb, ifs)
         porttrack.store_macs(dev, fdb, names)
+        read_poe(dev, c)
     return {"ports": len(ifs), "read": n, "ip": sum(len(a) for a in addrs.values()), "vlan": len(vl), "ips": ips, "vlans": vlans, "snmp": bool(c), "config": bool(conf)}
 
 

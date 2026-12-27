@@ -394,3 +394,25 @@ ALTER TABLE interfaces ADD COLUMN IF NOT EXISTS down_since timestamptz;
 ALTER TABLE interfaces ADD COLUMN IF NOT EXISTS first_seen timestamptz NOT NULL DEFAULT now();
 ALTER TABLE ep_agents ADD COLUMN IF NOT EXISTS macs text[] NOT NULL DEFAULT '{}';
 ALTER TABLE ep_agents ADD COLUMN IF NOT EXISTS ips text[] NOT NULL DEFAULT '{}';
+
+-- 2.8: calmer alerts, escalation, tickets opened by NODE
+ALTER TABLE alerts ADD COLUMN IF NOT EXISTS notified boolean NOT NULL DEFAULT true;
+ALTER TABLE alerts ADD COLUMN IF NOT EXISTS reopened int NOT NULL DEFAULT 0;
+ALTER TABLE alerts ADD COLUMN IF NOT EXISTS last_opened timestamptz;
+ALTER TABLE alerts ADD COLUMN IF NOT EXISTS escalated_at timestamptz;
+ALTER TABLE alerts ADD COLUMN IF NOT EXISTS ticket_tried timestamptz;
+CREATE INDEX IF NOT EXISTS alerts_fp_closed ON alerts(fingerprint, resolved_at DESC) WHERE state = 'resolved';
+ALTER TABLE notify_channels ADD COLUMN IF NOT EXISTS level int NOT NULL DEFAULT 1;
+-- network cards seen for the first time after NODE got to know a site
+CREATE TABLE IF NOT EXISTS known_macs (
+  mac text PRIMARY KEY, site text NOT NULL DEFAULT '', status text NOT NULL DEFAULT 'new' CHECK (status IN ('known','new')), first_seen timestamptz NOT NULL DEFAULT now(), last_seen timestamptz NOT NULL DEFAULT now(),
+  ip text NOT NULL DEFAULT '', vlan int, network text NOT NULL DEFAULT '', device_id int REFERENCES devices(id) ON DELETE SET NULL, port text NOT NULL DEFAULT '', note text NOT NULL DEFAULT '', by_user text NOT NULL DEFAULT '', at timestamptz);
+CREATE INDEX IF NOT EXISTS known_macs_new ON known_macs(first_seen DESC) WHERE status = 'new';
+CREATE TABLE IF NOT EXISTS known_sites (site text PRIMARY KEY, since timestamptz NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS restore_tests (id serial PRIMARY KEY, at timestamptz NOT NULL DEFAULT now(), file text NOT NULL, ok boolean NOT NULL, seconds real, tables int, rows bigint, detail text NOT NULL DEFAULT '');
+-- one line per day for the monthly report; the measurements themselves are kept for a month only
+CREATE TABLE IF NOT EXISTS avail_daily (day date NOT NULL, device_id int NOT NULL REFERENCES devices(id) ON DELETE CASCADE, polls int NOT NULL, up int NOT NULL, ping_ms real, loss real, PRIMARY KEY (day, device_id));
+-- half minutes in which a third of all devices failed to answer at once: the connection of NODE itself, not the sites
+CREATE TABLE IF NOT EXISTS blind_rounds (at timestamptz PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS link_daily (day date NOT NULL, device_id int NOT NULL REFERENCES devices(id) ON DELETE CASCADE, port text NOT NULL, in_p95 double precision, out_p95 double precision, util_p95 real, util_max real, PRIMARY KEY (day, device_id, port));
+CREATE TABLE IF NOT EXISTS device_poe (device_id int NOT NULL REFERENCES devices(id) ON DELETE CASCADE, unit int NOT NULL, power_w real NOT NULL, used_w real NOT NULL, state text NOT NULL DEFAULT '', at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (device_id, unit));

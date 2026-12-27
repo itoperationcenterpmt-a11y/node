@@ -2,11 +2,12 @@
 and the scheduled jobs (analysis, backups, topology discovery, retention)."""
 import threading, time, traceback, datetime as dt
 from concurrent.futures import ThreadPoolExecutor
-from . import alerting, backup, clients, config, ifaces, db, duty, insight, logdaily, netutil, notify, portinfo, porttrack, settings, snmp, security, topology
+from . import alerting, backup, calm, clients, config, i18n, ifaces, db, duty, insight, logdaily, netutil, notify, portinfo, porttrack, settings, snmp, security, topology
 
 log = config.log
 _prev: dict = {}
-_streak: dict = {}
+_calm = calm.Calm()
+beat = [time.time()]  # when the last round of polling finished
 _state_lock = threading.Lock()
 _stop = threading.Event()
 _last = {"analysis": 0, "backup": 0, "discovery": 0, "retention": 0}
@@ -237,54 +238,75 @@ def _alert_title(kind, d, port="", value=None):
     return render(item("alert." + kind, dev=d["name"], port=port, value=f"{value:.0f}" if isinstance(value, (int, float)) else value))
 
 
-def want(dev, s, status):
-    """List of (fingerprint, kind, port, severity, value, needs_streak)."""
-    did, w = dev["id"], []
-    if status == "down":
-        w.append((f"dev:{did}:device_down", "device_down", "", "critical", None, False))
+def minutes(key: str) -> float:
+    return max(0.0, float(settings.get(key))) * 60
+
+
+def want(dev, s, status, now=None):
+    """What is wrong with this device right now: [(fingerprint, kind, port, severity, value, seconds it has to last before an alert opens)].
+    Measurements are judged over a few minutes (calm.py): one lost ping or one slow answer is not a problem."""
+    did, w, now = dev["id"], [], now or time.time()
     if not s["reachable"]:
-        return w
-    cw, cc = float(settings.get("cpu_warn")), float(settings.get("cpu_crit"))
-    if (s.get("cpu") or 0) >= cw:
-        w.append((f"dev:{did}:high_cpu", "high_cpu", "", "critical" if s["cpu"] >= cc else "warning", s["cpu"], True))
-    if (s.get("mem") or 0) >= float(settings.get("mem_warn")):
-        w.append((f"dev:{did}:high_mem", "high_mem", "", "warning", s["mem"], True))
-    if (s.get("ping_ms") or 0) >= float(settings.get("latency_warn_ms")):
-        w.append((f"dev:{did}:high_latency", "high_latency", "", "warning", s["ping_ms"], True))
-    if (s.get("loss") or 0) >= float(settings.get("loss_warn_pct")):
-        w.append((f"dev:{did}:packet_loss", "packet_loss", "", "warning", s["loss"], True))
+        return [(f"dev:{did}:device_down", "device_down", "", "critical", None, minutes("alert_down_min"))]
+    win = max(60.0, minutes("alert_window_min"))
+    lvl = lambda key, val, how="median": _calm.level((did, key), val, now, win, how) or 0
+    cpu, mem, ms, loss = lvl("cpu", s.get("cpu")), lvl("mem", s.get("mem")), lvl("ping_ms", s.get("ping_ms")), lvl("loss", s.get("loss"), "mean")
+    if cpu >= float(settings.get("cpu_warn")):
+        w.append((f"dev:{did}:high_cpu", "high_cpu", "", "critical" if cpu >= float(settings.get("cpu_crit")) else "warning", cpu, 0))
+    if mem >= float(settings.get("mem_warn")):
+        w.append((f"dev:{did}:high_mem", "high_mem", "", "warning", mem, 0))
+    if ms >= float(settings.get("latency_warn_ms")):
+        w.append((f"dev:{did}:high_latency", "high_latency", "", "warning", ms, 0))
+    if loss >= float(settings.get("loss_warn_pct")):
+        w.append((f"dev:{did}:packet_loss", "packet_loss", "", "warning", loss, 0))
     linked = None
     for p in s.get("ports", []):
         if linked is None:
             linked = {x for l in db.q("SELECT a_dev,a_port,b_port FROM links WHERE a_dev=%s OR b_dev=%s", (did, did)) for x in ((l["a_port"],) if l["a_dev"] == did else (l["b_port"],))}
         if p["name"] in linked and p["admin"] and not p["oper"]:
-            w.append((f"dev:{did}:if_down:{p['name']}", "if_down", p["name"], "warning", None, False))
-        u = p.get("util") or 0
+            w.append((f"dev:{did}:if_down:{p['name']}", "if_down", p["name"], "warning", None, minutes("alert_down_min")))
+        u = lvl("util:" + p["name"], p.get("util")) if p.get("util") is not None else 0
         if u >= float(settings.get("util_warn_pct")):
-            w.append((f"dev:{did}:high_util:{p['name']}", "high_util", p["name"], "critical" if u >= float(settings.get("util_crit_pct")) else "warning", u, True))
+            w.append((f"dev:{did}:high_util:{p['name']}", "high_util", p["name"], "critical" if u >= float(settings.get("util_crit_pct")) else "warning", u, 0))
     return w
 
 
-def reconcile(dev, w, pending):
+def reconcile(dev, w, now=None):
+    """Open, refresh and close the alerts of one device. Who gets told is decided in announce(), once the cause is known."""
+    now, regroup = now or time.time(), minutes("alert_regroup_min")
+    rows = {r["fingerprint"]: r for r in db.q("SELECT id,fingerprint,port,reopened FROM alerts WHERE device_id=%s AND state<>'resolved' AND fingerprint LIKE 'dev:%%'", (dev["id"],))}
     active = {x[0] for x in w}
-    for fp, kind, port, sev, val, streak in w:
-        _streak[fp] = _streak.get(fp, 0) + 1
-        if streak and _streak[fp] < 2:
-            continue
-        r = db.q1("SELECT id FROM alerts WHERE fingerprint=%s AND state<>'resolved'", (fp,))
-        if r:
-            db.ex("UPDATE alerts SET updated_at=now(), value=%s, severity=%s WHERE id=%s", (val, sev, r["id"]))
-        else:
-            aid = alerting.open_alert(dev, kind, sev, _alert_title(kind, dev, port, val), fp, val, port, notify_now=False)[0]  # notified after the analysis
-            if aid:
-                pending.append(aid)
-    for r in db.q("SELECT id,fingerprint FROM alerts WHERE device_id=%s AND state<>'resolved' AND fingerprint LIKE 'dev:%%'", (dev["id"],)):
-        if r["fingerprint"] not in active:
-            _streak.pop(r["fingerprint"], None)
+    for fp, kind, port, sev, val, after in w:
+        lasted = _calm.seen(fp, now)
+        if fp in rows:
+            db.ex("UPDATE alerts SET updated_at=now(), value=%s, severity=%s, title=%s WHERE id=%s", (val, sev, _alert_title(kind, dev, port, val), rows[fp]["id"]))
+        elif lasted >= after:
+            alerting.open_alert(dev, kind, sev, _alert_title(kind, dev, port, val), fp, val, port, notify_now=False, regroup_s=regroup)
+    for fp, r in rows.items():
+        if fp not in active and _calm.clear(fp, now) >= calm.hold(r["reopened"], max(minutes("alert_close_min"), 0), regroup):
+            _calm.forget(fp)
             db.ex("UPDATE alerts SET state='resolved', resolved_at=now(), updated_at=now() WHERE id=%s", (r["id"],))
             a = db.q1("SELECT a.*, d.name dn FROM alerts a JOIN devices d ON d.id=a.device_id WHERE a.id=%s", (r["id"],))
-            if a["suppressed_by"] is None and a["analysis"]:
+            if a["suppressed_by"] is None and a["notified"]:
                 notify.dispatch(a, a["dn"], "resolved")
+    for fp in [f for f in list(_calm.bad) if f.startswith(f"dev:{dev['id']}:") and f not in active]:
+        _calm.clear(fp, now)
+
+
+def announce():
+    """Tell the channels about alerts nobody was told about yet. One that is explained by another alert stays quiet, and is told later if that explanation falls away while it is still wrong.
+    Loss and latency wait a minute, because the same trouble often shows up on many devices one after the other."""
+    from . import analyzer
+    for a in db.q("""SELECT a.*, d.name dn FROM alerts a JOIN devices d ON d.id=a.device_id WHERE a.state<>'resolved' AND NOT a.notified AND a.suppressed_by IS NULL AND a.fingerprint LIKE 'dev:%'
+                     AND (a.kind NOT IN ('packet_loss','high_latency') OR coalesce(a.last_opened,a.opened_at) < now() - interval '1 minute') ORDER BY a.id"""):
+        if a["fingerprint"] not in _calm.bad:
+            continue  # it is already over and only waits to be closed
+        db.ex("UPDATE alerts SET notified=true WHERE id=%s", (a["id"],))
+        notify.dispatch(a, a["dn"], "flapping" if a["reopened"] >= calm.FLAPS else "opened")
+        try:
+            analyzer.trigger_alert_diagnostics_async(a["id"])
+        except Exception:
+            log.info("diagnostics did not start for alert %s", a["id"])
 
 
 def analyze_open():
@@ -296,12 +318,28 @@ def analyze_open():
         except Exception:
             log.warning("analysis failed: %s", traceback.format_exc())
             continue
+        out.append((a, an, sup))
+    n = db.q1("SELECT count(DISTINCT site) n FROM devices WHERE enabled AND site<>''")["n"]
+    at = {d["id"]: d for d in db.q("SELECT id,site,role,name FROM devices WHERE id = ANY(%s)", (list({a["device_id"] for a, _, _ in out}),))}
+    grp = calm.shared([{"id": a["id"], "kind": a["kind"], "site": at[a["device_id"]]["site"], "role": at[a["device_id"]]["role"], "suppressed": sup, "opened": a["last_opened"] or a["opened_at"]} for a, _, sup in out if a["device_id"] in at], n)
+    who: dict = {}
+    for a, _, _ in out:
+        if a["id"] in grp:
+            who.setdefault(grp[a["id"]][0], []).append(at[a["device_id"]])
+    for a, an, sup in out:
+        head, why = grp.get(a["id"], (None, ""))
+        if head and head != a["id"]:
+            sup = head
+        elif head:  # this one speaks for all of them
+            sites = sorted({d["site"] for d in who[head]})
+            an = {**an, "cause": i18n.item("cause.shared_net", n=len(sites)) if why == "net" else i18n.item("cause.shared_site", n=len(who[head]), site=sites[0]), "confidence": .8,
+                  "actions": [i18n.item("act.check_node_path")] if why == "net" else [i18n.item("act.check_isp", site=sites[0])] + [x for x in an.get("actions", []) if x["code"] != "act.check_isp"],
+                  "impact": {"devices": len(who[head]), "names": [d["name"] for d in who[head]], "sites": sites}}
         db.ex("UPDATE alerts SET analysis=%s, suppressed_by=%s WHERE id=%s", (db.J(an), sup, a["id"]))
-        out.append(a["id"])
-    return out
+    return [a["id"] for a, _, _ in out]
 
 
-def poll_one(dev, tick, pending):
+def poll_one(dev, tick):
     try:
         s = poll_real(dev, tick)
         status, rows = apply(dev, s)
@@ -318,29 +356,20 @@ _tick = [0]
 def cycle():
     _tick[0] += 1
     devs = db.q("SELECT * FROM devices WHERE enabled ORDER BY id")
-    pending: list = []
     with ThreadPoolExecutor(max_workers=24) as ex:
-        results = [r for r in ex.map(lambda d: poll_one(d, _tick[0], pending), devs) if r]
+        results = [r for r in ex.map(lambda d: poll_one(d, _tick[0]), devs) if r]
     for dev, s, status in results:
-        reconcile(dev, want(dev, s, status), pending)
+        reconcile(dev, want(dev, s, status))
     try:
         ifaces.autoflag()
     except Exception:
         log.warning("autoflag failed: %s", traceback.format_exc())
     analyze_open()
-    for aid in pending:
-        a = db.q1("SELECT a.*, d.name dn FROM alerts a JOIN devices d ON d.id=a.device_id WHERE a.id=%s", (aid,))
-        if a and a["state"] != "resolved" and a["suppressed_by"] is None:
-            notify.dispatch(a, a["dn"], "opened")
-            try:
-                from . import analyzer
-                analyzer.trigger_alert_diagnostics_async(aid)
-            except Exception:
-                pass
+    announce()
 
 
 def maybe_jobs():
-    from . import analyzer, cmdb, configure, discovery, flow, monitor, siem
+    from . import analyzer, cmdb, configure, discovery, flow, foreign, monitor, rollup, siem
     now = time.time()
     if now - _last["analysis"] > float(settings.get("analysis_interval_min")) * 60:
         _last["analysis"] = now
@@ -365,7 +394,7 @@ def maybe_jobs():
         log.warning("scheduled backup failed: %s", traceback.format_exc())
     if now - _last.get("clients", 0) > float(settings.get("client_poll_seconds")):
         _last["clients"] = now
-        threading.Thread(target=clients.poll, daemon=True).start()
+        threading.Thread(target=_quiet, args=("clients", lambda: (clients.poll(), foreign.learn())), daemon=True).start()
     if now - _last.get("flow", 0) > 300:
         _last["flow"] = now
         try:
@@ -379,6 +408,8 @@ def maybe_jobs():
         _last["log_today"] = now
         alerting.resolve_stale("port:", 86400)  # a changed port has no all clear of its own; it stays in the port history
         threading.Thread(target=_quiet, args=("log summary of today", lambda: logdaily.run(1, False)), daemon=True).start()
+        threading.Thread(target=_quiet, args=("daily availability", rollup.run), daemon=True).start()
+        alerting.resolve_stale("new:", 86400)
     if now - _last["retention"] > 86400:
         _last["retention"] = now
         from . import reports
@@ -392,6 +423,8 @@ def maybe_jobs():
         db.purge_batched("metrics", "NOT EXISTS (SELECT 1 FROM devices d WHERE d.id = metrics.device_id)")
         db.purge_batched("device_events", "ts < now() - interval '90 days'")
         porttrack.purge()
+        foreign.purge()
+        rollup.purge()
         db.purge_batched("client_counts", "ts < now() - interval '90 days'")
         db.purge_batched("wifi_counts", "ts < now() - interval '90 days'")
         db.purge_batched("config_jobs", "started_at < now() - interval '180 days'")
@@ -415,6 +448,7 @@ def loop():
         t0 = time.time()
         try:
             cycle()
+            beat[0] = time.time()
             maybe_jobs()
         except Exception:
             log.error("poll cycle failed: %s", traceback.format_exc())
@@ -433,13 +467,9 @@ def poll_now(did: int):
     dev = db.q1("SELECT * FROM devices WHERE id=%s", (did,))
     if not dev:
         return None
-    pending: list = []
-    r = poll_one(dev, 0, pending)
+    r = poll_one(dev, 0)
     if r:
-        reconcile(r[0], want(r[0], r[1], r[2]), pending)
+        reconcile(r[0], want(r[0], r[1], r[2]))
         analyze_open()
-        for aid in pending:
-            a = db.q1("SELECT * FROM alerts WHERE id=%s", (aid,))
-            if a and a["state"] != "resolved" and a.get("suppressed_by") is None:
-                notify.dispatch(a, dev["name"], "opened")
+        announce()
     return r[1] if r else None

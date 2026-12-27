@@ -178,6 +178,9 @@ def idle_list(site: str, days: int, own: str = "") -> dict:
         least = not r["last_up"] and (not r["down_since"] or bool(r["boot"]) and abs((r["down_since"] - r["boot"]).total_seconds()) < 900)
         out.append({"id": r["id"], "device_id": r["device_id"], "device": r["device"], "site": r["site"], "port": r["name"], "text": r["purpose"] or ("" if r["alias"] == f"{r['name']} Interface" else r["alias"]), "since": since, "days": (r["ts"] - since).days, "least": least,
                     "kept": kept, "leads_to": why, **{k: r[k] for k in ("vlan_mode", "pvid", "vlans", "addrs")}})
+    for r in db.q("SELECT device_id, sum(power_w) w, sum(used_w) u FROM device_poe WHERE at > now() - interval '1 day' GROUP BY 1"):
+        if r["device_id"] in devs:
+            devs[r["device_id"]]["poe"] = {"power": round(r["w"]), "used": round(r["u"])}
     return {"devices": sorted(devs.values(), key=lambda d: -d["idle"]), "ports": out, "days": days}
 
 

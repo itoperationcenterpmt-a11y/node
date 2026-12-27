@@ -1,15 +1,19 @@
 """Backup and restore of NODE itself: every table as CSV inside one zip (excluding SECRET_KEY / data/secret.key for security).
 Scheduled (settings: db_backup_interval_hours, db_backup_keep) and on demand. Restore replaces the data, and takes a safety backup first.
 shortcut: logical backup through COPY, fine up to a few GB. For a very large metrics table switch to pg_dump and WAL archiving."""
-import datetime as dt, re, time, zipfile
+import datetime as dt, pathlib, re, threading, time, zipfile
+import psycopg
+from psycopg.rows import dict_row
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
-from . import config, db, settings
+from . import config, db, notify, security, settings
 from .security import audit, need
 
 router = APIRouter()
 DIR = lambda: (config.DATA_DIR / "backups")
 LAST = {"at": 0.0}
+TEST_DB = "node_restore_test"
+_test = threading.Lock()
 
 
 def tables():
@@ -56,6 +60,23 @@ def prune():
 
 
 MAX_DECOMPRESSED = 8_000_000_000
+COPY_IN = 'COPY "{t}" FROM STDIN WITH (FORMAT csv, HEADER)'
+
+
+def _load(c, z, names):
+    """Fill every table from the zip, inside the caller's transaction."""
+    total_read = 0
+    c.execute("SET LOCAL session_replication_role = replica")
+    c.execute("SET LOCAL statement_timeout = 0")  # COPY of the events table alone can take several minutes
+    for t in names:
+        c.execute(f'TRUNCATE "{t}" RESTART IDENTITY CASCADE')
+    for t in names:
+        with z.open(f"{t}.csv") as zf, c.cursor() as cur, cur.copy(COPY_IN.format(t=t)) as cp:
+            while chunk := zf.read(65536):
+                total_read += len(chunk)
+                if total_read > MAX_DECOMPRESSED:
+                    raise ValueError("Decompressed backup exceeded maximum allowed size")
+                cp.write(chunk)
 
 
 def restore(path):
@@ -67,19 +88,8 @@ def restore(path):
         have = set(tables())
         if not names or not names <= have:
             raise ValueError("This zip is not a NODE backup for this version")
-        total_read = 0
         with db.tx() as c:
-            c.execute("SET LOCAL session_replication_role = replica")
-            c.execute("SET LOCAL statement_timeout = 0")  # COPY of the events table alone can take several minutes
-            for t in names:
-                c.execute(f'TRUNCATE "{t}" RESTART IDENTITY CASCADE')
-            for t in names:
-                with z.open(f"{t}.csv") as zf, c.cursor() as cur, cur.copy(f'COPY "{t}" FROM STDIN WITH (FORMAT csv, HEADER)') as cp:
-                    while chunk := zf.read(65536):
-                        total_read += len(chunk)
-                        if total_read > MAX_DECOMPRESSED:
-                            raise ValueError("Decompressed backup exceeded maximum allowed size")
-                        cp.write(chunk)
+            _load(c, z, names)
             for r in c.execute("SELECT s.relname seq, t.relname tbl, a.attname col FROM pg_class s JOIN pg_depend d ON d.objid=s.oid JOIN pg_class t ON d.refobjid=t.oid JOIN pg_attribute a ON a.attrelid=t.oid AND a.attnum=d.refobjsubid WHERE s.relkind='S'").fetchall():
                 c.execute(f"SELECT setval('\"{r['seq']}\"', coalesce((SELECT max(\"{r['col']}\") FROM \"{r['tbl']}\"),0)+1, false)")
     settings._at = 0
@@ -91,12 +101,66 @@ def scheduled():
     newest = max((p.stat().st_mtime for p in DIR().glob("node-*.zip")), default=0)
     if time.time() - newest > float(settings.get("db_backup_interval_hours")) * 3600:
         make("scheduled")
+    every = float(settings.get("db_restore_test_days"))
+    if every > 0 and not _test.locked():
+        last = db.q1("SELECT max(at) > now() - (%s * interval '1 day') fresh FROM restore_tests", (every,))["fresh"]
+        files = [p for p in DIR().glob("node-*.zip") if not p.name.endswith("-beforerestore.zip")]
+        if not last and files:
+            threading.Thread(target=verify, args=(max(files, key=lambda p: p.stat().st_mtime),), name="restore-test", daemon=True).start()
+
+
+def verify(path) -> dict | None:
+    """Prove that a backup can be restored: load it into a database of its own, look at what arrived, and drop that database again. The live data is never touched."""
+    if not _test.acquire(blocking=False):
+        return None
+    t0, admin, r = time.time(), None, {"file": pathlib.Path(path).name, "ok": False, "tables": 0, "rows": 0, "detail": ""}
+    try:
+        admin = psycopg.connect(config.DATABASE_URL, autocommit=True, row_factory=dict_row)
+        admin.execute("SET statement_timeout = 0")
+        admin.execute(f"DROP DATABASE IF EXISTS {TEST_DB} WITH (FORCE)")
+        admin.execute(f"CREATE DATABASE {TEST_DB} TEMPLATE template0")
+        with psycopg.connect(psycopg.conninfo.make_conninfo(config.DATABASE_URL, dbname=TEST_DB), row_factory=dict_row) as c, zipfile.ZipFile(path) as z:
+            c.execute("SET statement_timeout = 0")
+            c.execute((pathlib.Path(__file__).parent / "schema.sql").read_text(encoding="utf-8"))
+            names = {n[:-4] for n in z.namelist() if n.endswith(".csv")}
+            if not {"users", "devices", "settings"} <= names:
+                raise ValueError("The file does not hold a complete NODE backup")
+            with c.transaction():
+                _load(c, z, names)
+            n = {t: c.execute(f'SELECT count(*) n FROM "{t}"').fetchone()["n"] for t in names}
+            if not n["users"] or not n["settings"]:
+                raise ValueError("No users or settings arrived")
+            locked = 0
+            for x in c.execute("SELECT data_enc FROM credentials WHERE data_enc<>''").fetchall():
+                try:
+                    security.dec(x["data_enc"])
+                except Exception:
+                    locked += 1
+            r.update(ok=True, tables=len(n), rows=sum(n.values()), detail=f"Logins inside that need another SECRET_KEY: {locked}" if locked else "")
+    except Exception as e:
+        r["detail"] = str(e).strip()[:300] or type(e).__name__
+    finally:
+        try:
+            if admin:
+                admin.execute(f"DROP DATABASE IF EXISTS {TEST_DB} WITH (FORCE)")
+                admin.close()
+        except Exception as e:
+            config.log.warning("restore test: could not remove its database: %s", e)
+        try:
+            r["seconds"] = round(time.time() - t0, 1)
+            db.ex("INSERT INTO restore_tests(file,ok,seconds,tables,rows,detail) VALUES (%s,%s,%s,%s,%s,%s)", (r["file"], r["ok"], r["seconds"], r["tables"], r["rows"], r["detail"]))
+            if not r["ok"]:
+                notify.dispatch({"id": 0, "severity": "critical", "title": f"The NODE backup {r['file']} could not be restored in the weekly test: {r['detail']}", "kind": "backup", "analysis": {}}, "NODE", "opened")
+        finally:
+            _test.release()
+    return r
 
 
 @router.get("/admin/backups")
 def listing(u=Depends(need("admin"))):
     DIR().mkdir(parents=True, exist_ok=True)
-    return {"files": [info(p) for p in sorted(DIR().glob("node-*.zip"), key=lambda p: p.stat().st_mtime, reverse=True)], "keep": settings.get("db_backup_keep"), "every_hours": settings.get("db_backup_interval_hours")}
+    return {"files": [info(p) for p in sorted(DIR().glob("node-*.zip"), key=lambda p: p.stat().st_mtime, reverse=True)], "keep": settings.get("db_backup_keep"), "every_hours": settings.get("db_backup_interval_hours"),
+            "test_days": settings.get("db_restore_test_days"), "testing": _test.locked(), "tests": db.q("SELECT at,file,ok,seconds,tables,rows,detail FROM restore_tests ORDER BY at DESC LIMIT 6")}
 
 
 @router.post("/admin/backups")
@@ -153,6 +217,16 @@ async def upload(request: Request, u=Depends(need("admin"))):
     _private(p)
     audit(request, "backup.upload", p.name, f"{size} bytes")
     return info(p)
+
+
+@router.post("/admin/backups/{name}/test")
+def test_restore(name: str, request: Request, u=Depends(need("admin"))):
+    p = _file(name)
+    if _test.locked():
+        raise HTTPException(409, "A restore test is already running")
+    audit(request, "backup.test", name)
+    threading.Thread(target=verify, args=(p,), name="restore-test", daemon=True).start()
+    return {"ok": True}
 
 
 @router.post("/admin/backups/{name}/restore")

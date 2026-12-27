@@ -57,6 +57,8 @@ def automatic(site: str = "") -> list[dict]:
         f = max((p.stat().st_mtime for p in backup.DIR().glob("node-*.zip")), default=0) if backup.DIR().exists() else 0
         late = dt.datetime.now().timestamp() - f > float(settings.get("db_backup_interval_hours")) * 3600 * 1.5
         out.append(_item("node", "NODE database backup", int(late), 1, "No recent backup", "recent backup present", "admin?tab=backup"))
+        rt = db.q1("SELECT ok, at FROM restore_tests ORDER BY at DESC LIMIT 1")
+        out.append(_item("restore", "Backup restore test", int(bool(rt) and not rt["ok"]), int(bool(rt)), "The last test failed", "last test passed", "admin?tab=backup", [], True))
     return out
 
 
