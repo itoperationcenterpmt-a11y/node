@@ -1,4 +1,4 @@
-import contextlib, os, pathlib, time
+import contextlib, contextvars, os, pathlib, time
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
@@ -35,14 +35,36 @@ def tx():
         yield c
 
 
-def q(sql, args=None):
+_slow = contextvars.ContextVar("slow_s", default=0)
+
+
+@contextlib.contextmanager
+def slow(seconds: int):
+    """Reads inside this block may run longer than the server's per-statement limit. For reports over millions of rows."""
+    token = _slow.set(seconds)
+    try:
+        yield
+    finally:
+        _slow.reset(token)
+
+
+def _read(sql, args, one: bool):
     with pool.connection() as c:
-        return c.execute(sql, args).fetchall()
+        if not _slow.get():
+            cur = c.execute(sql, args)
+            return cur.fetchone() if one else cur.fetchall()
+        with c.transaction():
+            c.execute("SELECT set_config('statement_timeout', %s, true)", (f"{_slow.get()}s",))
+            cur = c.execute(sql, args)
+            return cur.fetchone() if one else cur.fetchall()
+
+
+def q(sql, args=None):
+    return _read(sql, args, False)
 
 
 def q1(sql, args=None):
-    with pool.connection() as c:
-        return c.execute(sql, args).fetchone()
+    return _read(sql, args, True)
 
 
 def ex(sql, args=None):

@@ -10,7 +10,7 @@ from . import alerting, analyzer, backup as app_backup, bulk, cache, chatops, ch
 from .security import audit, need
 
 STATIC = pathlib.Path(__file__).parent / "static"
-VERSION = ticketing.VERSION = "2.8.0"
+VERSION = ticketing.VERSION = "2.8.1"
 CATEGORIES = {"network", "pc", "cctv", "iot", "other"}
 DEFAULT_PORT = {"pc": 3389, "cctv": 554, "iot": 1883}  # service port that proves the device is alive when it drops ping
 
@@ -53,6 +53,7 @@ async def lifespan(app):
     poller.start()
     watch.start()
     siem.start()
+    soc.start()
     flow.start()
     monitor.start()
     ifaces.start_fast()

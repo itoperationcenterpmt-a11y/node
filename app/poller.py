@@ -408,8 +408,10 @@ def maybe_jobs():
         _last["log_today"] = now
         alerting.resolve_stale("port:", 86400)  # a changed port has no all clear of its own; it stays in the port history
         threading.Thread(target=_quiet, args=("log summary of today", lambda: logdaily.run(1, False)), daemon=True).start()
-        threading.Thread(target=_quiet, args=("daily availability", rollup.run), daemon=True).start()
         alerting.resolve_stale("new:", 86400)
+    if now - _last.get("rollup", 0) > 3600:
+        _last["rollup"] = now
+        threading.Thread(target=_quiet, args=("daily availability", rollup.run), daemon=True).start()
     if now - _last["retention"] > 86400:
         _last["retention"] = now
         from . import reports

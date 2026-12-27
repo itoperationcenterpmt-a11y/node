@@ -3,7 +3,7 @@
 - Parses real-time PAN-OS CSV syslog lines arriving on UDP/TCP 514
 - Accepts Panorama HTTP Log Forwarding / SIEM JSON via POST /api/soc/ingest
 - Provides KQL-style search & structured telemetry for the SOC Monitoring Dashboard."""
-import csv, datetime as dt, hashlib, io, ipaddress, json, random, re, threading, time
+import contextvars, csv, datetime as dt, hashlib, io, ipaddress, json, random, re, threading, time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -52,7 +52,7 @@ def _clear_soc_cache():
 def _parallel(**jobs) -> dict:
     """Run independent read queries side by side instead of one after another."""
     with ThreadPoolExecutor(max_workers=4) as ex:
-        futs = {k: ex.submit(f) for k, f in jobs.items()}
+        futs = {k: ex.submit(contextvars.copy_context().run, f) for k, f in jobs.items()}
         return {k: f.result() for k, f in futs.items()}
 
 # Country centroids (lat, lon) for the GeoIP Threat Map
@@ -673,6 +673,15 @@ def observer_sites(observers) -> dict[str, str]:
     return out
 
 
+def _observers(hours: int, limit: int) -> list[str]:
+    """Firewall names seen in the window. Jumps from name to name through the (observer, ts) index instead of reading every log line."""
+    return [r["v"] for r in db.q("""WITH RECURSIVE o(v) AS (
+            SELECT min(observer) FROM soc_events WHERE observer > ''
+            UNION ALL SELECT (SELECT min(observer) FROM soc_events WHERE observer > o.v) FROM o WHERE o.v IS NOT NULL)
+        SELECT v FROM o WHERE v IS NOT NULL AND v <> '0' AND EXISTS (SELECT 1 FROM soc_events e WHERE e.observer = o.v AND e.ts >= now() - (%s * interval '1 hour'))
+        ORDER BY 1 LIMIT %s""", (hours, limit))]
+
+
 def _location_observers(hours: int = 24) -> dict[str, list[str]]:
     """Map each site/location name to its Panorama firewall/observer hostnames (cached 60s)."""
     h_win = max(hours, 24)
@@ -680,12 +689,8 @@ def _location_observers(hours: int = 24) -> dict[str, list[str]]:
     cached = _cache_get(ck)
     if cached is not None:
         return cached
-    obs_rows = db.q(
-        "SELECT DISTINCT observer FROM soc_events WHERE ts >= now() - (%s * interval '1 hour') AND observer <> '' AND observer <> '0' ORDER BY 1 LIMIT 120",
-        (h_win,),
-    )
     loc_obs: dict[str, list[str]] = {}
-    for obs, site_name in observer_sites([r["observer"] for r in obs_rows]).items():
+    for obs, site_name in observer_sites(_observers(h_win, 120)).items():
         loc_obs.setdefault(site_name, []).append(obs)
     return _cache_set(ck, loc_obs)
 
@@ -694,15 +699,15 @@ def _soc_facets(hours: int = 24) -> tuple[list[str], list[str], list[str]]:
     """Fetch dropdown facets (hosts, zones, actions) with a 60s TTL cache."""
     h_win = max(hours, 24)
     ck = ("facets", h_win)
-    cached = _cache_get(ck)
+    cached = _cache_get(ck, ttl=900.0)
     if cached is not None:
         return cached
-    hosts = [r["observer"] for r in db.q("SELECT DISTINCT observer FROM soc_events WHERE ts >= now() - (%s * interval '1 hour') AND observer <> '' ORDER BY 1 LIMIT 80", (h_win,))]
+    hosts = _observers(h_win, 80)  # zones and actions below: the last hour names them all, the whole window costs seconds
     zones = [r["z"] for r in db.q("""SELECT DISTINCT z FROM (
-        SELECT src_zone z FROM soc_events WHERE ts >= now() - (%s * interval '1 hour') AND src_zone <> ''
-        UNION SELECT dst_zone z FROM soc_events WHERE ts >= now() - (%s * interval '1 hour') AND dst_zone <> ''
-    ) t ORDER BY 1 LIMIT 60""", (h_win, h_win))]
-    actions = [r["action"] for r in db.q("SELECT DISTINCT lower(action) action FROM soc_events WHERE ts >= now() - (%s * interval '1 hour') AND action <> '' ORDER BY 1 LIMIT 30", (h_win,))]
+        SELECT src_zone z FROM soc_events WHERE ts >= now() - interval '1 hour' AND src_zone <> ''
+        UNION SELECT dst_zone z FROM soc_events WHERE ts >= now() - interval '1 hour' AND dst_zone <> ''
+    ) t ORDER BY 1 LIMIT 60""")]
+    actions = [r["action"] for r in db.q("SELECT DISTINCT lower(action) action FROM soc_events WHERE ts >= now() - interval '1 hour' AND action <> '' ORDER BY 1 LIMIT 30")]
     return _cache_set(ck, (hosts, zones, actions))
 
 
@@ -754,7 +759,32 @@ def soc_dashboard(hours: int = 24, site: str = "", host: str = "", zone: str = "
     hours = max(1, min(hours, 720))
     own = security.site_of(u)
     site = own or site
-    return cache.swr(("soc.dash", hours, own, site, host, zone, action, q), cache.window_ttl(hours), lambda: _soc_dashboard_compute(hours, site, host, zone, action, q, own))
+    return _dashboard(hours, own, site, host, zone, action, q)
+
+
+def _dashboard(hours, own, site, host="", zone="", action="", q=""):
+    def compute():
+        with db.slow(180):
+            return _soc_dashboard_compute(hours, site, host, zone, action, q, own)
+    # an answer of a while ago is shown at once while a new one is worked out; nobody should wait for a count over millions of rows
+    return cache.swr(("soc.dash", hours, own or "", site or "", host, zone, action, q), cache.window_ttl(hours), compute, max_stale=3600)
+
+
+WARM_S = 600
+
+
+def _warm():
+    while True:
+        try:
+            if db.q1("SELECT 1 FROM soc_events LIMIT 1"):
+                _dashboard(24, "", "")
+        except Exception as e:
+            config.log.warning("SOC dashboard could not be prepared: %s", e)
+        time.sleep(WARM_S)
+
+
+def start():
+    threading.Thread(target=_warm, name="soc-warm", daemon=True).start()
 
 
 def _soc_dashboard_compute(hours: int, site: str, host: str, zone: str, action: str, q: str, own: str = ""):
@@ -796,7 +826,7 @@ def _soc_dashboard_compute(hours: int, site: str, host: str, zone: str, action: 
     got = _parallel(
         folded=folded,
         # The previous window is historical; cached for 5 minutes to avoid rescanning on every refresh
-        prev=lambda: _cache_get(pk, ttl=300.0) or _cache_set(pk, db.q1(f"""SELECT
+        prev=lambda: _cache_get(pk, ttl=1800.0) or _cache_set(pk, db.q1(f"""SELECT
             count(*) FILTER (WHERE log_type IN ('threat','url') OR severity IN ('critical','high')) threats,
             count(*) FILTER (WHERE action = ANY(%s)) denied,
             count(*) FILTER (WHERE action = 'auth-failed' OR (log_type='globalprotect' AND (action LIKE '%%fail%%' OR severity IN ('critical','high')))) failed_auth
@@ -2060,17 +2090,12 @@ def _compute_correlations(hours: int = 24) -> list[dict]:
             )
             SELECT o.src_ip, o.username, o.observer, o.country, o.ok_ts, o.oks, o.gw_oks,
                 COALESCE(o.gw_stage, o.any_stage) AS ok_stage,
-                count(f.id) AS fails
+                f.fails
             FROM gp_ok o
-            JOIN soc_events f
-              ON f.log_type='globalprotect'
-             AND f.src_ip = o.src_ip
-             AND lower(f.username) = o.uname
-             AND (f.action='auth-failed' OR f.action LIKE '%%fail%%')
-             AND f.ts <= o.ok_ts
-             AND f.ts >= o.ok_ts - interval '60 minutes'
-            GROUP BY o.src_ip, o.username, o.observer, o.country, o.ok_ts, o.oks, o.gw_oks, o.gw_stage, o.any_stage
-            HAVING count(f.id) >= 5
+            CROSS JOIN LATERAL (SELECT count(*) fails FROM soc_events f
+                WHERE f.src_ip = o.src_ip AND f.src_ip <> '' AND f.ts <= o.ok_ts AND f.ts >= o.ok_ts - interval '60 minutes'
+                  AND f.log_type='globalprotect' AND lower(f.username) = o.uname AND (f.action='auth-failed' OR f.action LIKE '%%fail%%')) f
+            WHERE f.fails >= 5
             ORDER BY (o.gw_oks > 0) DESC, fails DESC LIMIT 10""", (gp_gw_subs, gp_gw_subs, hours, gp_ok_subs))
         for r in bf_ok:
             has_tunnel = (r.get("gw_oks") or 0) > 0

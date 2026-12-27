@@ -112,3 +112,14 @@ def test_an_error_does_not_quote_the_row():
     e = Exception("missing data\nCONTEXT: COPY users, line 2: secret")
     e.diag = types.SimpleNamespace(message_primary="missing data for column", context='COPY users, line 2: "1,admin,secret"')
     assert backup.reason(e) == "missing data for column (table users)"
+
+
+def test_a_backup_that_is_interrupted_leaves_no_file(monkeypatch, tmp_path):
+    class Boom:
+        def connection(self):
+            raise RuntimeError("stopped halfway")
+    monkeypatch.setattr(backup, "DIR", lambda: tmp_path)
+    monkeypatch.setattr(backup, "db", types.SimpleNamespace(pool=Boom()))
+    with pytest.raises(RuntimeError):
+        backup.make()
+    assert list(tmp_path.iterdir()) == []

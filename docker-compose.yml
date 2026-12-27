@@ -3,6 +3,8 @@ services:
     image: postgres:16-alpine
     restart: unless-stopped
     mem_limit: ${DB_MEM_LIMIT:-4g}
+    # parallel queries over millions of log lines need more shared memory than the 64 MB Docker gives by default
+    shm_size: 512mb
     command:
       - postgres
       - -c

@@ -24,18 +24,26 @@ def make(label: str = "manual", with_metrics: bool = False) -> dict:
     DIR().mkdir(parents=True, exist_ok=True)
     name = f"node-{dt.datetime.now().strftime('%Y%m%d-%H%M%S')}-{re.sub(r'[^a-z]', '', label.lower())[:14] or 'manual'}.zip"
     skip = set() if with_metrics else {"metrics"}
-    with zipfile.ZipFile(DIR() / name, "w", zipfile.ZIP_DEFLATED) as z, db.pool.connection() as c:
-        z.writestr("manifest.txt", f"NODE backup\ncreated={dt.datetime.now(dt.timezone.utc).isoformat()}\nmetrics={'yes' if with_metrics else 'no'}\ntables={','.join(t for t in tables() if t not in skip)}\n")
-        c.execute("SET LOCAL statement_timeout = 0")  # large tables take longer than the server's per-statement limit
-        for t in tables():
-            if t in skip:
-                continue
-            # written straight into the zip: holding a multi-GB table in memory runs past the container limit
-            with z.open(f"{t}.csv", "w", force_zip64=True) as out, c.cursor() as cur, cur.copy(f'COPY "{t}" TO STDOUT WITH (FORMAT csv, HEADER)') as cp:
-                for chunk in cp:
-                    out.write(bytes(chunk))
-        # The encryption key is deliberately NOT in the zip. Credentials, configuration snapshots and channel secrets inside are encrypted with it,
-        # so a stolen backup is useless alone. Keep SECRET_KEY (or data/secret.key) somewhere safe and separate: restoring needs the same key.
+    part = DIR() / (name + ".part")  # it gets its real name only when complete, so a restart halfway leaves no file that looks like a backup
+    for old in DIR().glob("*.part"):
+        if time.time() - old.stat().st_mtime > 86400:
+            old.unlink(missing_ok=True)
+    try:
+        with zipfile.ZipFile(part, "w", zipfile.ZIP_DEFLATED) as z, db.pool.connection() as c:
+            z.writestr("manifest.txt", f"NODE backup\ncreated={dt.datetime.now(dt.timezone.utc).isoformat()}\nmetrics={'yes' if with_metrics else 'no'}\ntables={','.join(t for t in tables() if t not in skip)}\n")
+            c.execute("SET LOCAL statement_timeout = 0")  # large tables take longer than the server's per-statement limit
+            for t in tables():
+                if t in skip:
+                    continue
+                # written straight into the zip: holding a multi-GB table in memory runs past the container limit
+                with z.open(f"{t}.csv", "w", force_zip64=True) as out, c.cursor() as cur, cur.copy(f'COPY "{t}" TO STDOUT WITH (FORMAT csv, HEADER)') as cp:
+                    for chunk in cp:
+                        out.write(bytes(chunk))
+            # The encryption key is deliberately NOT in the zip. Credentials, configuration snapshots and channel secrets inside are encrypted with it,
+            # so a stolen backup is useless alone. Keep SECRET_KEY (or data/secret.key) somewhere safe and separate: restoring needs the same key.
+        part.replace(DIR() / name)
+    finally:
+        part.unlink(missing_ok=True)
     _private(DIR() / name)
     prune()
     return info(DIR() / name)

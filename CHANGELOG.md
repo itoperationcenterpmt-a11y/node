@@ -2,6 +2,14 @@
 
 Every change to NODE is listed here. Changes made inside a running system (devices, IPAM, roster, users, settings, scans, remote sessions) are recorded in Admin > Audit log.
 
+## 2.8.1
+
+- **SOC Monitoring lebih cepat**: halaman memakai hasil yang disiapkan di latar, jadi tidak lagi menunggu hitungan jutaan log atau berakhir `Internal Server Error`. Database diberi memori bersama 512 MB (`shm_size` di `docker-compose.yml`).
+- **Cadangan selalu utuh**: berkas baru diberi nama setelah selesai ditulis.
+- **Laporan bulanan** terisi sejak aplikasi menyala, tidak menunggu satu jam.
+- **Cadangan konfigurasi**: dashboard hanya menghitung perangkat yang punya login SSH, sama dengan laporan dan Daily Checks.
+- **Detection Rules**: keterangannya dibetulkan; kecocokan aturan tidak membuka alert.
+
 ## 2.8.0
 
 - **Alert lebih tenang**: loss, latency, CPU, memori, dan beban link dinilai selama 5 menit, bukan dari satu ping. Perangkat atau link harus mati 2 menit sebelum alert dibuka, dan normal 5 menit sebelum alert ditutup. Masalah yang kembali dalam 30 menit membuka alert yang sama; yang terus hilang timbul tetap terbuka. Gangguan yang sama di banyak perangkat atau cabang diberitahukan sekali, beserta dugaan sebabnya. Semua angka ada di Administration > Notifications > **Alert rules**.
