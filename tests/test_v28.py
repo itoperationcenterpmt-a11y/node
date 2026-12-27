@@ -1,7 +1,7 @@
 """2.8: calm alerts, new devices, tickets, the monthly report."""
 import datetime as dt, json, types
 import pytest
-from app import calm, foreign, monthly, rollup, ticketing
+from app import backup, calm, foreign, monthly, rollup, ticketing
 
 
 def test_one_lost_ping_is_not_a_problem():
@@ -99,3 +99,16 @@ def test_interruptions(monkeypatch):
 
 def test_blind_condition_uses_the_same_half_minutes():
     assert rollup.BIN.format("m.ts") in rollup.seen() and rollup.BIN.format("p.ts") in rollup.seen("p.ts")
+
+
+def test_a_backup_of_an_older_version_still_loads():
+    assert backup.columns("id,name", ["id", "name", "added_later"], "users") == '"id", "name"'
+    for bad in ("id,gone", 'id,"x"") FROM"', ""):
+        with pytest.raises(ValueError):
+            backup.columns(bad, ["id", "name"], "users")
+
+
+def test_an_error_does_not_quote_the_row():
+    e = Exception("missing data\nCONTEXT: COPY users, line 2: secret")
+    e.diag = types.SimpleNamespace(message_primary="missing data for column", context='COPY users, line 2: "1,admin,secret"')
+    assert backup.reason(e) == "missing data for column (table users)"

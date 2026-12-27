@@ -1,7 +1,7 @@
 """Backup and restore of NODE itself: every table as CSV inside one zip (excluding SECRET_KEY / data/secret.key for security).
 Scheduled (settings: db_backup_interval_hours, db_backup_keep) and on demand. Restore replaces the data, and takes a safety backup first.
 shortcut: logical backup through COPY, fine up to a few GB. For a very large metrics table switch to pg_dump and WAL archiving."""
-import datetime as dt, pathlib, re, threading, time, zipfile
+import csv, datetime as dt, pathlib, re, threading, time, zipfile
 import psycopg
 from psycopg.rows import dict_row
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -60,7 +60,24 @@ def prune():
 
 
 MAX_DECOMPRESSED = 8_000_000_000
-COPY_IN = 'COPY "{t}" FROM STDIN WITH (FORMAT csv, HEADER)'
+COPY_IN = 'COPY "{t}" ({cols}) FROM STDIN WITH (FORMAT csv, HEADER)'
+
+
+def columns(header: str, have: list[str], table: str) -> str:
+    """The columns a file brings, in its own order. A backup of an older version has fewer; the missing ones keep their default."""
+    cols = next(csv.reader([header]), [])
+    extra = [x for x in cols if x not in have]
+    if not cols or extra:
+        raise ValueError(f"Table {table} has columns this version does not know ({', '.join(extra)[:80]}). Update NODE first, then restore.")
+    return ", ".join(f'"{x}"' for x in cols)
+
+
+def reason(e: Exception) -> str:
+    """Why the database refused a file, without the row it quotes: that row can hold a password hash."""
+    d = getattr(e, "diag", None)
+    if d and d.message_primary:
+        return d.message_primary + (f" (table {t[1]})" if (t := re.search(r"COPY (\w+)", d.context or "")) else "")
+    return str(e).strip()[:300] or type(e).__name__
 
 
 def _load(c, z, names):
@@ -71,7 +88,10 @@ def _load(c, z, names):
     for t in names:
         c.execute(f'TRUNCATE "{t}" RESTART IDENTITY CASCADE')
     for t in names:
-        with z.open(f"{t}.csv") as zf, c.cursor() as cur, cur.copy(COPY_IN.format(t=t)) as cp:
+        have = [r["column_name"] for r in c.execute("SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND table_name=%s", (t,)).fetchall()]
+        with z.open(f"{t}.csv") as zf:
+            cols = columns(zf.readline(65536).decode("utf-8").rstrip("\r\n"), have, t)
+        with z.open(f"{t}.csv") as zf, c.cursor() as cur, cur.copy(COPY_IN.format(t=t, cols=cols)) as cp:
             while chunk := zf.read(65536):
                 total_read += len(chunk)
                 if total_read > MAX_DECOMPRESSED:
@@ -98,15 +118,15 @@ def restore(path):
 def scheduled():
     """Called by the poller loop. The newest file on disk decides, so a restart does not skip or repeat a backup."""
     DIR().mkdir(parents=True, exist_ok=True)
-    newest = max((p.stat().st_mtime for p in DIR().glob("node-*.zip")), default=0)
-    if time.time() - newest > float(settings.get("db_backup_interval_hours")) * 3600:
+    own = lambda: [p for p in DIR().glob("node-*.zip") if not p.stem.endswith(("-uploaded", "-beforerestore"))]  # files from elsewhere say nothing about the backups made here
+    if time.time() - max((p.stat().st_mtime for p in own()), default=0) > float(settings.get("db_backup_interval_hours")) * 3600:
         make("scheduled")
     every = float(settings.get("db_restore_test_days"))
-    if every > 0 and not _test.locked():
-        last = db.q1("SELECT max(at) > now() - (%s * interval '1 day') fresh FROM restore_tests", (every,))["fresh"]
-        files = [p for p in DIR().glob("node-*.zip") if not p.name.endswith("-beforerestore.zip")]
-        if not last and files:
-            threading.Thread(target=verify, args=(max(files, key=lambda p: p.stat().st_mtime),), name="restore-test", daemon=True).start()
+    if every > 0 and not _test.locked() and own():
+        last = max(own(), key=lambda p: p.stat().st_mtime)
+        # after a failure the next backup is tested at once, not a week later
+        if not db.q1("SELECT count(*) n FROM restore_tests WHERE at > now() - (%s * interval '1 day') AND (ok OR file=%s)", (every, last.name))["n"]:
+            threading.Thread(target=verify, args=(last,), name="restore-test", daemon=True).start()
 
 
 def verify(path) -> dict | None:
@@ -138,7 +158,7 @@ def verify(path) -> dict | None:
                     locked += 1
             r.update(ok=True, tables=len(n), rows=sum(n.values()), detail=f"Logins inside that need another SECRET_KEY: {locked}" if locked else "")
     except Exception as e:
-        r["detail"] = str(e).strip()[:300] or type(e).__name__
+        r["detail"] = reason(e)[:300]
     finally:
         try:
             if admin:
@@ -239,7 +259,7 @@ def do_restore(name: str, body: dict, request: Request, u=Depends(need("admin"))
     try:
         restore(p)
     except Exception as e:
-        audit(request, "backup.restore.failed", name, str(e)[:300])
-        raise HTTPException(400, f"Restore failed: {str(e)[:200]}. Your data was backed up first as {safety['name']}.")
+        audit(request, "backup.restore.failed", name, reason(e)[:300])
+        raise HTTPException(400, f"Restore failed: {reason(e)[:200]}. Your data was backed up first as {safety['name']}.")
     audit(request, "backup.restore.done", name)
     return {"ok": True, "safety": safety["name"]}

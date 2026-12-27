@@ -13,6 +13,7 @@ Every change to NODE is listed here. Changes made inside a running system (devic
 - **Ketersediaan lebih benar**: saat sepertiga perangkat atau lebih tidak menjawab bersamaan, yang terputus adalah NODE sendiri. Waktu itu tidak lagi dihitung sebagai gangguan cabang di Monthly report, SLA Compliance, dan laporan ketersediaan. Lamanya ditulis di laporan.
 - **Tiket otomatis**: alert kritis yang bertahan 10 menit bisa membuka tiket lewat webhook. Bawaannya mati.
 - **Daya PoE** per switch di Interfaces > Unused ports, dan alert bila terpakai di atas 85 %.
+- **Restore cadangan versi lama**: cadangan dari versi NODE sebelumnya bisa dimuat; kolom yang belum ada di versi itu memakai nilai bawaan. Pesan galat restore tidak lagi mengutip isi baris.
 - **Perbaikan**: header `Authorization` webhook tiket dikirim dalam bentuk terenkripsi sehingga selalu ditolak; teks halaman Backup salah menyebut kunci enkripsi ikut di dalam cadangan.
 
 ## 2.7.0
