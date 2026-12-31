@@ -249,6 +249,57 @@ def _post_ssh_snapshot(dev, who):
         pass
 
 
+class SessionLog:
+    """One terminal session in Session Audit: who, what was typed and what the screen showed."""
+
+    def __init__(self):
+        self.id, self.text, self.size, self.cmds, self.touched, self.rec = None, [], 0, [], False, Recorder()
+
+    async def start(self, dev, who, user, proto, client_ip):
+        try:
+            row = await asyncio.to_thread(db.q1, "INSERT INTO ssh_sessions(device_id,username,ssh_user,proto,client_ip) VALUES (%s,%s,%s,%s,%s) RETURNING id",
+                                          (dev["id"], who or "unknown", user[:80], proto, client_ip[:64]))
+            self.id = row["id"] if row else None
+        except Exception as e:
+            config.log.warning("ssh_sessions insert failed: %s", e)
+
+    def out(self, s: str):
+        self.rec.out(s)
+        if self.size < 262144:
+            clean = ANSI.sub("", s)
+            self.text.append(clean)
+            self.size += len(clean)
+
+    async def key(self, who, dev, data: str):
+        if not (who and (lines := self.rec.key(data))):
+            return
+        redacted = [_redact_cmd(ln) for ln in lines]
+        if len(self.cmds) < 500:
+            self.cmds.extend(redacted)
+        self.touched = self.touched or any(_CFG_TOUCH_RE.search(ln) for ln in redacted)
+        await asyncio.to_thread(_log, who, dev, lines)
+
+    async def finish(self):
+        if not self.id:
+            return
+        try:
+            await asyncio.to_thread(db.ex, "UPDATE ssh_sessions SET ended_at=now(), cmd_count=%s, config_touched=%s, commands=%s, transcript_enc=%s WHERE id=%s",
+                                    (len(self.cmds), self.touched, db.J(self.cmds[:500]), security.enc_text("".join(self.text)[:262144]), self.id))
+        except Exception as e:
+            config.log.warning("ssh_sessions finalize failed: %s", e)
+
+
+async def _until_one_ends(*coros):
+    """Both directions of a terminal, until either side closes. Every result is collected: a closed browser is normal, not an error in the log."""
+    tasks = [asyncio.create_task(c) for c in coros]
+    try:
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for t in tasks:
+            t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
 async def ssh_bridge(ws, dev, who="", uid=0, client_ip="", session_epoch=1):
     """People log in with their own saved login (bound to the account) or type one for the session. The device's Read-Only service credential is for monitoring, backups and auto-diagnostics only."""
     from . import mine
@@ -266,22 +317,8 @@ async def ssh_bridge(ws, dev, who="", uid=0, client_ip="", session_epoch=1):
     if uid:
         await asyncio.to_thread(mine.set_session_ssh, uid, session_epoch, dev["id"], manual)
     chan = cli.invoke_shell(term="xterm-256color", width=120, height=32)
-    rec = Recorder()
-    sid = None
-    try:
-        row = await asyncio.to_thread(
-            db.q1,
-            "INSERT INTO ssh_sessions(device_id,username,ssh_user,proto,client_ip) VALUES (%s,%s,%s,'ssh',%s) RETURNING id",
-            (dev["id"], who or "unknown", manual["username"][:80], client_ip[:64]),
-        )
-        sid = row["id"] if row else None
-    except Exception as e:
-        config.log.warning("ssh_sessions insert failed: %s", e)
-
-    tbuf: list[str] = []
-    tlen = [0]
-    cmds: list[str] = []
-    cfg_touched = [False]
+    log = SessionLog()
+    await log.start(dev, who, manual["username"], "ssh", client_ip)
 
     async def out():
         while True:
@@ -290,44 +327,23 @@ async def ssh_bridge(ws, dev, who="", uid=0, client_ip="", session_epoch=1):
                 return
             if d:
                 s = d.decode("utf-8", "replace")
-                rec.out(s)
-                if tlen[0] < 262144:
-                    clean = ANSI.sub("", s)
-                    tbuf.append(clean)
-                    tlen[0] += len(clean)
+                log.out(s)
                 await ws.send_text(s)
 
     async def inn():
         while True:
             m = json.loads(await ws.receive_text())
             if m.get("t") == "d":
-                if who and (ls := rec.key(m["d"])):
-                    redacted = [_redact_cmd(ln) for ln in ls]
-                    if len(cmds) < 500:
-                        cmds.extend(redacted)
-                    if any(_CFG_TOUCH_RE.search(ln) for ln in redacted):
-                        cfg_touched[0] = True
-                    await asyncio.to_thread(_log, who, dev, ls)
+                await log.key(who, dev, m["d"])
                 chan.send(m["d"])
             elif m.get("t") == "r":
                 chan.resize_pty(width=int(m["cols"]), height=int(m["rows"]))
     try:
-        done, pend = await asyncio.wait([asyncio.create_task(out()), asyncio.create_task(inn())], return_when=asyncio.FIRST_COMPLETED)
-        for p in pend:
-            p.cancel()
+        await _until_one_ends(out(), inn())
     finally:
         cli.close()
-        if sid:
-            try:
-                transcript = "".join(tbuf)[:262144]
-                await asyncio.to_thread(
-                    db.ex,
-                    "UPDATE ssh_sessions SET ended_at=now(), cmd_count=%s, config_touched=%s, commands=%s, transcript_enc=%s WHERE id=%s",
-                    (len(cmds), cfg_touched[0], db.J(cmds[:500]), security.enc_text(transcript), sid),
-                )
-            except Exception as e:
-                config.log.warning("ssh_sessions finalize failed: %s", e)
-        if cfg_touched[0] and dev.get("ssh_cred"):
+        await log.finish()
+        if log.touched and dev.get("ssh_cred"):
             import threading
             threading.Thread(target=_post_ssh_snapshot, args=(dev, who), daemon=True).start()
 
@@ -363,9 +379,10 @@ def telnet_filter(data: bytes, writer):
     return bytes(out)
 
 
-async def telnet_bridge(ws, dev, who=""):
+async def telnet_bridge(ws, dev, who="", client_ip=""):
     r, w = await asyncio.wait_for(asyncio.open_connection(dev["ip"], dev["telnet_port"]), 8)
-    rec = Recorder()
+    log = SessionLog()
+    await log.start(dev, who, "", "telnet", client_ip)  # the device asks for the login itself, so its user name is in the transcript
 
     async def out():
         while True:
@@ -376,20 +393,18 @@ async def telnet_bridge(ws, dev, who=""):
             await w.drain()
             if t:
                 s = t.decode("utf-8", "replace")
-                rec.out(s)
+                log.out(s)
                 await ws.send_text(s)
 
     async def inn():
         while True:
             m = json.loads(await ws.receive_text())
             if m.get("t") == "d":
-                if who and (ls := rec.key(m["d"])):
-                    await asyncio.to_thread(_log, who, dev, ls)
+                await log.key(who, dev, m["d"])
                 w.write(m["d"].replace("\r", "\r\n").encode())
                 await w.drain()
     try:
-        done, pend = await asyncio.wait([asyncio.create_task(out()), asyncio.create_task(inn())], return_when=asyncio.FIRST_COMPLETED)
-        for p in pend:
-            p.cancel()
+        await _until_one_ends(out(), inn())
     finally:
         w.close()
+        await log.finish()

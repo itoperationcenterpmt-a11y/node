@@ -40,8 +40,18 @@ def interruptions(a: dt.date, b: dt.date, site: str) -> list[dict]:
     ev = db.q(f"SELECT e.ts,e.device_id,e.detail,d.name,d.site,d.role FROM device_events e JOIN devices d ON d.id=e.device_id WHERE d.enabled AND e.kind='status' AND e.ts >= %s::timestamptz - interval '7 days' AND e.ts < %s", [t0, t1])
     l = sorted(({"site": s["site"], "name": s["name"], "from": max(s["ts"], t0), "to": t, "end": t or t1} for s, t, _ in reports.outages(ev, t1) if (t or t1) > t0), key=lambda x: x["from"])
     many = max(4, db.q1("SELECT count(DISTINCT site) n FROM devices WHERE enabled AND site<>''")["n"] * .3)
-    for i, x in enumerate(l):  # so many sites within the same two minutes: NODE was cut off, the sites were not down
-        x["blind"] = len({y["site"] for y in l[max(0, i - 400):i + 400] if abs((y["from"] - x["from"]).total_seconds()) <= 120}) >= many
+    # so many sites within the same two minutes: NODE was cut off, the sites were not down. l is sorted, so a sliding window counts the sites around each one
+    near, lo, hi, two = {}, 0, 0, dt.timedelta(seconds=120)
+    for x in l:
+        while hi < len(l) and l[hi]["from"] - x["from"] <= two:
+            near[l[hi]["site"]] = near.get(l[hi]["site"], 0) + 1
+            hi += 1
+        while x["from"] - l[lo]["from"] > two:
+            near[l[lo]["site"]] -= 1
+            if not near[l[lo]["site"]]:
+                del near[l[lo]["site"]]
+            lo += 1
+        x["blind"] = len(near) >= many
     out = []
     for x in l:
         if x["blind"] or (site and x["site"] != site):

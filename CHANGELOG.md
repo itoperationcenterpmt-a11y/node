@@ -2,6 +2,13 @@
 
 Every change to NODE is listed here. Changes made inside a running system (devices, IPAM, roster, users, settings, scans, remote sessions) are recorded in Admin > Audit log.
 
+## 2.8.2
+
+- **Overview dan laporan lebih cepat**: Overview dibuka dalam sepersekian detik, sebelumnya beberapa detik. Laporan bulanan sepuluh kali lebih cepat dengan angka yang sama.
+- **Telnet masuk Session Audit**: sesi Telnet lewat NODE kini tercatat seperti SSH, dengan perintah dan transkripnya. Jawaban atas permintaan password tetap tidak dicatat.
+- **Keamanan**: FastAPI, Starlette, dan cryptography dinaikkan ke versi tanpa celah yang diketahui. Paramiko tetap di 3.5 karena versi 5 tidak lagi bisa menyambung ke switch lama.
+- **Perbaikan**: terminal yang ditutup mendadak tidak lagi menulis galat di log.
+
 ## 2.8.1
 
 - **Alert serangan password VPN**: satu alert kritis saat login GlobalProtect gagal 500 kali atau lebih dalam 30 menit. Selesai sendiri setelah 30 menit di bawah batas. Batasnya di Administration > Notifications > Alert rules; 0 mematikannya.

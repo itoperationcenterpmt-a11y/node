@@ -10,7 +10,7 @@ from . import alerting, analyzer, backup as app_backup, bulk, cache, chatops, ch
 from .security import audit, need
 
 STATIC = pathlib.Path(__file__).parent / "static"
-VERSION = ticketing.VERSION = "2.8.1"
+VERSION = ticketing.VERSION = "2.8.2"
 CATEGORIES = {"network", "pc", "cctv", "iot", "other"}
 DEFAULT_PORT = {"pc": 3389, "cctv": 554, "iot": 1883}  # service port that proves the device is alive when it drops ping
 
@@ -454,12 +454,16 @@ def overview(site: str = "", u=R):
     traffic = db.q("SELECT date_bin('30 minutes', ts, '2000-01-01') t, sum(value) v FROM metrics WHERE key='traffic_bps' AND device_id = ANY(%s) AND ts > now()-interval '24 hours' GROUP BY 1 ORDER BY 1", (ids,))
     top = db.q("""SELECT d.id, d.name, s.v FROM devices d JOIN LATERAL (SELECT max(value) v FROM metrics WHERE device_id=d.id AND key='cpu' AND ts > now()-interval '1 hour') s ON true
                   WHERE d.id = ANY(%s) AND s.v IS NOT NULL ORDER BY s.v DESC LIMIT 5""", (ids,))
-    avail = (db.q1("SELECT avg(value)*100 a FROM metrics WHERE key='up' AND device_id = ANY(%s) AND ts > now()-interval '24 hours'", (ids,)) or {}).get("a")
+    seen = [insight.uptime_24h()[i] for i in ids if i in insight.uptime_24h()]
+    avail = sum(a * n for a, n in seen) / sum(n for _, n in seen) * 100 if seen else None
     ifs = db.q1("""SELECT count(*) FILTER (WHERE admin_up AND oper_up) up, count(*) FILTER (WHERE admin_up AND NOT oper_up) down, count(*) FILTER (WHERE NOT admin_up) admin_down FROM interfaces WHERE device_id = ANY(%s)""", (ids,))
-    top_if = db.q("""SELECT d.id device_id, d.name device, regexp_replace(substr(m.key,4), ':(util|err)$', '') iface, m.v FROM devices d JOIN LATERAL (SELECT DISTINCT ON (key) key, value v FROM metrics WHERE device_id=d.id AND key LIKE 'if:%%:util' AND ts > now()-interval '15 minutes' ORDER BY key, ts DESC) m ON true
-                     WHERE d.id = ANY(%s) ORDER BY m.v DESC LIMIT 10""", (ids,))
-    top_err = db.q("""SELECT d.id device_id, d.name device, regexp_replace(substr(m.key,4), ':(util|err)$', '') iface, m.v FROM devices d JOIN LATERAL (SELECT DISTINCT ON (key) key, value v FROM metrics WHERE device_id=d.id AND key LIKE 'if:%%:err' AND ts > now()-interval '15 minutes' ORDER BY key, ts DESC) m ON true
-                     WHERE d.id = ANY(%s) AND m.v > 0 ORDER BY m.v DESC LIMIT 10""", (ids,))
+    # one pass over the last 15 minutes, not one per device over its whole history
+    ports = db.q("""SELECT DISTINCT ON (m.device_id, m.key) d.id device_id, d.name device, regexp_replace(substr(m.key,4), ':(util|err)$', '') iface, m.key LIKE '%%:err' err, m.value v
+                    FROM metrics m JOIN devices d ON d.id=m.device_id WHERE m.ts > now()-interval '15 minutes' AND m.device_id = ANY(%s) AND m.key LIKE 'if:%%' AND (m.key LIKE '%%:util' OR m.key LIKE '%%:err')
+                    ORDER BY m.device_id, m.key, m.ts DESC""", (ids,))
+    ports.sort(key=lambda r: -r["v"])
+    top_if = [{k: r[k] for k in ("device_id", "device", "iface", "v")} for r in ports if not r["err"]][:10]
+    top_err = [{k: r[k] for k in ("device_id", "device", "iface", "v")} for r in ports if r["err"] and r["v"] > 0][:10]
     last_events = db.q("SELECT e.ts, e.kind, e.detail, d.id device_id, d.name device FROM device_events e JOIN devices d ON d.id=e.device_id WHERE d.id = ANY(%s) ORDER BY e.ts DESC LIMIT 10", (ids,))
     return {"interfaces": ifs, "top_if": top_if, "top_err": top_err, "last_events": last_events, "in_maintenance": sum(1 for i in ids if maint.covers(i)), "devices": len(devs), "status": cnt, "categories": cats, "duty": {"team": on["team"], "shift": on["shift"]}, "alerts": {r["severity"]: r["n"] for r in al}, "health": round(sum(scores) / len(scores)) if scores else None,
             "cpu_avg": avg("cpu"), "mem_avg": avg("mem"), "avail_24h": avail, "traffic": [{"t": r["t"].isoformat(), "v": r["v"]} for r in traffic],
@@ -1775,7 +1779,7 @@ async def terminal(ws: WebSocket, did: int, proto: str = "ssh"):
           (u["username"], d["name"], proto, cip))
     try:
         if proto == "telnet":
-            await security.run_while(ws, still, ssh.telnet_bridge(ws, d, u["username"]))
+            await security.run_while(ws, still, ssh.telnet_bridge(ws, d, u["username"], cip))
         else:
             await security.run_while(ws, still, ssh.ssh_bridge(ws, d, u["username"], u["id"] if u.get("via") == "session" else 0, cip, u.get("session_epoch", 1)))
     except Exception as e:

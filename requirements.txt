@@ -1,6 +1,7 @@
-fastapi==0.115.6
+fastapi==0.170.9
 uvicorn[standard]==0.34.0
 psycopg[binary,pool]==3.2.3
-paramiko==3.5.0
-cryptography==44.0.0
+# 5.x drops SHA-1 host keys and key exchange: terminals and backups of older switches would stop working
+paramiko==3.5.1
+cryptography==51.0.1
 itsdangerous==2.2.0
