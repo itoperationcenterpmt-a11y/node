@@ -515,8 +515,16 @@ def _groups(where, a):
 def summary(hours: int = 24, u=R):
     hours = max(1, min(hours, 24 * 30))
     s = site_of(u)
-    return {**cache.swr(("siem.summary", hours, s), cache.window_ttl(hours), lambda: _summary(hours, s)),
+    return {**summary_of(hours, s),
             "receiver": {**STAT, "queue": Q.qsize(), "syslog_port": config.SYSLOG_PORT, "trap_port": config.TRAP_PORT}}
+
+
+def summary_of(hours, s):
+    """An answer of a while ago is shown at once while the next one is counted; a busy day has millions of lines."""
+    def compute():
+        with db.slow(180):
+            return _summary(hours, s)
+    return cache.swr(("siem.summary", hours, s or ""), cache.window_ttl(hours), compute, max_stale=3600)
 
 
 def _summary(hours, s):

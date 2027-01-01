@@ -2,7 +2,7 @@
 pages can show, so the Dashboard does not need to know NODE's tables. Bump `schema` when a field changes meaning."""
 import datetime as dt
 from fastapi import APIRouter, Depends
-from . import db, duty, insight, ipam, settings
+from . import db, duty, insight, ipam, settings, siem
 from .security import need
 
 router = APIRouter()
@@ -52,6 +52,7 @@ def feed(site: str = "", u=Depends(need("viewer"))):
     team = {r["team_code"]: r["n"] for r in db.q("SELECT team_code, count(*) n FROM people WHERE active AND team_code<>''" + (" AND site=%s" if site else "") + " GROUP BY 1", (site,) if site else None)}
     stale = int(settings.get("backup_stale_days"))
     sw, sa = (" AND d.site=%s", (site,)) if site else ("", ())
+    ev = siem.summary_of(24, site)  # counted once for the log page and for this feed
     return {
         "schema": 1, "generated_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "site": site or None,
         "totals": {"devices": sum(1 for d in devs if d["enabled"]), "up": sum(x["up"] for x in cat.values()), "down": sum(x["down"] for x in cat.values()), "warn": sum(x["warn"] for x in cat.values()), "availability_24h": _avail(up)},
@@ -67,8 +68,7 @@ def feed(site: str = "", u=Depends(need("viewer"))):
         "duty": {"date": str(c["date"]), "shift": c["shift"]["name"], "team": c["team"]["label"] if c["team"] else None},
         "cmdb": db.q1(f"""SELECT count(*) total, count(*) FILTER (WHERE owner='') no_owner, count(*) FILTER (WHERE warranty_end < current_date AND lifecycle<>'retired') warranty_expired,
                          (SELECT count(*) FROM services) services FROM devices d WHERE true{sw}""", sa or None),
-        "security": {"events_24h": db.q1(f"SELECT count(*) n FROM events e LEFT JOIN devices d ON d.id=e.device_id WHERE e.ts > now() - interval '24 hours'{sw}", sa or None)["n"],
-                     "serious_24h": db.q1(f"SELECT count(*) n FROM events e LEFT JOIN devices d ON d.id=e.device_id WHERE e.ts > now() - interval '24 hours' AND e.severity<=3{sw}", sa or None)["n"],
+        "security": {"events_24h": ev["total"], "serious_24h": sum(r["n"] for r in ev["by_severity"] if r["severity"] <= 3),
                      "open_alerts": db.q1(f"SELECT count(*) n FROM alerts a LEFT JOIN devices d ON d.id=a.device_id WHERE a.kind='siem' AND a.state<>'resolved'{sw}", sa or None)["n"]},
         "applications": db.q1(f"SELECT count(*) total, count(*) FILTER (WHERE c.enabled AND c.last_ok IS FALSE) failing FROM app_checks c JOIN devices d ON d.id=c.device_id WHERE true{sw}", sa or None),
         "servers": db.q1(f"SELECT count(*) reporting, count(*) FILTER (WHERE s.ts < now() - interval '5 minutes') silent FROM server_state s JOIN devices d ON d.id=s.device_id WHERE true{sw}", sa or None),

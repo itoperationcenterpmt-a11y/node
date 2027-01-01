@@ -2,6 +2,20 @@
 
 Every change to NODE is listed here. Changes made inside a running system (devices, IPAM, roster, users, settings, scans, remote sessions) are recorded in Admin > Audit log.
 
+## 2.10.0
+
+- **Lima tema**: Default (tampilan yang sekarang), Signature, Twin Deck, Wall, dan Floors. Tiap tema punya kerangka, dashboard, dan warna terang atau gelapnya sendiri. Menu, halaman, dan kata-katanya sama di semua tema.
+  - **Signature**: wordmark NODE menjadi alat ukur, jaringan di kiri dan keamanan di kanan.
+  - **Twin Deck**: jaringan di sisi terang dan keamanan di sisi gelap, berdampingan.
+  - **Wall**: peta seluruh cabang memenuhi layar, selalu gelap.
+  - **Floors**: satu jalur untuk tiap bidang, dari link internet sampai shift.
+- **Memilih tema**: klik nama Anda > Theme & Display, atau Ctrl K lalu ketik "theme". Admin menentukan tema awal untuk semua orang di Administration > Appearance. Pilihan tiap orang tetap miliknya.
+- **Mode TV per tema**: tiap tema punya adegan TV sendiri yang berganti otomatis, bisa dijeda, dan menyesuaikan layar 1920 sampai ultrawide. Tombolnya ada di bagian atas bersama Full screen. Untuk TV yang selalu menyala, tambahkan `?theme=wall&tv=1` di belakang `#/overview`.
+- **Peta layar penuh dan SOC TV** mengikuti warna tema dan menampilkan wordmark NODE.
+- **Dashboard buatan sendiri** tetap ada di semua tema, di My dashboards.
+- **Tema Default dirapikan**: kotak cabang mengisi baris penuh, kartu ringkasan tidak lagi memanjang kosong, nama shift mengikuti bahasa, dan jam memakai format 24 jam.
+- **Halaman keamanan lebih cepat**: daftar firewall, ringkasan log, dan data dashboard tidak lagi menghitung ulang jutaan baris log setiap dibuka. Sebelumnya halaman itu bisa gagal setelah 30 detik.
+
 ## 2.9.2
 
 - **Cadangan besar bisa dipulihkan lagi**: cadangan yang isinya lebih dari 8 GB ditolak saat restore dan saat uji mingguan. Batasnya kini mengikuti ukuran berkasnya.

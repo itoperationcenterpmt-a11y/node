@@ -4,6 +4,12 @@ Panduan ini mengikuti urutan menu. Tiga peran menentukan apa yang bisa dilakukan
 
 Di bagian atas ada pemilih site, tombol bahasa, tombol tema, dan tombol keluar. Pemilih site menyaring hampir semua halaman. Di ponsel, pemilih site ada di menu Lainnya.
 
+## Tema dan mode TV
+
+Klik nama Anda > **Theme & Display** untuk memilih satu dari lima tema: Default, Signature, Twin Deck, Wall, atau Floors. Menu dan isi halaman sama di semua tema; yang berbeda adalah susunan dashboard dan mode TV-nya. Terang atau gelap diingat per tema, kecuali Wall yang selalu gelap. Dashboard buatan sendiri dibuka lewat **My dashboards**. Tema awal untuk semua orang diatur admin di Administration > Appearance.
+
+Tombol bergambar layar di bagian atas membuka mode TV dari tema yang aktif. Di mode TV: panah kiri dan kanan mengganti adegan, Space menjeda, F layar penuh, Esc keluar. Untuk TV yang selalu menyala, buka alamat ini di TV: `http://alamat-node:8989/#/overview?theme=wall&tv=1` (ganti `wall` dengan `default`, `signature`, `deck`, atau `floors`).
+
 ## Overview
 
 Empat ubin di atas menunjukkan perangkat aktif, alert aktif, skor kesehatan jaringan, dan ketersediaan 24 jam. Skor kesehatan per perangkat dihitung dari ketersediaan, status, CPU, memori, dan alert terbuka, lalu dirata-ratakan. Di bawahnya ada grafik trafik 24 jam, ukuran CPU dan memori, lima perangkat dengan CPU tertinggi, daftar hal yang perlu diperhatikan dari mesin Insight, dan alert yang masih terbuka. Halaman menyegarkan diri tiap 20 detik.

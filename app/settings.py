@@ -11,7 +11,7 @@ DEFAULTS = {
     "snmp_timeout": 2, "snmp_retries": 1, "ssh_timeout": 10, "org_name": "",
     "siem_retention_days": 30, "siem_panorama_days": 0, "log_summary_days": 1095, "flow_retention_days": 7, "app_result_days": 14, "disk_warn": 85, "disk_crit": 95, "tls_warn_days": 14, "flow_spike_factor": 4, "port_scan_ports": 100, "agent_interval": 60,
     "client_poll_seconds": 300, "client_exclude_purposes": "P2P Palo Core,Server,Network & Ap", "flag_poll_seconds": 15,
-    "default_lang": "en", "default_theme": "dark", "topology_root_hint": "",
+    "default_lang": "en", "default_theme": "dark", "default_skin": "default", "topology_root_hint": "",
     "app_title": "NODE", "login_subtitle": "", "default_density": "normal",
     "default_accent": "blue", "custom_accent_hex": "", "sidebar_style": "dark", "ui_radius": "10",
     "ticket_webhook_url": "", "ticket_webhook_auth": "", "sla_report_schedule": "off", "sla_last_sent": "",

@@ -10,7 +10,7 @@ from . import alerting, analyzer, backup as app_backup, bulk, cache, chatops, ch
 from .security import audit, need
 
 STATIC = pathlib.Path(__file__).parent / "static"
-VERSION = ticketing.VERSION = "2.9.2"
+VERSION = ticketing.VERSION = "2.10.0"
 CATEGORIES = {"network", "pc", "cctv", "iot", "other"}
 DEFAULT_PORT = {"pc": 3389, "cctv": 554, "iot": 1883}  # service port that proves the device is alive when it drops ping
 
@@ -205,6 +205,7 @@ def bootstrap():
         "login_subtitle": s["login_subtitle"],
         "default_lang": s["default_lang"],
         "default_theme": s["default_theme"],
+        "default_skin": s["default_skin"],
         "default_density": s["default_density"],
         "default_accent": s["default_accent"],
         "custom_accent_hex": s["custom_accent_hex"],

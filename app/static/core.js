@@ -18,6 +18,8 @@ const num = (v, d = 0) => v == null || isNaN(v) ? "-" : Number(v).toLocaleString
 const bps = v => { if (v == null) return "-"; const u = ["bps", "Kbps", "Mbps", "Gbps", "Tbps"]; let i = 0; v = +v; while (v >= 1000 && i < 4) { v /= 1000; i++ } return num(v, v < 10 ? 2 : 1) + " " + u[i] };
 const ago = ts => { if (!ts) return "-"; const s = Math.max(0, (Date.now() - new Date(ts)) / 1000); if (s < 60) return t("just now"); if (s < 3600) return Math.floor(s / 60) + " " + t("min ago"); if (s < 86400) return Math.floor(s / 3600) + " " + t("h ago"); return Math.floor(s / 86400) + " " + t("d ago") };
 const dt = ts => ts ? new Date(ts).toLocaleString(S.lang === "id" ? "id-ID" : "en-GB", { dateStyle: "medium", timeStyle: "short" }) : "-";
+/* shift names are typed in Indonesian at setup; the English screens say them in English */
+NODE.shiftName = n => S.lang === "en" ? { pagi: "Morning", siang: "Afternoon", sore: "Evening", malam: "Night" }[(n || "").toLowerCase()] || n : n;
 const cap = s => { s = String(s); return s.charAt(0).toUpperCase() + s.slice(1) };
 const chip = (st, label) => html`<span class="chip c-${st}">${label ?? (st === "warn" ? t("Warning") : cap(t(st)))}</span>`;
 const scoreCls = v => v == null ? "" : v >= 85 ? "s-good" : v >= 60 ? "s-mid" : "s-bad";
@@ -249,7 +251,7 @@ function chartSvg(pts, o = {}) {
   const area = line + `L${x(xs.at(-1)).toFixed(1)} ${H - pb}L${x(xs[0]).toFixed(1)} ${H - pb}Z`;
   const fmt = o.fmt || (v => num(v, v < 10 ? 1 : 0)), id = "g" + (++chartId);
   const grid = [0, .5, 1].map(f => { const v = mn + (mx - mn) * f; return `<line x1="${pl}" x2="${W - pr}" y1="${y(v)}" y2="${y(v)}"/><text x="${pl - 5}" y="${y(v) + 3}" text-anchor="end">${esc(fmt(v))}</text>` }).join("");
-  const tk = [0, .5, 1].map(f => { const ts = xs[0] + (xs.at(-1) - xs[0]) * f; return `<text x="${x(ts)}" y="${H - 5}" text-anchor="${f == 0 ? "start" : f == 1 ? "end" : "middle"}">${new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</text>` }).join("");
+  const tk = [0, .5, 1].map(f => { const ts = xs[0] + (xs.at(-1) - xs[0]) * f; return `<text x="${x(ts)}" y="${H - 5}" text-anchor="${f == 0 ? "start" : f == 1 ? "end" : "middle"}">${new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false })}</text>` }).join("");
   const data = esc(JSON.stringify({ x: xs, y: ys, W, pl, pr, unit: o.unit || "" }));
   return raw(`<div class="chart" data-chart="${data}" data-fmt="${o.bps ? "bps" : ""}"><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" style="height:${H}px"><defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${o.color || "var(--teal)"}" stop-opacity=".35"/><stop offset="1" stop-color="${o.color || "var(--teal)"}" stop-opacity="0"/></linearGradient></defs><g class="grid">${grid}</g>${tk}<path d="${area}" fill="url(#${id})"/><path d="${line}" fill="none" stroke="${o.color || "var(--teal)"}" stroke-width="2" vector-effect="non-scaling-stroke"/></svg></div>`);
 }
@@ -295,8 +297,8 @@ const BOTTOM = ["overview", "alerts", "devices", "network"];
 let alertCount = 0;
 
 function setTheme(th) {
-  S.theme = th; lsSet("node.theme", th);
-  const eff = th === "system" ? (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark") : th;
+  S.theme = th; lsSet(NODE.modeKey(), th);
+  const eff = NODE.modeOf(th);
   document.documentElement.dataset.theme = eff;
   $('meta[name=theme-color]')?.setAttribute("content", eff === "light" ? "#f3f6fa" : "#0b0f14");
   const tb = $('[data-act="theme"]');
@@ -308,7 +310,7 @@ function setDensity(d) {
   else document.documentElement.dataset.density = S.density;
 }
 function setAccent(a, hex) {
-  S.accent = a || "blue"; lsSet("node.accent", S.accent);
+  S.accent = a || "blue"; lsSet("node.accent", S.accent); if (S.skin && S.skin !== "default") return;  // an accent belongs to the Default theme
   const st = document.documentElement.style;
   if (S.accent === "custom" && /^#[0-9a-f]{6}$/i.test(hex || S.boot.custom_accent_hex || "")) {
     const h = hex || S.boot.custom_accent_hex;
@@ -441,22 +443,18 @@ function render() {
   };
   const appTtl = S.boot.app_title || "NODE";
   const mini = lsGet("node.mini") === "1";
-  $("#app").innerHTML = html`<div class="shell${mini ? " mini" : ""}" id="shell"><nav class="rail" aria-label="Main">
-    <div class="rail-hd"><div class="brand"><img class="b-ic" src="${brandUrl("favicon", "/static/logo.svg")}" alt="${appTtl}"><img class="b-l" src="${brandUrl("logo_light", "/static/brand-light.svg")}" alt="${appTtl}"><img class="b-d" src="${brandUrl("logo_dark", "/static/brand-dark.svg")}" alt="${appTtl}"></div></div>
-    <div class="ssearch"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg><input id="msearch" type="search" placeholder="${t("Search menu…")}" autocomplete="off"></div>
-    ${items().map((n, i, a) => html`${n[4] && n[4] !== (a[i - 1] || [])[4] ? html`<div class="grp" data-ghead="${n[4]}">${t(n[4])}</div>` : ""}${nv(n)}`)}</nav>
-    <button type="button" class="rail-tg" id="railTg" title="${t("Toggle sidebar")}"><svg viewBox="0 0 24 24"><path d="${mini ? "M9 6l6 6-6 6" : "M15 6l-6 6 6 6"}"/></svg></button>
-    <div class="main"><header class="top"><h1 id="ttl"></h1><span class="sp"></span>
-      <select id="rng" aria-label="${t("Time range")}" hidden>${RANGES.map(([m, l]) => html`<option value="${m}" ${m === NODE.range ? "selected" : ""}>${l}</option>`)}</select><select id="site" aria-label="${t("Site")}" class="hide-sm"></select>
-      <a class="btn sm bell" href="#/alerts" title="${t("Alerts")}">${ic("bell")}<b class="bd hide" id="bd3"></b></a>
-      <button class="btn sm" data-act="theme" title="${t("Theme")}">${ic(document.documentElement.dataset.theme === "light" ? "moon" : "sun")}</button>
+  const acts = html`<button class="btn sm wide-only" data-act="tv" title="${t("TV Mode")}" aria-label="${t("TV Mode")}">${ic("tv")}</button><button class="btn sm wide-only" data-act="full" title="${t("Full screen")}" aria-label="${t("Full screen")}">${ic("fit")}</button>`;
+  const rng = html`<select id="rng" aria-label="${t("Time range")}" hidden>${RANGES.map(([m, l]) => html`<option value="${m}" ${m === NODE.range ? "selected" : ""}>${l}</option>`)}</select>`;
+  const site = html`<select id="site" aria-label="${t("Site")}" class="hide-sm"></select>`;
+  const user = html`<a class="btn sm bell" href="#/alerts" title="${t("Alerts")}" aria-label="${t("Alerts")}">${ic("bell")}<b class="bd hide" id="bd3"></b></a>${acts}
+      <button class="btn sm" data-act="theme" title="${t("Light or dark")}" aria-label="${t("Light or dark")}">${ic(document.documentElement.dataset.theme === "light" ? "moon" : "sun")}</button>
       <div class="dd"><button class="uchip" id="ubtn" type="button"><span class="av">${initials}</span><span class="ut"><b>${S.user.full_name || S.user.username}</b><span>${S.user.role_label || t(S.user.role)}</span></span></button>
         <div class="ddm" id="umenu" hidden>
           <div style="padding:6px 10px 8px;border-bottom:1px solid var(--line);margin-bottom:4px">
             <div style="font-weight:600;font-size:calc(13px*var(--fs))">${S.user.full_name || S.user.username}</div>
             <div class="mute sm">@${S.user.username} · ${S.user.role_label || t(S.user.role)}${S.user.scope === "own" && S.user.site ? " · " + S.user.site : ""}</div>
           </div>
-          <button type="button" data-act="appearance">${ic("palette")} ${t("Appearance & Display")}</button>
+          <button type="button" data-act="appearance">${ic("palette")} ${t("Theme & Display")}</button>
           <button type="button" data-act="lang">${t("Language")}: <b>${S.lang.toUpperCase()}</b></button>
           ${S.user.role !== "viewer" ? html`<button type="button" data-act="myLogins">${ic("key")} ${t("My SSH / RDP logins")}</button>` : ""}
           ${S.user.via === "session" ? html`<button type="button" data-act="twofa">${ic("admin")} ${t("Two-Factor Auth (2FA)")}${S.user.totp_enabled ? html` <span class="chip c-up" style="margin-left:auto">ON</span>` : ""}</button>
@@ -464,12 +462,19 @@ function render() {
             <button type="button" data-act="revokeAll">${ic("refresh")} ${t("Sign out other sessions")}</button>` : ""}
           <div class="sep"></div>
           <button type="button" data-act="logout" style="color:var(--red)">${ic("out")} ${t("Sign out")}</button>
-        </div></div></header>
-      <div class="stabs" id="stabs"></div><main class="view" id="view"></main></div></div>
+        </div></div>`;
+  const view = html`<div class="stabs" id="stabs"></div><main class="view" id="view"></main>`;
+  const frame = NODE.frame({ nav: items().map(nv), rng, site, user, view, mini }) || html`<div class="shell${mini ? " mini" : ""}" id="shell"><nav class="rail" aria-label="Main">
+    <div class="rail-hd"><div class="brand"><img class="b-ic" src="${brandUrl("favicon", "/static/logo.svg")}" alt="${appTtl}"><img class="b-l" src="${brandUrl("logo_light", "/static/brand-light.svg")}" alt="${appTtl}"><img class="b-d" src="${brandUrl("logo_dark", "/static/brand-dark.svg")}" alt="${appTtl}"></div></div>
+    <div class="ssearch"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg><input id="msearch" type="search" placeholder="${t("Search menu…")}" autocomplete="off"></div>
+    ${items().map((n, i, a) => html`${n[4] && n[4] !== (a[i - 1] || [])[4] ? html`<div class="grp" data-ghead="${n[4]}">${t(n[4])}</div>` : ""}${nv(n)}`)}</nav>
+    <button type="button" class="rail-tg" id="railTg" title="${t("Toggle sidebar")}"><svg viewBox="0 0 24 24"><path d="${mini ? "M9 6l6 6-6 6" : "M15 6l-6 6 6 6"}"/></svg></button>
+    <div class="main"><header class="top"><h1 id="ttl"></h1><span class="sp"></span>${rng}${site}${user}</header>${view}</div></div>`;
+  $("#app").innerHTML = html`${frame}
     <nav class="bnav" aria-label="Main">${BOTTOM.map(k => NAV.find(x => x[0] === k)).filter(entryOk).map(n => { const k = n[0]; return html`<button data-nav="${homeOf(n)}" data-grp="${k}">${ic(n[2])}${t(n[1])}${k === "alerts" ? html`<b class="bd hide" id="bd2"></b>` : ""}</button>` })}<button data-act="more">${ic("more")}${t("More")}</button></nav>`.s;
   $("#site").onchange = e => { S.site = e.target.value; S.metaAt = 0; try { localStorage.setItem("node.site", S.site) } catch { } route() };
   $("#rng").onchange = e => { NODE.range = +e.target.value; try { localStorage.setItem("node.range", NODE.range) } catch { } route() };
-  $("#railTg").onclick = () => {
+  if ($("#railTg")) $("#railTg").onclick = () => {
     const sh = $("#shell"), on = sh.classList.toggle("mini");
     lsSet("node.mini", on ? "1" : "0");
     $("#railTg").innerHTML = `<svg viewBox="0 0 24 24"><path d="${on ? "M9 6l6 6-6 6" : "M15 6l-6 6 6 6"}"/></svg>`;
@@ -477,12 +482,12 @@ function render() {
   };
   $("#ubtn").onclick = e => { e.stopPropagation(); $("#umenu").hidden = !$("#umenu").hidden };
   document.addEventListener("click", () => { const m = $("#umenu"); if (m) m.hidden = true }, { passive: true });
-  $("#msearch").oninput = e => {
+  if ($("#msearch")) $("#msearch").oninput = e => {
     const q = e.target.value.trim().toLowerCase();
     $$(".rail .nv").forEach(b => { b.style.display = (!q || b.dataset.kw.includes(q)) ? "" : "none" });
     $$(".rail .grp").forEach(g => { g.style.display = q ? "none" : "" });
   };
-  $("#msearch").onkeydown = e => {  // Enter opens the page that matches, not only the first page of its section
+  if ($("#msearch")) $("#msearch").onkeydown = e => {  // Enter opens the page that matches, not only the first page of its section
     const q = e.target.value.trim().toLowerCase();
     if (e.key !== "Enter" || !q) return;
     const all = items().flatMap(n => TABS[n[0]] ? TABS[n[0]].filter(tabOk) : [[n[3], n[1]]]);
@@ -494,6 +499,7 @@ function render() {
     const s = new Date().toLocaleTimeString("en-GB", { hour12: false });
     if (el) el.textContent = s;
     if (wb) wb.textContent = s;
+    NODE.tickClock();
   };
   clearInterval(_clkTimer); tickClk(); _clkTimer = setInterval(tickClk, 1000);
   route();
@@ -516,6 +522,7 @@ async function route() {
   $("#stabs").innerHTML = visibleTabs.length ? visibleTabs.map(([k, l]) => `<a href="#/${k}" class="${k === key || (key === "device" && k === "devices") ? "on" : ""}">${esc(t(l))}</a>`).join("") : ""; $("#stabs").hidden = !visibleTabs.length;
   $("#stabs .on")?.scrollIntoView({ inline: "center", block: "nearest" });
   $("#rng").hidden = !RANGE_PAGES.includes(key);
+  NODE.onRoute(key, nav, r);
   const host = $("#view");
   const v = document.createElement("div");
   v.innerHTML = `<div class="skel-wrap"><div class="skel-row"><div class="skel" style="height:78px"></div><div class="skel" style="height:78px"></div><div class="skel" style="height:78px"></div><div class="skel" style="height:78px"></div></div><div class="skel" style="height:260px"></div></div>`;
@@ -559,41 +566,15 @@ NODE.ACT.lang = () => { setLang(S.lang === "en" ? "id" : "en"); S.user ? render(
 /* A wall display is always dark and scales with the screen, whatever theme and window the account uses */
 NODE.wall = (on, el, base) => {
   const r = document.documentElement;
-  if (on && r.dataset.wall === undefined) { r.dataset.wall = r.dataset.theme; r.dataset.theme = "dark" }
+  if (on && r.dataset.wall === undefined) { r.dataset.wall = r.dataset.theme; r.dataset.theme = "dark" }  // the theme's own dark colours
   if (!on && r.dataset.wall !== undefined) { r.dataset.theme = r.dataset.wall; delete r.dataset.wall }
   if (el && base) { const z = on && innerWidth > 1000 ? Math.min(innerWidth / base[0], innerHeight / base[1]) : 1; el.style.zoom = z === 1 ? "" : z; el.style.width = on && z !== 1 ? `${innerWidth / z}px` : ""; el.style.height = on && z !== 1 ? `${innerHeight / z}px` : "" }
 };
-NODE.ACT.theme = () => { setTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light") };
+NODE.ACT.theme = () => { setTheme(NODE.modeOf(S.theme) === "light" ? "dark" : "light"); NODE.onRoute() };
+NODE.ACT.full = () => { document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen?.().catch(() => toast(t("This browser does not allow full screen here. Press F11."), true)) };
 NODE.ACT.logout = async () => { await post("/logout").catch(() => { }); showLogin() };
 NODE.ACT.retry = () => route();
 NODE.ACT.myLogins = () => NODE.myLogins?.("ssh");
-NODE.ACT.appearance = () => {
-  const m = modal(html`<h3>${t("Appearance & Display")}</h3>
-    <div class="grid g2" style="margin-top:12px">
-      <label class="f"><span>${t("Theme")}</span><select id="apTh" style="width:100%">
-        <option value="dark" ${S.theme === "dark" ? "selected" : ""}>Dark</option>
-        <option value="light" ${S.theme === "light" ? "selected" : ""}>Light</option>
-        <option value="system" ${S.theme === "system" ? "selected" : ""}>System</option>
-      </select></label>
-      <label class="f"><span>${t("UI Scale / Density")}</span><select id="apDn" style="width:100%">
-        <option value="compact" ${S.density === "compact" ? "selected" : ""}>Compact (90%)</option>
-        <option value="normal" ${!S.density || S.density === "normal" ? "selected" : ""}>Standard (100%)</option>
-        <option value="comfortable" ${S.density === "comfortable" ? "selected" : ""}>Comfortable (110%)</option>
-      </select></label>
-      <label class="f"><span>${t("Accent Color")}</span><select id="apAc" style="width:100%">
-        ${[["blue", "Cobalt Blue"], ["teal", "Ocean Teal"], ["indigo", "Indigo"], ["emerald", "Emerald"], ["amber", "Amber"]].map(([k, l]) => html`<option value="${k}" ${(S.accent || "blue") === k ? "selected" : ""}>${l}</option>`)}
-      </select></label>
-      <label class="f"><span>${t("Language")}</span><select id="apLn" style="width:100%">
-        <option value="en" ${S.lang === "en" ? "selected" : ""}>English</option>
-        <option value="id" ${S.lang === "id" ? "selected" : ""}>Bahasa Indonesia</option>
-      </select></label>
-    </div>
-    <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn pri" data-act="closeModal">${t("Done")}</button></div>`);
-  $("#apTh", m).onchange = e => setTheme(e.target.value);
-  $("#apDn", m).onchange = e => setDensity(e.target.value);
-  $("#apAc", m).onchange = e => setAccent(e.target.value);
-  $("#apLn", m).onchange = e => { setLang(e.target.value); render() };
-};
 NODE.ACT.changePw = () => {
   const m = modal(html`<h3>${t("Change password")}</h3>
     <label class="f"><span>${t("Current password")}</span><input id="cp0" type="password" autocomplete="current-password"></label>
@@ -639,7 +620,7 @@ NODE.ACT.cmdp = async () => {
   if (!S.user || $(".cmdp")) return;
   const m = modal(html`<div class="cmdp-in"><input id="cq" placeholder="${t("Jump to page, device, IP or site…")}" autocomplete="off"><kbd style="font-family:var(--f-mono);font-size:11px;color:var(--mute)">ESC</kbd></div><div class="cmdp-list" id="cl"></div>`);
   m.classList.add("cmdp");
-  const pages = [];
+  const pages = [...NODE.cmdExtra()];
   NAV.filter(entryOk).forEach(n => {
     const tb = TABS[n[0]];
     if (tb) tb.filter(tabOk).forEach(([k, l]) => pages.push({ title: `${t(n[1])} › ${t(l)}`, sub: "#/" + k, href: "#/" + k, kw: (n[1] + " " + l + " " + k).toLowerCase() }));
@@ -648,22 +629,25 @@ NODE.ACT.cmdp = async () => {
   let devs = [];
   api("/devices").then(r => { devs = r || []; draw() }).catch(() => { });
   let sel = 0, cur = [];
+  const go = it => { m.remove(); it.run ? it.run() : location.hash = it.href };
   const draw = () => {
     const q = ($("#cq", m)?.value || "").trim().toLowerCase();
     const mp = pages.filter(p => !q || p.kw.includes(q) || p.title.toLowerCase().includes(q)).slice(0, 8);
+    const mb = !q ? [] : (S.sites || []).filter(x => x.toLowerCase().includes(q)).slice(0, 5).map(x => ({ title: x, sub: t("Branch"), run: () => { NODE.F.devices = { site: x }; location.hash = "#/devices"; if (parseHash().page === "devices") route() } }));
     const md = devs.filter(d => !q ? false : (d.name + " " + d.ip + " " + d.site + " " + (d.vendor || "")).toLowerCase().includes(q)).slice(0, 10)
       .map(d => ({ title: d.name, sub: `${d.ip} · ${d.site}`, href: "#/device/" + d.id, st: d.status }));
-    cur = [...mp, ...md]; sel = Math.min(sel, Math.max(0, cur.length - 1));
+    cur = [...mp, ...mb, ...md]; sel = Math.min(sel, Math.max(0, cur.length - 1));
     $("#cl", m).innerHTML = (mp.length ? html`<div class="cmdp-grp">${t("Pages")}</div>${mp.map((x, i) => html`<div class="cmdp-it ${i === sel ? "on" : ""}" data-ci="${i}"><span>${x.title}</span><span class="sub mono">${x.sub}</span></div>`)}`.s : "")
-      + (md.length ? html`<div class="cmdp-grp">${t("Devices")}</div>${md.map((x, i) => html`<div class="cmdp-it ${mp.length + i === sel ? "on" : ""}" data-ci="${mp.length + i}">${chip(x.st)}<span>${x.title}</span><span class="sub mono">${x.sub}</span></div>`)}`.s : "")
+      + (mb.length ? html`<div class="cmdp-grp">${t("Branches")}</div>${mb.map((x, i) => html`<div class="cmdp-it ${mp.length + i === sel ? "on" : ""}" data-ci="${mp.length + i}"><span>${x.title}</span><span class="sub">${x.sub}</span></div>`)}`.s : "")
+      + (md.length ? html`<div class="cmdp-grp">${t("Devices")}</div>${md.map((x, i) => html`<div class="cmdp-it ${mp.length + mb.length + i === sel ? "on" : ""}" data-ci="${mp.length + mb.length + i}">${chip(x.st)}<span>${x.title}</span><span class="sub mono">${x.sub}</span></div>`)}`.s : "")
       + (!cur.length ? html`<div class="empty">${t("No matches")}</div>`.s : "");
-    $$("[data-ci]", m).forEach(el => el.onclick = () => { const it = cur[+el.dataset.ci]; if (it) { m.remove(); location.hash = it.href } });
+    $$("[data-ci]", m).forEach(el => el.onclick = () => { const it = cur[+el.dataset.ci]; if (it) go(it) });
   };
   const qi = $("#cq", m); qi.focus(); qi.oninput = () => { sel = 0; draw() };
   qi.onkeydown = e => {
     if (e.key === "ArrowDown") { e.preventDefault(); sel = Math.min(cur.length - 1, sel + 1); draw() }
     else if (e.key === "ArrowUp") { e.preventDefault(); sel = Math.max(0, sel - 1); draw() }
-    else if (e.key === "Enter" && cur[sel]) { e.preventDefault(); const h = cur[sel].href; m.remove(); location.hash = h }
+    else if (e.key === "Enter" && cur[sel]) { e.preventDefault(); go(cur[sel]) }
   };
   draw();
 };
@@ -698,7 +682,7 @@ NODE.start = async function () {
   setLang(lsGet("node.lang.v2") || "en");
   try { S.boot = await api("/bootstrap") } catch { }
   if (!lsGet("node.lang.v2") && S.boot.default_lang) setLang(S.boot.default_lang);
-  setTheme(lsGet("node.theme") || S.boot.default_theme || "dark");
+  NODE.setSkin(parseHash().q.get("theme") || lsGet("node.skin") || S.boot.default_skin || "default", false);
   setDensity(lsGet("node.density") || S.boot.default_density || "normal");
   setAccent(lsGet("node.accent") || S.boot.default_accent || "blue", S.boot.custom_accent_hex);
   applyBranding();

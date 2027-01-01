@@ -449,7 +449,7 @@
         <div class="row" style="margin-bottom:14px">
           <div>
             <h3 style="margin:0">${t("Event Detail & Triage Analysis")}</h3>
-            <div class="sm mute mono">${ev.id ? `#${ev.id} · ` : ""}${new Date(ev.ts).toLocaleString()}</div>
+            <div class="sm mute mono">${ev.id ? `#${ev.id} · ` : ""}${new Date(ev.ts).toLocaleString([], { hour12: false })}</div>
           </div>
           <button type="button" class="btn sm right" data-act="closeModal">${ic("close")}</button>
         </div>
@@ -1187,8 +1187,8 @@
                       <div class="soc-tv-sev-grid">
                         <div class="soc-tv-sev-tile ${k.critical > 0 ? "is-crit" : ""}"><span><i style="background:var(--red)"></i>Crit</span><b>${num(k.critical)}</b></div>
                         <div class="soc-tv-sev-tile ${k.high > 0 ? "is-high" : ""}"><span><i style="background:var(--orange)"></i>High</span><b>${num(k.high)}</b></div>
-                        <div class="soc-tv-sev-tile"><span><i style="background:var(--amber)"></i>Med</span><b>${num(k.medium || 0)}</b></div>
-                        <div class="soc-tv-sev-tile"><span><i style="background:var(--cyan)"></i>Low</span><b>${num(k.low || 0)}</b></div>
+                        <div class="soc-tv-sev-tile"><span><i style="background:var(--amber)"></i>Med</span><b title="${num(k.medium || 0)}">${fmtCompact(k.medium || 0)}</b></div>
+                        <div class="soc-tv-sev-tile"><span><i style="background:var(--cyan)"></i>Low</span><b title="${num(k.low || 0)}">${fmtCompact(k.low || 0)}</b></div>
                       </div>
                     </div>
 
@@ -1296,13 +1296,8 @@
           <div class="soc-slide-bar" id="socSlideBar">
             <div class="soc-tv-hdr-l">
               <div class="soc-tv-brand">
-                <div class="soc-tv-brand-ic">
-                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--teal)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
-                </div>
-                <div>
-                  <div class="soc-tv-brand-nm">Panorama<b style="color:var(--teal)">SOC</b></div>
-                  <div class="soc-tv-brand-sub">TV WALLBOARD · 1080P</div>
-                </div>
+                <img class="fs-brand" src="${brandUrl("logo_dark", "/static/brand-dark.svg")}" alt="NODE">
+                <div class="soc-tv-brand-nm">${t("Security Operations")}</div>
               </div>
               <div class="soc-tv-vdiv"></div>
               <div class="soc-tv-ind mono">

@@ -992,9 +992,9 @@ NODE.pages.geomap = async v => {
     <section class="topo-site-card gmap-card" id="gmcard">
       <header class="topo-site-hd">
         <div class="topo-site-id">
-          <div class="topo-site-ico">${ic("map")}</div>
+          <img class="fs-brand" src="${brandUrl("logo_dark", "/static/brand-dark.svg")}" alt="NODE"><div class="topo-site-ico">${ic("map")}</div>
           <div>
-            <div class="row" style="gap:8px"><h3>Pelindo Multi Terminal</h3><span class="gmap-edit-badge" id="gmEditBadge" hidden>EDIT MODE</span></div>
+            <div class="row" style="gap:8px"><h3>${S.boot.org_name || t("Branch Map")}</h3><span class="gmap-edit-badge" id="gmEditBadge" hidden>EDIT MODE</span></div>
             <div class="topo-site-sub">${t("Branch monitoring & live outage links across Indonesia")}</div>
           </div>
         </div>

@@ -49,7 +49,7 @@ NODE.pages.reports = async v => {
       <div class="hd"><div><h1>${esc(r.title)}</h1><div class="meta">${esc(r.from)} → ${esc(r.to)} · ${esc(String(r.total))} ${esc(t("rows"))}${site ? " · " + esc(site) : ""}${r.total > r.rows.length ? " · " + esc(t("showing first")) + " " + r.rows.length : ""}</div></div>
         <div class="org"><img src="${esc(NODE.brandUrl("logo_light", "/static/logo-full.svg"))}" alt="">${S.boot?.org_name ? "<div>" + esc(S.boot.org_name) + "</div>" : ""}</div></div>
       <table><thead><tr>${r.columns.map(c => `<th>${head(c)}</th>`).join("")}</tr></thead><tbody>${r.rows.map(x => `<tr>${x.map(c => `<td>${E(c)}</td>`).join("")}</tr>`).join("")}</tbody></table>
-      <div class="foot">${esc(t("Generated"))} ${esc(new Date().toLocaleString())} · ${esc(S.user.username)} · ${esc(S.boot?.app_title || "NODE")}</div></body></html>`;
+      <div class="foot">${esc(t("Generated"))} ${esc(new Date().toLocaleString([], { hour12: false }))} · ${esc(S.user.username)} · ${esc(S.boot?.app_title || "NODE")}</div></body></html>`;
     const fr = document.createElement("iframe"); fr.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0"; fr.srcdoc = doc; document.body.append(fr);
     await new Promise(res => setTimeout(res, 600)); fr.contentWindow.focus(); fr.contentWindow.print(); setTimeout(() => fr.remove(), 60000);
   };

@@ -39,7 +39,7 @@ const _bwTip = e => {
   const near = arr => arr.reduce((q, p) => !q || Math.abs(p[0] - ms) < Math.abs(q[0] - ms) ? p : q, null), pa = near(d.a), pb = d.single ? null : near(d.b);
   if (!pa) return;
   let tip = $(".tip", c); if (!tip) { tip = document.createElement("div"); tip.className = "tip"; c.append(tip) }
-  tip.textContent = new Date(pa[0]).toLocaleString([], { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) + "  ·  " + (d.single ? m.fmt(pa[1]) : t("In") + " " + bps(pa[1]) + "   " + t("Out") + " " + bps(pb?.[1]));
+  tip.textContent = new Date(pa[0]).toLocaleString([], { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", hour12: false }) + "  ·  " + (d.single ? m.fmt(pa[1]) : t("In") + " " + bps(pa[1]) + "   " + t("Out") + " " + bps(pb?.[1]));
   tip.style.left = (e.clientX - r.left) + "px"; tip.style.top = (e.clientY - r.top) + "px";
 };
 document.addEventListener("pointermove", _bwTip);
@@ -86,7 +86,7 @@ const WID = {
   clients_online: { name: "Clients online", desc: "PCs, phones and cameras connected to the site network, counted from the core switch ARP table", w: 3, h: 4, site: 1, async draw(b, c) {
     const s = await api("/clients/summary");
     const row = c.site ? s.sites.find(x => x.site === c.site) : null, n = c.site ? (row ? row.clients : null) : s.total;
-    b.innerHTML = html`<div class="big1" data-go="clients" data-f="${JSON.stringify(c.site ? { site: c.site } : {})}"><b>${n ?? "-"}</b><span>${n == null ? t("No core switch or router with SNMP at this site answers yet") : t("clients online")}</span></div>`.s } },
+    b.innerHTML = html`<div class="big1" data-go="clients" data-f="${JSON.stringify(c.site ? { site: c.site } : {})}"><b>${n == null ? "-" : num(n)}</b><span>${n == null ? t("No core switch or router with SNMP at this site answers yet") : t("clients online")}</span></div>`.s } },
   site_map: { name: "Site map", desc: "Pelindo Multi Terminal Indonesia network map with live status & inter-site links", w: 12, h: 6, site: 1, async draw(b, c) {
     if (NODE.renderSiteMapWidget) await NODE.renderSiteMapWidget(b, c);
   } },
@@ -116,7 +116,7 @@ const WID = {
     const d = await api("/overview/duty");
     b.innerHTML = html`<div class="mute sm" style="margin-bottom:4px">ITOC</div><ul class="plist">${d.itoc.map(pplRow)}</ul><div class="mute sm" style="margin:10px 0 4px">IT Care</div><ul class="plist">${d.itcare.map(pplRow)}</ul>`.s } },
   insights: { name: "What needs attention", desc: "Findings of the analysis", w: 6, h: 0, site: 1, async draw(b, c) { const o = await c.ov(); b.innerHTML = o.insights.length ? o.insights.map(i => insightRow(i, true)).join("") : `<div class="empty">${esc(t("Nothing stands out"))}</div>` } },
-  events: { name: "Latest events", desc: "Status changes", w: 6, h: 0, site: 1, async draw(b, c) { const o = await c.ov(); b.innerHTML = o.last_events.length ? o.last_events.map(e => html`<div class="row sm" style="margin:5px 0"><span class="mono mute" style="min-width:104px">${new Date(e.ts).toLocaleString([], { month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit" })}</span><a href="#/device/${e.device_id}">${e.device}</a><span>${e.detail}</span></div>`).join("") : `<div class="empty">${esc(t("No data yet"))}</div>` } },
+  events: { name: "Latest events", desc: "Status changes", w: 6, h: 0, site: 1, async draw(b, c) { const o = await c.ov(); b.innerHTML = o.last_events.length ? o.last_events.map(e => html`<div class="row sm" style="margin:5px 0"><span class="mono mute" style="min-width:104px">${new Date(e.ts).toLocaleString([], { month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false })}</span><a href="#/device/${e.device_id}">${e.device}</a><span>${e.detail}</span></div>`).join("") : `<div class="empty">${esc(t("No data yet"))}</div>` } },
   by_type: { name: "Devices by type", desc: "Up and down per type", w: 6, h: 0, site: 1, async draw(b, c) { const o = await c.ov(); b.innerHTML = html`<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(120px,1fr))">${Object.keys(NODE.CATS).filter(k => o.categories[k]).map(k => { const x = o.categories[k]; return html`<div class="tile lnk ${x.down ? "bad" : "ok"}" data-go="devices" data-f="${JSON.stringify({ cat: k })}"><span class="k">${t("cat_" + k)}</span><span class="v">${x.up}<small class="mute" style="font-size:14px"> / ${x.total}</small></span></div>` })}</div>`.s } },
   top_cpu: { name: "Highest CPU", desc: "Devices that answer SNMP, busiest first", w: 6, h: 0, site: 1, async draw(b, c) { const o = await c.ov(); b.innerHTML = o.top_cpu.length ? o.top_cpu.map(d => html`<div class="row sm" style="margin:6px 0;flex-wrap:nowrap"><a href="#/device/${d.id}" style="min-width:150px;max-width:230px;overflow:hidden;text-overflow:ellipsis">${d.name}</a><div style="flex:1">${meter(d.v, 80, 92)}</div></div>`).join("") : `<div class="empty">${esc(t("No data yet"))}</div>` } },
   top_if: { name: "Busiest interfaces", desc: "Highest use against the committed bandwidth", w: 6, h: 0, site: 1, async draw(b, c) { const o = await c.ov(); b.innerHTML = o.top_if.length ? o.top_if.map(x => html`<div class="row sm" style="margin:6px 0;flex-wrap:nowrap"><a href="#/device/${x.device_id}" style="min-width:170px;max-width:240px;overflow:hidden;text-overflow:ellipsis">${x.device} · ${x.iface}</a><div style="flex:1">${meter(x.v, 80, 95)}</div></div>`).join("") : `<div class="empty">${esc(t("No data yet"))}</div>` } },
@@ -217,7 +217,7 @@ NODE.pages.overview = async v => {
     const crit = list.filter(a => a.severity === "critical").length;
     const br = (map?.sites || []).filter(s => s.devices > 0).sort((a, b) => b.down - a.down || b.degraded - a.degraded || a.name.localeCompare(b.name)), hit = br.filter(s => s.down || s.degraded);
     const kpi = (go, f, val, label, sub, cls = "") => html`<button ${raw(go ? `data-go="${go}" data-f='${esc(JSON.stringify(f || {}))}'` : "disabled")}><span class="mute sm">${label}</span><strong class="${cls}">${val}</strong><span class="mute sm">${sub}</span></button>`;
-    const head = down ? `${down} ${t(down === 1 ? "device is down" : "devices are down")}` + (hit.length ? ` ${t("in")} ${hit.length} ${t(hit.length === 1 ? "branch" : "branches")}` : "") : crit ? `${crit} ${t("critical alerts are open")}` : other ? `${other} ${t(other === 1 ? "device needs a look" : "devices need a look")}` : t("Everything is running normally");
+    const head = down ? `${down} ${t(down === 1 ? "device is down" : "devices are down")}` + (hit.length ? ` ${t("in")} ${hit.length} ${t(hit.length === 1 ? "branch" : "branches")}` : "") : crit ? `${crit} ${t(crit === 1 ? "critical alert is open" : "critical alerts are open")}` : other ? `${other} ${t(other === 1 ? "device needs a look" : "devices need a look")}` : t("Everything is running normally");
     const members = dy?.members || [], last = ho?.[0];
     const next = html`<div class="ovs-h ${down || crit ? "bad" : other ? "warn" : "good"}">${ic(down || crit ? "bell" : other ? "pulse" : "admin")}<h2>${head}</h2></div>
       <div class="strip">${kpi("devices", { status: down ? "down" : "" }, html`${up}<small> / ${total}</small>`, t("Devices online"), down || other ? [down ? down + " " + t("down") : "", other ? other + " " + t("with a problem") : ""].filter(Boolean).join(", ") : t("All online"), down ? "tx-bad" : "")}
@@ -228,11 +228,13 @@ NODE.pages.overview = async v => {
       <div class="ovs-two"><section class="card"><div class="hd"><h3>${t("Needs attention")}</h3>${list.length ? html`<button class="lnk right" data-go="alerts" data-f="{}">${t("All alerts")} (${list.length})</button>` : ""}</div>
           ${list.length ? list.slice(0, 5).map(a => html`<button class="lrow" data-go="alerts" data-f='${JSON.stringify({ id: a.id, show: 1 })}'><i class="sevd ${a.severity}"></i><span class="lt"><b>${a.title}</b><small>${[a.site, ago(a.opened_at), a.state === "ack" ? t("Acknowledged") + (a.ack_by ? " (" + a.ack_by + ")" : "") : t("Nobody has taken it yet")].filter(Boolean).join(" · ")}</small></span>${ic("next")}</button>`) : html`<p class="mute">${t("No open alerts.")}</p>`}</section>
         <section class="card"><div class="hd"><h3>${t("On duty now")}</h3>${menuOk("checks") ? html`<button class="lnk right" data-go="checks" data-f="{}">${t("Daily Checks")}</button>` : ""}${menuOk("handover") ? html`<button class="lnk ${menuOk("checks") ? "" : "right"}" data-go="handover" data-f="{}">${t("Handover")}</button>` : ""}</div>
-          <p><b>${dy?.kind === "eos" ? t("EOS at") + " " + dy.site : dy?.team || "-"}</b>${dy?.kind === "eos" ? "" : html` <span class="mute">${t("shift")} ${dy?.shift || "-"}</span>`}</p>
+          <p><b>${dy?.kind === "eos" ? t("EOS at") + " " + dy.site : dy?.team || "-"}</b>${dy?.kind === "eos" ? "" : html` <span class="mute">${t("shift")} ${NODE.shiftName(dy?.shift) || "-"}</span>`}</p>
           <p class="mute sm">${members.length ? members.slice(0, 6).map(m => m.name).join(", ") : t("No people are registered for this team yet.")}</p>
           ${last ? html`<div class="ovs-ho"><p class="mute sm">${t("Last handover")}, ${last.author}, ${ago(last.created_at)}</p><p>${last.summary}</p></div>` : ho ? html`<p class="mute sm ovs-ho">${t("No shift handover notes yet.")}</p>` : ""}</section></div>
       ${br.length ? html`<section class="card"><div class="hd"><h3>${t("Branches")}</h3><button class="lnk right" data-go="geomap" data-f='{"view":"table"}'>${t("Internet links")}</button></div><div class="brs">${br.map(s => { const c = s.down ? "bad" : s.degraded ? "warn" : "good"; return html`<button class="br ${c}" data-go="devices" data-f='${JSON.stringify({ site: s.name })}'><b>${s.name}</b><small>${s.down ? s.down + " " + t("down") : s.degraded ? s.degraded + " " + t("with a problem") : s.up + " " + t("online")}</small></button>` })}</div></section>` : ""}`.s;
-    if (box._last !== next) { const fo = box.contains(document.activeElement) ? $$("button", box).indexOf(document.activeElement) : -1; box.innerHTML = box._last = next; if (fo >= 0) $$("button", box)[fo]?.focus() }
+    const brs = () => { const g = $(".brs", box); if (!g) return; const n = g.children.length, most = Math.max(1, Math.floor((g.clientWidth + 8) / 146)); g.style.gridTemplateColumns = innerWidth < 700 ? "" : `repeat(${n > most ? Math.ceil(n / Math.ceil(n / most)) : most},minmax(0,1fr))` };  // full rows instead of a short last one
+    box._ro ||= new ResizeObserver(() => box._brs?.()); box._brs = brs; box._ro.observe(box);
+    if (box._last !== next) { const fo = box.contains(document.activeElement) ? $$("button", box).indexOf(document.activeElement) : -1; box.innerHTML = box._last = next; brs(); if (fo >= 0) $$("button", box)[fo]?.focus() }
   };
   const showUndoToast = (removedIdx, removedWidget) => {
     const d = document.createElement("div");
@@ -298,7 +300,8 @@ NODE.pages.overview = async v => {
   };
   const saveSlides = arr => { try { localStorage.setItem("node.ov.slides", JSON.stringify(arr)) } catch { } };
 
-  const openSlideMode = () => {
+  const openSlideMode = NODE.openSlides = () => {
+    if (document.body.classList.contains("ov-slide-open")) return;
     let slides = loadSlides(), slEdit = false, slDraft = null;
     let idx = 0, playing = true, durS = +(localStorage.getItem("node.ov.slideDur") || 30), elapsedMs = 0, closed = false;
     const activeSlides = () => slEdit ? slDraft : slides;
@@ -307,10 +310,7 @@ NODE.pages.overview = async v => {
     root.innerHTML = `<div class="ov-slide-stage" id="ovStage">
       <header class="ov-slide-hd">
         <div class="ov-slide-brand">
-          <span class="ov-slide-dot" aria-hidden="true"></span>
-          ${ic("tv").s}
-          <b>${esc(t("TV Mode"))}</b>
-          <span class="ov-slide-sep">·</span>
+          <img class="fs-brand" src="${document.documentElement.dataset.theme === "light" ? brandUrl("logo_light", "/static/brand-light.svg") : brandUrl("logo_dark", "/static/brand-dark.svg")}" alt="NODE">
           <span id="ovSlTitle"></span>
           <span class="ov-ctx-chip" id="ovSlCtx">${esc(S.site || t("All Sites"))} · ${esc(rngLabel())}</span>
         </div>
@@ -704,7 +704,7 @@ Object.assign(NODE.ID, { "Up 99% or more": "Aktif 99% atau lebih", "below 95%": 
   "Copy phone": "Salin nomor", "Exit": "Keluar", "Slide duration": "Durasi slide", "Search widgets: traffic, cpu, map, alerts…": "Cari widget: traffic, cpu, map, alerts…",
   "No matching widgets": "Tidak ada widget yang cocok", "removed": "dihapus", "View Down Devices": "Lihat Perangkat Down", "Investigate Alerts": "Investigasi Alert" });
 Object.assign(NODE.ID, {
-  "device is down": "perangkat mati", "devices are down": "perangkat mati", "in": "di", "branch": "cabang", "branches": "cabang", "critical alerts are open": "alert kritis masih terbuka", "device needs a look": "perangkat perlu dicek", "devices need a look": "perangkat perlu dicek", "Everything is running normally": "Semua berjalan normal",
+  "device is down": "perangkat mati", "devices are down": "perangkat mati", "in": "di", "branch": "cabang", "branches": "cabang", "critical alert is open": "alert kritis masih terbuka", "critical alerts are open": "alert kritis masih terbuka", "device needs a look": "perangkat perlu dicek", "devices need a look": "perangkat perlu dicek", "Everything is running normally": "Semua berjalan normal",
   "down": "mati", "with a problem": "bermasalah", "All online": "Semua aktif", "critical": "kritis", "None critical": "Tidak ada yang kritis", "Branches normal": "Cabang normal", "All normal": "Semua normal", "Interfaces up": "Interface aktif", "Availability": "Ketersediaan", "Last 24 hours": "24 jam terakhir", "Health score": "Skor kesehatan", "findings": "temuan",
   "Needs attention": "Perlu perhatian", "Nobody has taken it yet": "Belum ada yang menangani", "No open alerts.": "Tidak ada alert terbuka.", "On duty now": "Bertugas sekarang", "EOS at": "EOS di", "shift": "shift", "No people are registered for this team yet.": "Belum ada personel terdaftar untuk tim ini.", "Last handover": "Serah terima terakhir", "Branches": "Cabang", "Internet links": "Link internet", "online": "aktif",
 });

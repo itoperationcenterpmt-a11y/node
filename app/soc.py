@@ -774,12 +774,14 @@ WARM_S = 600
 
 
 def _warm():
+    from . import siem  # it imports this module
     while True:
         try:
             if db.q1("SELECT 1 FROM soc_events LIMIT 1"):
                 _dashboard(24, "", "")
+            siem.summary_of(24, "")
         except Exception as e:
-            config.log.warning("SOC dashboard could not be prepared: %s", e)
+            config.log.warning("security figures could not be prepared: %s", e)
         time.sleep(WARM_S)
 
 
@@ -1040,6 +1042,8 @@ def _soc_dashboard_compute(hours: int, site: str, host: str, zone: str, action: 
             }
             for r in top_fws
         ],
+        "firewalls": [{"observer": r["observer"], "branch": obs_to_site.get(r["observer"].lower(), ""), "n": r["total"], "crit": r["critical"], "high": r["high"], "denied": r["denied"], "through": r["allowed_crit_high"]}
+                      for r in sorted((r for r in by_set.get(30, []) if r["observer"]), key=lambda r: (-r["critical"], -r["total"]))],
         "trends": trends,
         "top_apps": top_apps,
         "url_categories": url_cats,
@@ -2237,12 +2241,10 @@ def soc_firewalls(hours: int = 24, u=R):
         FROM devices
         WHERE enabled AND (role IN ('firewall','edge') OR lower(vendor) LIKE '%%palo%%' OR lower(model) LIKE '%%panorama%%')
         ORDER BY site, name""")
-    rep_rows = db.q("""SELECT observer, count(*) AS events_n,
-            count(*) FILTER (WHERE severity IN ('critical','high')) AS hi_n,
-            max(ts) AS last_seen
-        FROM soc_events
-        WHERE ts >= now() - (%s * interval '1 hour') AND observer <> ''
-        GROUP BY observer ORDER BY events_n DESC""", (hours,))
+    # the counts come from the dashboard's scan (kept and refreshed in the background); only the last log line of each firewall is looked up
+    counted = _dashboard(hours, "", "")["firewalls"]
+    last = {r["o"]: r["ts"] for r in db.q("SELECT o, (SELECT max(ts) FROM soc_events WHERE observer = o) ts FROM unnest(%s::text[]) o", ([r["observer"] for r in counted],))} if counted else {}
+    rep_rows = [{"observer": r["observer"], "events_n": r["n"], "hi_n": r["crit"] + r["high"], "last_seen": last.get(r["observer"])} for r in counted]
     own, obs = security.site_of(u), own_observers(u, hours)
     if own:
         inv, rep_rows = [d for d in inv if d["site"] == own], [r for r in rep_rows if r["observer"] in obs]

@@ -573,6 +573,10 @@ NODE.pages.admin = async (v, r) => {
           </div>
         </div>
         <form id="apf" class="grid g2">
+          <div class="card" style="grid-column:1/-1">
+            <div class="hd"><h3>${t("Default theme")}</h3><span class="mute sm">${t("For everyone who has not chosen one. Each person can change it under their name.")}</span></div>
+            ${NODE.skinCards(s.default_skin || "default", "ds")}<input type="hidden" name="default_skin" id="inSk" value="${s.default_skin || "default"}">
+          </div>
           <div class="card">
             <div class="hd"><h3>${t("Brand Identity & Login Screen")}</h3></div>
             <label class="f"><span>${t("Application Title (Browser Tab)")}</span><input name="app_title" value="${s.app_title || "NODE"}" placeholder="NODE"></label>
@@ -584,7 +588,7 @@ NODE.pages.admin = async (v, r) => {
             </select></label>
           </div>
           <div class="card">
-            <div class="hd"><h3>${t("Theme, Color & Layout")}</h3></div>
+            <div class="hd"><h3>${t("Color & Layout of the Default theme")}</h3></div>
             <div class="f"><span>${t("Default Color Mode")}</span>
               <div class="th-cards" id="thPick">
                 <button type="button" class="th-card ${curTheme === "dark" ? "on" : ""}" data-th="dark"><div class="th-mini dk"><i></i></div>Dark</button>
@@ -653,6 +657,7 @@ NODE.pages.admin = async (v, r) => {
           toast(t("Reset to default"));
         } catch (er) { fail(er) }
       });
+      $$("[data-ds]", el).forEach(b => b.onclick = () => { $("#inSk", el).value = b.dataset.ds; $$("[data-ds]", el).forEach(x => x.setAttribute("aria-checked", x === b)) });
       $$("[data-th]", el).forEach(b => b.onclick = () => {
         curTheme = b.dataset.th; $("#inTh", el).value = curTheme;
         $$("[data-th]", el).forEach(x => x.classList.toggle("on", x === b));
@@ -677,10 +682,11 @@ NODE.pages.admin = async (v, r) => {
         try {
           await api("/admin/settings", { method: "PUT", body });
           S.boot = await api("/bootstrap");
-          NODE.setTheme(body.default_theme);
+          if (!lsGet("node.skin")) NODE.setSkin(body.default_skin, false);
+          if (S.skin === "default") NODE.setTheme(body.default_theme);
           NODE.setDensity(body.default_density);
           NODE.setAccent(body.default_accent, body.custom_accent_hex);
-          NODE.applyBranding();
+          NODE.render();
           toast(t("Appearance saved"));
         } catch (er) { fail(er) }
       };
@@ -722,7 +728,7 @@ NODE.pages.admin = async (v, r) => {
       $("#cf", el).onsubmit = async e => { e.preventDefault(); const f = Object.fromEntries(new FormData(e.target)), { name, kind, ...data } = f; Object.keys(data).forEach(k => data[k] === "" && delete data[k]); try { await post("/admin/credentials", { name, kind, data }); toast(t("Saved")); open("creds") } catch (er) { fail(er) } };
     },
     async settings(el) {
-      const s = await api("/admin/settings"), sel = { default_lang: ["en", "id"], notify_lang: ["en", "id"], default_theme: ["system", "dark", "light"], default_density: ["compact", "normal", "comfortable"], default_accent: ["blue", "teal", "indigo", "emerald", "amber", "custom"], sidebar_style: ["dark", "oled", "match"], ui_radius: ["6", "10", "14"], sla_report_schedule: ["off", "weekly", "monthly"], ticket_auto: ["off", "critical"], auto_diag_on_alert: ["false", "true"], port_change_alerts: ["true", "false"], oidc_enabled: ["false", "true"], oidc_default_role: ["viewer", "operator"], chatops_enabled: ["false", "true"] };
+      const s = await api("/admin/settings"), sel = { default_lang: ["en", "id"], notify_lang: ["en", "id"], default_theme: ["system", "dark", "light"], default_skin: NODE.SKINS.map(x => x.k), default_density: ["compact", "normal", "comfortable"], default_accent: ["blue", "teal", "indigo", "emerald", "amber", "custom"], sidebar_style: ["dark", "oled", "match"], ui_radius: ["6", "10", "14"], sla_report_schedule: ["off", "weekly", "monthly"], ticket_auto: ["off", "critical"], auto_diag_on_alert: ["false", "true"], port_change_alerts: ["true", "false"], oidc_enabled: ["false", "true"], oidc_default_role: ["viewer", "operator"], chatops_enabled: ["false", "true"] };
       el.innerHTML = html`<form id="sf" class="card"><div class="grid g3">${Object.entries(s).filter(([k]) => k !== "sla_last_sent").map(([k, x]) => sel[k] ? html`<label class="f"><span>${k.replace(/_/g, " ")}</span><select name="${k}" style="width:100%">${sel[k].map(o => html`<option ${o == x ? "selected" : ""}>${o}</option>`)}</select></label>` : F(k, k.replace(/_/g, " "), x, typeof x === "number" ? "number" : "text"))}</div><button class="btn pri">${t("Save")}</button></form>`.s;
       $("#sf", el).onsubmit = async e => { e.preventDefault(); const b = Object.fromEntries(new FormData(e.target)); try { await api("/admin/settings", { method: "PUT", body: b }); toast(t("Saved")); S.boot = await api("/bootstrap"); NODE.applyBranding() } catch (er) { fail(er) } };
     },
