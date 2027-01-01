@@ -142,3 +142,11 @@ def test_pages_pick_single_vpn_and_serious_logs_from_the_small_copy():
         assert "'globalprotect'" not in x and "severity='critical'" not in x and "severity='high'" not in x, x
     cols = re.search(r"CREATE TABLE IF NOT EXISTS soc_pick \((.*?)\);", (APP / "schema.sql").read_text(encoding="utf-8"), re.S)[1]
     assert all(re.search(rf"\b{c} (text|int|bigint|timestamptz)", cols) for c in logroll.PICK.split(", "))
+
+
+def test_event_groups_read_the_log_once():
+    """Grouping read the newest events twice and sorted their texts on disk; a large server never answered."""
+    src = open("app/siem.py", encoding="utf-8").read()
+    body = src[src.index("def _groups("):src.index('@router.get("/siem/summary")')]
+    assert body.count("FROM events e") == 1 and "array_agg" not in body
+    assert "GROUP_CAP + 1" in body and '"seen"' in body

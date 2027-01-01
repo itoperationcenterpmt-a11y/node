@@ -495,20 +495,27 @@ def groups(q: str = "", regex: bool = False, sev: int | None = None, device_id: 
             raise HTTPException(400, f"Invalid regular expression: {e}")
     where, a = _filter(u, q, regex, sev, device_id, src, source, max(1, min(hours, 24 * 90)), date_from, date_to)
     key = ("siem.groups", q, regex, sev, device_id, src, source, hours, date_from, date_to, site_of(u))
-    return cache.swr(key, cache.window_ttl(hours) * 2, lambda: _groups(where, a))
+    def compute():
+        with db.slow(90):
+            return _groups(where, a)
+    return cache.swr(key, cache.window_ttl(hours) * 2, compute, max_stale=3600)
 
 
-GROUP_CAP = 300_000  # folding rewrites every message text, so a long window is grouped over its newest events only
+GROUP_CAP = 100_000  # folding rewrites every message text, so a long window is grouped over its newest events only
 
 
 def _groups(where, a):
+    """One pass over the newest events. Only numbers and ids are kept while grouping, so nothing large is sorted on disk; the sample text is fetched for the lines shown."""
     try:
-        rows = db.q(f"""SELECT count(*) n, min(e.severity) worst, min(e.ts) first, max(e.ts) last, e.source, e.app, count(DISTINCT coalesce(d.name, nullif(e.host,''), e.src_ip)) sources,
-                        (array_agg(coalesce(d.name, nullif(e.host,''), e.src_ip) ORDER BY e.ts DESC))[1] top_source, (array_agg(e.device_id ORDER BY e.ts DESC))[1] device_id, (array_agg(e.message ORDER BY e.ts DESC))[1] sample
-                        FROM (SELECT e.* FROM events e LEFT JOIN devices d ON d.id=e.device_id WHERE {where} ORDER BY e.ts DESC LIMIT {GROUP_CAP}) e LEFT JOIN devices d ON d.id=e.device_id
-                        GROUP BY e.source, e.app, regexp_replace(e.message, '[0-9]+', '#', 'g') ORDER BY min(e.severity) <= 3 DESC, n DESC LIMIT 100""", a)
-        capped = db.q1(f"SELECT count(*) n FROM (SELECT 1 FROM events e LEFT JOIN devices d ON d.id=e.device_id WHERE {where} LIMIT {GROUP_CAP + 1}) x", a)["n"] > GROUP_CAP
-        return [{**r, "capped": GROUP_CAP if capped else 0} for r in rows]
+        rows = db.q(f"""WITH w AS MATERIALIZED (SELECT e.id, e.ts, e.severity, e.source, e.app, coalesce(d.name, nullif(e.host,''), e.src_ip) src, md5(regexp_replace(e.message, '[0-9]+', '#', 'g'))::uuid k
+                            FROM events e LEFT JOIN devices d ON d.id=e.device_id WHERE {where} ORDER BY e.ts DESC LIMIT {GROUP_CAP + 1}),
+                        s AS (SELECT source, app, k, src, count(*) n, min(severity) worst, min(ts) first, max(ts) last, max(ARRAY[extract(epoch FROM ts)::numeric, id]) newest FROM w GROUP BY 1, 2, 3, 4),
+                        g AS (SELECT source, app, k, sum(n)::bigint n, min(worst) worst, min(first) first, max(last) last, count(src) sources, max(newest) newest, (SELECT sum(n) FROM s) seen
+                              FROM s GROUP BY 1, 2, 3 ORDER BY min(worst) <= 3 DESC, 4 DESC, max(last) DESC LIMIT 100)
+                        SELECT g.n, g.worst, g.first, g.last, g.source, g.app, g.sources, g.seen, coalesce(d.name, nullif(e.host,''), e.src_ip) top_source, e.device_id, e.message sample
+                        FROM g JOIN events e ON e.id=g.newest[2]::bigint LEFT JOIN devices d ON d.id=e.device_id
+                        ORDER BY g.worst <= 3 DESC, g.n DESC, g.last DESC""", a)
+        return [{**r, "capped": GROUP_CAP if r["seen"] > GROUP_CAP else 0} for r in rows]
     except Exception as e:
         raise HTTPException(400, f"Search rejected: {str(e)[:120]}")
 

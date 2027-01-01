@@ -2,6 +2,10 @@
 
 Every change to NODE is listed here. Changes made inside a running system (devices, IPAM, roster, users, settings, scans, remote sessions) are recorded in Admin > Audit log.
 
+## 2.10.3
+
+- **Event Logs, tampilan grup** tidak lagi gagal setelah 30 detik di server dengan jutaan log. Log dibaca satu kali, bukan dua kali, dan tidak lagi diurutkan di disk. Kalau log yang cocok sangat banyak, grup mencakup 100.000 log terbaru (sebelumnya 300.000), dan halamannya menuliskan itu.
+
 ## 2.10.2
 
 - **SOC Monitoring dan Threat Analyst** tetap cepat di server dengan disk lambat. Log serius, log VPN, dan sign-in yang gagal kini punya salinan kecil sendiri. Sebelumnya baris-baris itu dicari satu per satu di tabel puluhan GB, dan di server besar halamannya gagal setelah dua sampai tiga menit.
