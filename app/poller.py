@@ -332,8 +332,10 @@ def analyze_open():
             sup = head
         elif head:  # this one speaks for all of them
             sites = sorted({d["site"] for d in who[head]})
-            an = {**an, "cause": i18n.item("cause.shared_net", n=len(sites)) if why == "net" else i18n.item("cause.shared_site", n=len(who[head]), site=sites[0]), "confidence": .8,
-                  "actions": [i18n.item("act.check_node_path")] if why == "net" else [i18n.item("act.check_isp", site=sites[0])] + [x for x in an.get("actions", []) if x["code"] != "act.check_isp"],
+            isp = topology.is_isp(at[a["device_id"]])
+            own = [x for x in an.get("actions", []) if x["code"] not in ("act.check_isp", "act.open_isp_ticket")] or [i18n.item("act.check_power", site=sites[0])]
+            an = {**an, "cause": i18n.item("cause.shared_net", n=len(sites)) if why == "net" else i18n.item("cause.shared_isp" if isp else "cause.shared_site", n=len(who[head]), site=sites[0]), "confidence": .8,
+                  "actions": [i18n.item("act.check_node_path")] if why == "net" else [i18n.item("act.check_isp", site=sites[0])] if isp else own,
                   "impact": {"devices": len(who[head]), "names": [d["name"] for d in who[head]], "sites": sites}}
         db.ex("UPDATE alerts SET analysis=%s, suppressed_by=%s WHERE id=%s", (db.J(an), sup, a["id"]))
     return [a["id"] for a, _, _ in out]

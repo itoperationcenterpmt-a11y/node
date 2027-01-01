@@ -1,9 +1,18 @@
 """Graph helpers over the links table: roots, tree depth, single points of failure, blast radius."""
+import re
 from collections import deque
 from . import db, settings
 
 
 LINK_TYPES = ("data", "mgmt", "uplink", "sdwan", "backup")
+
+
+ISP = re.compile(r"(^|[-_ ])ISP([-_ ]|$)", re.I)
+
+
+def is_isp(d) -> bool:
+    """Only what carries the ISP label belongs to a provider. Everything else is checked by the own technical team."""
+    return d.get("role") == "interchange" or bool(ISP.search(d.get("name") or ""))
 
 
 def normalize_link(a_dev: int, b_dev: int, a_port: str = "", b_port: str = "", link_type: str = "data", label: str = ""):

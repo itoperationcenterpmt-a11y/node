@@ -174,10 +174,11 @@ def test_oidc_pkce_and_jwt_payload_decode():
     assert sso._decode_jwt_payload(f"eyJhbGciOiJub25lIn0.{seg}.sig") == payload
 
 
-def test_chatops_help_and_config_drift_count():
-    from app import chatops, configure
+def test_chatops_help_and_config_drift_count(monkeypatch):
+    from app import chatops, configure, deliver
+    monkeypatch.setattr(deliver, "ctx", lambda: {"lang": "en", "tz": 7.0, "url": "", "company": ""})
     res = chatops.execute_command("/help", actor="test")
-    assert "/status" in res and "/alerts" in res and "/trace" in res
+    assert "/status" in res and "/alerts" in res and "/find" in res and "*" not in res
     assert configure.drift_lines_count("hostname sw1\nvlan 10\n", "hostname sw1\nvlan 20\n") == 2
     assert configure.drift_lines_count("hostname sw1\n", "hostname sw1\n") == 0
 

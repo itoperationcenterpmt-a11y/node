@@ -1723,8 +1723,8 @@ def _analyze_l2_rules(ev: dict, ctx: dict) -> dict:
         steps.append(f"Perketat Security Policy App-ID / URL Filtering pada rule '{rule or 'terkait'}' agar '{app or url_cat or 'aplikasi ini'}' berstatus Deny/Block-URL.")
         steps.append(f"Konfirmasi aktivitas host ({src_ip_v}) ke pemilik aset dan cek potensi bypass proxy/VPN lainnya.")
     elif is_infra_down:
-        steps.append(f"Periksa status interface/ISP dan tunnel SD-WAN pada {ev.get('observer') or 'firewall'} melalui menu Topologi / Perangkat NODE.")
-        steps.append("Jika terjadi flapping berulang, eskalasi tiket ke tim NOC / provider ISP terkait.")
+        steps.append(f"Periksa status interface dan tunnel SD-WAN pada {ev.get('observer') or 'firewall'} melalui menu Topologi / Perangkat NODE.")
+        steps.append("Jika terjadi flapping berulang, eskalasi ke tim teknis internal.")
     elif is_config:
         steps.append(f"Validasi perubahan konfigurasi oleh '{ev.get('username') or 'admin'}' terhadap tiket Change Request resmi.")
         steps.append("Jika sesuai tiket perubahan yang disetujui, tutup alert sebagai operasional normal (False Positive).")

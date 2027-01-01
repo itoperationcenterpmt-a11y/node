@@ -1,6 +1,6 @@
 import json, smtplib, traceback, urllib.parse, urllib.request
 from email.message import EmailMessage
-from . import config, db, deliver, netutil, notifytext, security, settings
+from . import config, db, deliver, netutil, notifytext, security, settings, topology
 from .i18n import render
 
 RANK = {"info": 1, "warning": 2, "critical": 3}
@@ -85,15 +85,17 @@ def _send(ch: dict, p: dict):
 
 def facts(a: dict, dev_name: str, extra: dict | None = None) -> dict:
     """What a message needs to know about one alert, as plain values."""
-    d = db.q1("SELECT ip,site,role FROM devices WHERE id=%s", (a["device_id"],)) if a.get("device_id") else None
+    d = db.q1("SELECT name,ip,site,role FROM devices WHERE id=%s", (a["device_id"],)) if a.get("device_id") else None
     an, x, d = a.get("analysis") or {}, extra or {}, d or {}
+    if d and topology.is_isp(d):
+        d["role"] = "interchange"
     usual = before = None
     if a.get("device_id") and a["kind"] == "high_latency":  # what is normal for this link, from the days before
         usual = db.q1("SELECT percentile_cont(.5) WITHIN GROUP (ORDER BY ping_ms) v FROM avail_daily WHERE device_id=%s AND ping_ms IS NOT NULL AND day BETWEEN current_date-15 AND current_date-1", (a["device_id"],))["v"]
     if a.get("device_id") and a["kind"] == "device_down":  # the trouble that led to it
         before = [{"kind": r["kind"], "value": r["value"], "at": r["at"].isoformat()} for r in db.q("""SELECT DISTINCT ON (kind) kind, value, coalesce(last_opened,opened_at) at FROM alerts WHERE device_id=%s AND kind IN ('high_latency','packet_loss') AND coalesce(last_opened,opened_at) < %s
                    AND (state<>'resolved' OR resolved_at > now() - interval '30 minutes') ORDER BY kind, id DESC""", (a["device_id"], a.get("last_opened") or a["opened_at"]))]
-    shared = {"cause.shared_net": "net", "cause.shared_site": "site"}.get((an.get("cause") or {}).get("code"), "")
+    shared = {"cause.shared_net": "net", "cause.shared_site": "site", "cause.shared_isp": "site"}.get((an.get("cause") or {}).get("code"), "")
     hit, duty_ = an.get("impact") or {}, x.get("on_duty") or {}
     iso = lambda t: t.isoformat() if t else None
     return {"id": a["id"], "code": a.get("code") or "", "kind": a["kind"], "type": notifytext.type_of(a["kind"], d.get("role", "")), "sev": a["severity"], "title": a["title"], "dev": dev_name or "", "ip": d.get("ip") or "", "site": d.get("site") or "",

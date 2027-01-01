@@ -692,7 +692,7 @@ NODE.pages.admin = async (v, r) => {
         const e = cur;
         el.innerHTML = html`<p class="mute sm">${t("A role sets the permission level (viewer, operator, admin), the menus a user sees, and whether the user is limited to one site. Each user has one role. Menus hide pages in the interface; the level decides what the user may change.")}</p>
           <div class="bar"><button class="btn pri" data-r="">${ic("plus")}${t("New role")}</button></div>
-          <div class="tw"><table><thead><tr><th>${t("Role")}</th><th>${t("Level")}</th><th class="hide-sm">${t("Menus")}</th><th>${t("Scope")}</th><th>${t("Users")}</th><th></th></tr></thead><tbody>${rows.map(r => html`<tr><td><b>${r.label}</b><div class="mute sm">${r.key} · ${r.description}</div></td><td>${r.base}</td><td class="hide-sm sm">${r.menus.includes("*") ? t("All") : r.menus.map(mlabel).join(", ")}</td><td>${r.scope === "own" ? t("Own site") : t("All sites")}</td><td>${r.users}</td><td class="nowrap"><button class="btn sm" data-r="${r.key}">${t("Edit")}</button>${r.key === "admin" ? "" : html`<button class="btn sm dng" data-rd="${r.key}">${t("Delete")}</button>`}</td></tr>`)}</tbody></table></div>
+          <div class="tw"><table><thead><tr><th>${t("Role")}</th><th>${t("Level")}</th><th class="hide-sm">${t("Menus")}</th><th>${t("Scope")}</th><th>${t("Users")}</th><th></th></tr></thead><tbody>${rows.map(r => html`<tr><td style="white-space:normal;min-width:200px"><b>${r.label}</b><div class="mute sm">${r.key} · ${r.description}</div></td><td>${r.base}</td><td class="hide-sm sm" style="white-space:normal;min-width:320px">${r.menus.includes("*") ? t("All") : r.menus.map(mlabel).join(", ")}</td><td>${r.scope === "own" ? t("Own site") : t("All sites")}</td><td>${r.users}</td><td class="nowrap"><button class="btn sm" data-r="${r.key}">${t("Edit")}</button>${r.key === "admin" ? "" : html`<button class="btn sm dng" data-rd="${r.key}">${t("Delete")}</button>`}</td></tr>`)}</tbody></table></div>
           ${e ? html`<form id="rf" class="card" style="margin-top:14px"><div class="hd"><h3>${e.key ? t("Edit role") : t("New role")}</h3></div><div class="grid g3">${F("key", t("Key") + " (a-z, 0-9, _)", e.key || "")}${F("label", t("Name"), e.label || "")}${F("description", t("Description"), e.description || "")}
             <label class="f"><span>${t("Level")}</span><select name="base" style="width:100%">${["viewer", "operator", "admin"].map(b => html`<option ${b === (e.base || "viewer") ? "selected" : ""}>${b}</option>`)}</select></label>
             <label class="f"><span>${t("Scope")}</span><select name="scope" style="width:100%"><option value="all" ${e.scope !== "own" ? "selected" : ""}>${t("All sites")}</option><option value="own" ${e.scope === "own" ? "selected" : ""}>${t("Own site (set on the user)")}</option></select></label></div>
@@ -774,7 +774,7 @@ NODE.pages.admin = async (v, r) => {
             <div class="card">
               <form id="cof">
                 <div class="hd"><h3>${t("Interactive ChatOps (Telegram Bot)")}</h3>${chip(String(s.chatops_enabled) === "true" ? "up" : "unknown", String(s.chatops_enabled) === "true" ? "Active" : "Off")}</div>
-                <p class="mute sm" style="margin:0 0 10px">${t("Run /status, /alerts, /ack <id>, /trace <ip|mac>, and /sla directly from Telegram or the console below.")}</p>
+                <p class="mute sm" style="margin:0 0 10px">${t("Set up the bot and choose per chat what it may ask in Administration, Notifications. Chats listed here may use every command for every location.")}</p>
                 <div class="grid g2">
                   <label class="f"><span>${t("Enable Telegram Bot")}</span><select name="chatops_enabled" style="width:100%"><option value="false" ${String(s.chatops_enabled) !== "true" ? "selected" : ""}>Off</option><option value="true" ${String(s.chatops_enabled) === "true" ? "selected" : ""}>Enabled</option></select></label>
                   ${F("telegram_bot_token", t("Bot Token (encrypted)"), s.telegram_bot_token || "", "password")}
@@ -785,9 +785,9 @@ NODE.pages.admin = async (v, r) => {
               <div style="border-top:1px solid var(--line);margin-top:14px;padding-top:12px">
                 <div class="hd"><h4>${t("ChatOps Command Console")}</h4></div>
                 <div class="row sm" style="margin-bottom:8px;flex-wrap:wrap">
-                  ${["/status", "/alerts", "/sla 7", "/help"].map(c => html`<button type="button" class="btn sm" data-cq="${c}">${c}</button>`)}
+                  ${["/status", "/alerts", "/isp", "/duty", "/sla 7", "/report shift", "/help"].map(c => html`<button type="button" class="btn sm" data-cq="${c}">${c}</button>`)}
                 </div>
-                <form id="cqf" class="row"><input id="cqi" class="mono" placeholder="/status or /trace 10.0.0.1" value="/status" style="flex:1"><button class="btn pri sm">${t("Run")}</button></form>
+                <form id="cqf" class="row"><input id="cqi" class="mono" placeholder="/status or /find 10.0.0.1" value="/status" style="flex:1"><button class="btn pri sm">${t("Run")}</button></form>
                 <pre class="out" id="cqo" style="margin-top:8px;min-height:90px;max-height:220px;overflow:auto">${t("Click a command or type one above to test ChatOps.")}</pre>
               </div>
             </div>

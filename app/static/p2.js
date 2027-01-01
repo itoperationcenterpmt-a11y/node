@@ -410,7 +410,7 @@ NODE.pages.topology = async (v, r) => {
       </div>
       <div class="row" style="margin-top:12px">
         <a class="btn sm" href="#/device/${s.id}">${t("Open")}</a>
-        ${canEdit ? html`<a class="btn sm" href="#/ssh/${s.id}">SSH</a><a class="btn sm" href="#/remote?device=${s.id}">${t("Tools")}</a>` : ""}
+        ${canEdit && menuOk("ssh") ? html`<a class="btn sm" href="#/ssh/${s.id}">SSH</a>` : ""}${canEdit && menuOk("remote") ? html`<a class="btn sm" href="#/remote?device=${s.id}">${t("Tools")}</a>` : ""}
       </div>
       <div class="row" style="margin:14px 0 6px;justify-content:space-between">
         <h4 class="mute sm" style="margin:0">${t("Connection flows")} (${nLinks.length})</h4>

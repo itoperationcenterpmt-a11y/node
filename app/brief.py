@@ -1,6 +1,6 @@
 """The short reports sent to chat and email: shift, daily, weekly, monthly. Figures come from the same places as the pages of NODE; the words are made in notifytext.report."""
 import datetime as dt
-from . import db, deliver, duty, monthly, notifytext as T, reports, rollup, settings
+from . import db, deliver, duty, monthly, notifytext as T, reports, rollup, settings, topology
 
 W = {
     "id": {"shift": "Laporan Shift Jaringan", "daily": "Laporan Harian Jaringan", "weekly": "Laporan Mingguan Jaringan", "monthly": "Laporan Bulanan Jaringan", "sum": "Ringkasan", "team": "Tim", "next": "Berikutnya", "loc": "Lokasi", "all": "Semua cabang",
@@ -8,14 +8,14 @@ W = {
            "online": "Perangkat online", "avail": "Ketersediaan", "target": "target {v}%", "isp": "Ketersediaan link ISP", "cuts": "Gangguan", "times": "{n} kali", "total": "total {t}", "none": "Tidak ada", "alerts": "Alert baru", "crit": "{n} kritis", "open": "Alert masih terbuka", "unack": "{n} kritis belum ditanggapi",
            "s_down": "Masih down", "s_long": "Gangguan terlama", "s_sites": "Cabang di bawah target", "s_links": "Link terpadat", "s_again": "Paling sering terganggu", "s_sec": "Keamanan", "s_prot": "Backup dan perubahan", "s_todo": "Perlu ditindaklanjuti", "s_note": "Catatan serah terima", "since": "sejak", "going": "belum pulih",
            "more": "{n} lagi", "normal": "{v}% beban normal, puncak {p}%", "vpn": "Login VPN gagal: {n}", "fw": "Event firewall tercatat: {n}", "ep": "Alert endpoint (Trend Micro) terbuka: {n}", "backup": "Konfigurasi tercadangkan: {a} dari {n} perangkat", "cfg": "Perubahan konfigurasi: {n}", "ports": "Perubahan port: {n}", "newdev": "Perangkat baru terlihat: {n}",
-           "checks": "Daily check: {n} butir diisi, {i} bermasalah", "nochecks": "Daily check shift ini belum diisi", "t_ack": "Tanggapi {n} alert kritis yang masih terbuka", "t_down": "Lanjutkan pengecekan {n} perangkat yang masih down", "t_bk": "Periksa backup konfigurasi {n} perangkat", "pp": "{d} poin dari periode sebelumnya", "same": "sama dengan periode sebelumnya", "prev": "periode sebelumnya {n}",
+           "checks": "Daily check: {n} butir diisi, {i} bermasalah", "nochecks": "Daily check shift ini belum diisi", "t_ack": "Tanggapi {n} alert kritis yang masih terbuka", "t_down": "Lanjutkan pengecekan {n} perangkat yang masih down", "t_isp": "Koordinasi ke ISP: {x}", "t_bk": "Periksa backup konfigurasi {n} perangkat", "pp": "{d} poin dari periode sebelumnya", "same": "sama dengan periode sebelumnya", "prev": "periode sebelumnya {n}",
            "blind": "NODE sendiri terputus selama {t}; waktu itu tidak dihitung.", "partial": "Ketersediaan dihitung dari data {a} hari, periodenya {n} hari.", "nodata": "Belum ada pengukuran untuk periode ini.", "and": "{a} dan {n} lainnya", "mail": "Berikut ringkasan kondisi jaringan untuk periode {p}. {x}", "times2": "{n} kali, total {t}", "nosite": "Tanpa lokasi", "nolinkdata": "Belum terukur"},
     "en": {"shift": "Network Shift Report", "daily": "Daily Network Report", "weekly": "Weekly Network Report", "monthly": "Monthly Network Report", "sum": "Summary", "team": "Team", "next": "Next", "loc": "Location", "all": "All sites",
            "good": "🟢 Normal. Every device responds.", "mid": "🟡 Needs attention. {x}", "bad": "🔴 There are problems still open. {x}", "stilldown": "{n} devices still down.", "unacked": "{n} critical alerts not acknowledged.", "below": "Availability is below target.",
            "online": "Devices online", "avail": "Availability", "target": "target {v}%", "isp": "ISP link availability", "cuts": "Interruptions", "times": "{n}", "total": "{t} in total", "none": "None", "alerts": "New alerts", "crit": "{n} critical", "open": "Alerts still open", "unack": "{n} critical not acknowledged",
            "s_down": "Still down", "s_long": "Longest interruptions", "s_sites": "Sites below target", "s_links": "Busiest links", "s_again": "Most often interrupted", "s_sec": "Security", "s_prot": "Backups and changes", "s_todo": "To follow up", "s_note": "Handover notes", "since": "since", "going": "not solved",
            "more": "{n} more", "normal": "{v}% normal load, peak {p}%", "vpn": "Failed VPN logins: {n}", "fw": "Firewall events recorded: {n}", "ep": "Open endpoint alerts (Trend Micro): {n}", "backup": "Configurations backed up: {a} of {n} devices", "cfg": "Configuration changes: {n}", "ports": "Port changes: {n}", "newdev": "New devices seen: {n}",
-           "checks": "Daily checks: {n} items filled in, {i} with a problem", "nochecks": "The daily checks of this shift were not filled in", "t_ack": "Acknowledge {n} critical alerts that are still open", "t_down": "Keep working on {n} devices that are still down", "t_bk": "Look at the configuration backup of {n} devices", "pp": "{d} points against the period before", "same": "same as the period before", "prev": "period before {n}",
+           "checks": "Daily checks: {n} items filled in, {i} with a problem", "nochecks": "The daily checks of this shift were not filled in", "t_ack": "Acknowledge {n} critical alerts that are still open", "t_down": "Keep working on {n} devices that are still down", "t_isp": "Coordinate with the ISP: {x}", "t_bk": "Look at the configuration backup of {n} devices", "pp": "{d} points against the period before", "same": "same as the period before", "prev": "period before {n}",
            "blind": "NODE itself was cut off for {t}; that time is not counted.", "partial": "Availability comes from {a} days of data, the period has {n}.", "nodata": "Nothing was measured in this period.", "and": "{a} and {n} more", "mail": "This is the state of the network for {p}. {x}", "times2": "{n} times, {t} in total", "nosite": "No location", "nolinkdata": "Not measured"},
 }
 
@@ -91,7 +91,7 @@ def build(kind: str, sites: list[str] | None = None, c: dict | None = None, now:
     if old and old["days"] < (p["days"][1] - p["days"][0]).days * .8:
         old = None
     dev = db.q1(f"SELECT count(*) n, count(*) FILTER (WHERE status<>'down') up FROM devices d WHERE enabled{where}", arg)
-    down = db.q(f"""SELECT d.name, d.site, (SELECT max(ts) FROM device_events e WHERE e.device_id=d.id AND e.kind='status' AND e.detail LIKE '%%-> down') since FROM devices d WHERE enabled AND status='down'{where}""", arg)
+    down = db.q(f"""SELECT d.name, d.site, d.role, (SELECT max(ts) FROM device_events e WHERE e.device_id=d.id AND e.kind='status' AND e.detail LIKE '%%-> down') since FROM devices d WHERE enabled AND status='down'{where}""", arg)
     down.sort(key=lambda r: r["since"] or a)
     al = db.q1(f"SELECT count(*) n, count(*) FILTER (WHERE a.severity='critical') crit FROM alerts a LEFT JOIN devices d ON d.id=a.device_id WHERE a.opened_at >= %s AND a.opened_at < %s AND a.suppressed_by IS NULL{where}", [a, b, *arg])
     op = db.q1(f"SELECT count(*) n, count(*) FILTER (WHERE a.severity='critical' AND a.state='open') crit FROM alerts a LEFT JOIN devices d ON d.id=a.device_id WHERE a.state<>'resolved' AND a.suppressed_by IS NULL{where}", arg)
@@ -146,14 +146,14 @@ def build(kind: str, sites: list[str] | None = None, c: dict | None = None, now:
     bk = db.q1(f"SELECT count(*) n, count(*) FILTER (WHERE (SELECT max(taken_at) FROM config_snapshots s WHERE s.device_id=d.id) > now() - (%s * interval '1 day')) ok FROM devices d WHERE d.enabled AND d.category='network' AND d.ssh_cred IS NOT NULL{where}",
                [float(settings.get("backup_stale_days")), *arg])
     sec.append(("💾", L["s_prot"], ([L["backup"].format(a=bk["ok"], n=bk["n"])] if bk["n"] and kind != "shift" else []) + [L[k].format(n=N(v)) for k, v in (("cfg", cfg), ("ports", ports), ("newdev", new)) if v]))
-    todo = ([L["t_ack"].format(n=op["crit"])] if op["crit"] else []) + ([L["t_down"].format(n=len(down))] if down else []) + ([L["t_bk"].format(n=bk["n"] - bk["ok"])] if kind != "shift" and bk["n"] > bk["ok"] else [])
+    theirs = [r for r in down if topology.is_isp(r)]
+    todo = ([L["t_ack"].format(n=op["crit"])] if op["crit"] else []) + ([L["t_isp"].format(x=", ".join(more([r["name"] for r in theirs], 5)))] if theirs else []) + ([L["t_down"].format(n=len(down) - len(theirs))] if len(down) > len(theirs) else []) + ([L["t_bk"].format(n=bk["n"] - bk["ok"])] if kind != "shift" and bk["n"] > bk["ok"] else [])
     meta = [span]
     if kind == "shift":
         shifts, teams, rot = duty.cfg()  # the night shift after midnight belongs to the day before
         duty_day = lambda t0: (t0 - dt.timedelta(hours=shifts[0]["start_hour"])).date()
         team = lambda t0: next((t["label"] for t in teams if duty.code_of(t, duty_day(t0), rot) == duty.shift_of(shifts, t0.hour)["code"]), "-")
-        sh = T.w(lang)["shift"]
-        meta = [f"{sh} {T.shift_name(p['shift']['name'], lang)}: {span}", f"{L['team']}: {team(la)}. {L['next']}: {team(lb)} ({T.shift_name(p['next']['name'], lang)})"]
+        meta = [f"{T.shift_label(p['shift']['name'], lang)}: {span}", f"{L['team']}: {team(la)}. {L['next']}: {team(lb)} ({T.shift_name(p['next']['name'], lang)})"]
         if not sites:
             r = db.q("SELECT status FROM check_results WHERE day=%s AND shift IN (%s,%s)", (duty_day(la), p["shift"]["code"], p["shift"]["name"]))
             todo.append(L["checks"].format(n=len(r), i=sum(x["status"] == "issue" for x in r)) if r else L["nochecks"])

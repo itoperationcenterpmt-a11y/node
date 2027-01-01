@@ -251,5 +251,5 @@ def check_drift():
                 )
     for a in db.q("SELECT id, device_id FROM alerts WHERE state<>'resolved' AND fingerprint LIKE 'drift:%'"):
         if a["device_id"] not in drifted_ids:
-            db.ex("UPDATE alerts SET state='resolved', resolved_at=now(), updated_at=now() WHERE id=%s", (a["id"],))
+            alerting.resolve(f"drift:{a['device_id']}")
     return {"checked": len(rep), "drifted": len(drifted_ids)}

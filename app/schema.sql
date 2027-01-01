@@ -428,6 +428,7 @@ CREATE TABLE IF NOT EXISTS notify_messages (
   key text NOT NULL DEFAULT '', severity text NOT NULL DEFAULT 'info', subject text NOT NULL DEFAULT '', body text NOT NULL DEFAULT '', html text NOT NULL DEFAULT '', data jsonb NOT NULL DEFAULT '{}',
   status text NOT NULL DEFAULT 'queued', step int NOT NULL DEFAULT 0, attempts int NOT NULL DEFAULT 0, next_try timestamptz NOT NULL DEFAULT now(), expires_at timestamptz NOT NULL DEFAULT now() + interval '6 hours',
   sent_at timestamptz, detail text NOT NULL DEFAULT '');
+ALTER TABLE notify_recipients ADD COLUMN IF NOT EXISTS commands text NOT NULL DEFAULT 'none' CHECK (commands IN ('none','read','ack'));
 CREATE INDEX IF NOT EXISTS notify_messages_due ON notify_messages(channel, next_try) WHERE status IN ('queued','sending');
 CREATE INDEX IF NOT EXISTS notify_messages_key ON notify_messages(recipient_id, key, id DESC);
 CREATE INDEX IF NOT EXISTS notify_messages_at ON notify_messages(created_at DESC);

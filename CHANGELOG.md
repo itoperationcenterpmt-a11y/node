@@ -2,6 +2,15 @@
 
 Every change to NODE is listed here. Changes made inside a running system (devices, IPAM, roster, users, settings, scans, remote sessions) are recorded in Admin > Audit log.
 
+## 2.9.1
+
+- **Peran View Only** (Administration > Users & Roles): melihat semua pemantauan, keamanan, dan inventaris, tanpa SSH, remote desktop, network tools, konfigurasi, dan pengaturan. Batasnya dijaga server, bukan hanya disembunyikan di tampilan.
+- **Koordinasi ke ISP hanya untuk link ISP**: perangkat berperan interchange atau bernama ISP. Alert lain mengarah ke pengecekan oleh tim teknis internal, di pesan, laporan, dan halaman Insights.
+- **Perintah Telegram**: `/status`, `/alerts`, `/down`, `/isp`, `/site`, `/find`, `/ping`, `/ack`, `/sla`, `/report`, `/duty`, `/help`, serta tombol Acknowledge di pesan alert. Dinyalakan per penerima, mengikuti lokasinya; tanda Acknowledge tercatat di audit.
+- **Pesan berbahasa Inggris** sebagai bawaan. Bahasa Indonesia tetap bisa dipilih di Rules.
+- **Semua jenis pesan diperiksa ulang**: setiap jenis alert punya kalimat mulai dan kalimat pulih sendiri, gangguan yang sama di banyak cabang diceritakan sekali, dan contoh semua pesan ada di Reports & messages.
+- **Perbaikan**: nama pengguna yang mengandung "fan" tidak lagi memicu alert hardware, konfigurasi yang kembali sesuai acuan mengirim kabar pulih, dan salinan database di server lain tidak ikut membaca bot.
+
 ## 2.9.0
 
 - **Notifikasi ke Telegram, WhatsApp, dan email** (Administration > Notifications), dengan cara kerja yang sama seperti TERA. Tiap penerima memilih grup alert, lokasi, tingkat, dan laporan. Kanal webhook yang lama tetap berjalan dengan isi yang sama.

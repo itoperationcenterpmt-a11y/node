@@ -17,8 +17,7 @@ def is_fw(d) -> bool:
     return d["role"] == "firewall" or bool(FW.search(d["name"]))
 
 
-def is_isp(d) -> bool:
-    return d["role"] == "interchange" or bool(re.search(r"(^|[-_ ])ISP([-_ ]|$)", d["name"], re.I))
+is_isp = topology.is_isp
 
 
 # ---------- who is it ----------

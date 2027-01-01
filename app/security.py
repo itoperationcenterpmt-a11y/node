@@ -298,7 +298,7 @@ _MENU_GUARD = (
     ("/soc/analyst", ("socanalyst", "soc", "siem")), ("/soc", ("soc", "socanalyst", "siem")), ("/siem/rules", ("siemrules", "siem")), ("/siem", ("siem", "siemrules")),
     ("/ssh/sessions", ("sshlog", "ssh")), ("/desktop", ("desktop",)), ("/remote/exec", ("remote", "ssh")), ("/config/push", ("configure",)), ("/config/search", ("configure",)),
     ("/config/snapshots", ("configure", "ssh")), ("/config/diff", ("configure", "ssh")), ("/config/templates", ("configure",)), ("/config/rules", ("configure",)), ("/config/jobs", ("configure",)),
-    ("/config/compliance", ("configure",)), ("/discovery", ("discovery",)), ("/reports/sla-board", ("sla", "reports", "overview")), ("/reports", ("reports",)), ("/security/daily", ("soc", "socanalyst", "siem", "siemrules", "reports")), ("/chatops", ("remote",)),
+    ("/config", ("configure",)), ("/discovery", ("discovery",)), ("/reports/sla-board", ("sla", "reports", "overview")), ("/reports", ("reports",)), ("/security/daily", ("soc", "socanalyst", "siem", "siemrules", "reports")), ("/chatops", ("remote",)),
 )
 
 

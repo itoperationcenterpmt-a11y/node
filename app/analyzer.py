@@ -186,8 +186,8 @@ def run_alert_diag(aid: int, request: Request, u=O):
 _LOG_PATTERNS = [
     ("mac_flap", "warning", r"(MACFLAP|mac.{0,12}flap|moved between|duplicate mac)", "MAC Flapping / L2 Loop detected"),
     ("routing_flap", "critical", r"(BGP.{0,20}(DOWN|NOTIFICATION|ADJCHANGE)|OSPF.{0,20}(DOWN|EXPIRED|ADJCHG))", "Routing Neighbour Flap (BGP/OSPF)"),
-    ("stp_storm", "warning", r"(STP.{0,16}(TCN|TOPOLOGY|ROOT)|BPDU.{0,12}(GUARD|ERR))", "Spanning-Tree Topology Change / BPDU Event"),
-    ("hw_fault", "critical", r"(power supply.{0,16}fail|fan.{0,16}fail|temperature.{0,16}(high|exceed|critical)|transceiver.{0,16}(low|fault|alarm))", "Hardware / Power / Optical Sensor Fault"),
+    ("stp_storm", "warning", r"(\bM?STP\b.{0,16}(TCN|TOPOLOGY|ROOT)|BPDU.{0,12}(GUARD|ERR))", "Spanning-Tree Topology Change / BPDU Event"),
+    ("hw_fault", "critical", r"(power supply.{0,16}fail|\bfan\b.{0,16}fail|\btemperature.{0,16}(high|exceed|critical)|transceiver.{0,16}(low|fault|alarm))", "Hardware / Power / Optical Sensor Fault"),
     ("shadow_cfg", "warning", r"(CONFIG_I|configured from|commit succeeded|configuration changed|SYS-5-CONFIG)", "Unrecorded Configuration Change (Shadow Change)"),
 ]
 
@@ -229,7 +229,7 @@ def device_timeline(did: int, hours: int = 24, u=R):
     d = _dev_or_404(did, u)
     hours = max(1, min(hours, 168))
     items = []
-    for s in db.q("""SELECT id, username, ssh_user, proto, started_at, ended_at, cmd_count, config_touched
+    for s in [] if not security.menu_allows(u, "/api/ssh/sessions") else db.q("""SELECT id, username, ssh_user, proto, started_at, ended_at, cmd_count, config_touched
                      FROM ssh_sessions WHERE device_id=%s AND started_at > now() - (%s * interval '1 hour') ORDER BY started_at DESC LIMIT 30""", (did, hours)):
         items.append({"ts": s["started_at"], "kind": "ssh", "severity": "warning" if s["config_touched"] else "info",
                       "title": f"SSH ({s['proto']}) by {s['username']} ({s['ssh_user']}) · {s['cmd_count']} cmds" + (" · CONFIG CHANGED" if s["config_touched"] else ""),

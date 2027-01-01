@@ -67,13 +67,15 @@ def tg_call(token: str, method: str, data: dict | None = None, timeout: float = 
     raise SendError(f"Telegram: {str(j.get('description') or code)[:200]}", permanent=code in (400, 401, 403, 404), wait=int((j.get("parameters") or {}).get("retry_after") or 0))
 
 
-def tg_text(token: str, chat: str, text: str):
+def tg_text(token: str, chat: str, text: str, button: tuple[str, str] | None = None):
+    """button: (label, callback data) under the message."""
+    more = {"reply_markup": {"inline_keyboard": [[{"text": button[0], "callback_data": button[1]}]]}} if button else {}
     try:
-        tg_call(token, "sendMessage", {"chat_id": chat, "text": to_html(text), "parse_mode": "HTML", "link_preview_options": {"is_disabled": True}})
+        tg_call(token, "sendMessage", {"chat_id": chat, "text": to_html(text), "parse_mode": "HTML", "link_preview_options": {"is_disabled": True}, **more})
     except SendError as e:
         if "parse entities" not in str(e):
             raise
-        tg_call(token, "sendMessage", {"chat_id": chat, "text": text})  # odd characters broke the formatting: plain text then
+        tg_call(token, "sendMessage", {"chat_id": chat, "text": text, **more})  # odd characters broke the formatting: plain text then
 
 
 # ---------- WhatsApp through WAHA ----------

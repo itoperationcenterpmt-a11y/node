@@ -276,11 +276,9 @@ def analyze_alert(kind: str, did: int, port: str = "", value=None):
                 cause, conf = item("cause.link_down", dev=devs[nb]["name"], port=p), 0.82
                 ev.append(item("ev.neighbor_port_down", dev=devs[nb]["name"], port=p))
                 acts += [item("act.check_power", site=d["site"]), item("act.check_cable", dev=devs[nb]["name"], port=p)]
-                if d["role"] == "firewall" or d["role"] == "other":
-                    acts.append(item("act.check_isp", site=d["site"]))
             elif len(site_all) >= 2 and len(site_down) == len(site_all):
                 cause, conf = item("cause.site_isolated", site=d["site"]), 0.76
-                acts += [item("act.check_isp", site=d["site"]), item("act.check_power", site=d["site"])]
+                acts += [item("act.check_power", site=d["site"])]
             elif up_nb:
                 nb, p, _ = up_nb[0]
                 cause, conf = item("cause.link_up_no_response", dev=devs[nb]["name"]), 0.6
@@ -292,8 +290,8 @@ def analyze_alert(kind: str, did: int, port: str = "", value=None):
                 acts += [item("act.console"), item("act.check_power", site=d["site"])]
             if len(site_down) >= 2 and not (len(site_all) >= 2 and len(site_down) == len(site_all) and not down_nb):
                 ev.append(item("ev.site_all_down", n=len(site_down), site=d["site"]))
-        if d.get("last_seen") is not None:
-            pass
+        if up is None and topology.is_isp(d):  # the far end is the provider's: our team has no cable, rack or console there
+            acts = [item("act.check_isp", site=d["site"])]
         cut = topology.blast(adj, rts, did) if rts else []
         if cut:
             ev.append(item("ev.blast", n=len(cut)))
@@ -333,7 +331,7 @@ def analyze_alert(kind: str, did: int, port: str = "", value=None):
                 acts += [item("act.compare_config"), item("act.review_change")]
             else:
                 cause, conf = item("cause.latency_unknown"), 0.4
-                acts += [item("act.inspect_logs")]
+                acts += [item("act.check_isp", site=d["site"]) if topology.is_isp(d) else item("act.inspect_logs")]
             loss = latest(did, "loss")
             if loss:
                 ev.append(item("ev.loss", value=f"{loss:.0f}"))
@@ -370,8 +368,9 @@ def analyze_alert(kind: str, did: int, port: str = "", value=None):
             ev.append(item("ev.flagged_busy", port=top["name"], util=f"{u:.0f}"))
             acts += [item("act.find_talker"), item("act.add_capacity")]
         else:
-            cause, conf = item("cause.loss_line"), 0.6
-            acts += [item("act.check_isp", site=d["site"]), item("act.check_cable", dev=d["name"], port=top["name"] if top else ""), item("act.open_isp_ticket")]
+            isp = topology.is_isp(d)
+            cause, conf = item("cause.loss_line" if isp else "cause.loss_lan"), 0.6
+            acts += [item("act.check_isp", site=d["site"]), item("act.open_isp_ticket")] if isp else [item("act.check_cable", dev=d["name"], port=top["name"] if top else "")]
         if value:
             ev.append(item("ev.loss", value=f"{float(value):.0f}"))
         if chg:

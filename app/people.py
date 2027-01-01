@@ -9,10 +9,12 @@ router = APIRouter()
 R, O, A = Depends(need("viewer")), Depends(need("operator")), Depends(need("admin"))
 # Menu keys a role can open. Same keys as the tabs in the UI (static/core.js), "*" = all.
 MENUS = ["overview", "devices", "topology", "discovery", "alerts", "insights", "checks", "people", "ipam", "ssh", "desktop", "remote", "configure", "reports", "import", "backup", "cmdb", "services", "apps", "servers", "traffic", "siem", "siemrules", "maintenance", "map", "sites", "ifaces", "reference", "utilities", "clients", "wifi", "soc", "socanalyst", "geomap", "sla", "sshlog", "handover", "epp"]
+VIEW_ONLY = ["overview", "alerts", "insights", "maintenance", "devices", "servers", "apps", "map", "geomap", "topology", "ifaces", "traffic", "clients", "wifi", "soc", "socanalyst", "epp", "siem", "siemrules", "people", "handover", "checks", "sites", "ipam", "cmdb", "services", "reports", "sla"]
 ROLES = [  # key, label, description, base, menus, scope. Adapted from the itoc-engine seed.
     ("admin", "Super Admin", "System administrator. Every menu, settings, roles and users.", "admin", ["*"], "all"),
     ("coordinator", "ITOC Coordinator", "Shift coordinator. Every menu except Admin; may change devices, IPAM and push configuration.", "operator", ["*"], "all"),
     ("operator", "ITOC Shift", "Operator per shift. Monitoring, alerts, remote access and tools.", "operator", ["overview", "devices", "topology", "discovery", "alerts", "insights", "checks", "people", "ipam", "ssh", "desktop", "remote", "reports"], "all"),
+    ("viewonly", "View Only", "Sees all monitoring, security and inventory. No SSH, remote desktop, network tools, configuration or changes.", "viewer", VIEW_ONLY, "all"),
     ("viewer", "Management", "Read-only summaries: overview, devices, alerts, roster.", "viewer", ["overview", "devices", "topology", "alerts", "insights", "checks", "people", "ipam", "reports"], "all"),
     ("branch", "Branch (own site)", "Read-only, limited to the site on the account.", "viewer", ["overview", "devices", "alerts"], "own"),
 ]
@@ -20,8 +22,12 @@ GROUPS = [("itoc", "ITOC", "ITOC", "shift", [], "", "", ""), ("itcare", "IT Care
 
 
 def seed():
+    told = db.q1("SELECT 1 FROM settings WHERE key='role_viewonly'")
     for i, (k, l, d, b, m, s) in enumerate(ROLES):
+        if k == "viewonly" and told:  # offered once: deleted or changed by an admin, it stays that way
+            continue
         db.ex("INSERT INTO roles(key,label,description,base,menus,scope,sort) VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING", (k, l, d, b, m, s, i + 1))
+    db.ex("INSERT INTO settings(key,value) VALUES ('role_viewonly','true') ON CONFLICT DO NOTHING")
     db.ex("UPDATE users SET role_key=role WHERE role_key IS NULL")
     if not db.q1("SELECT 1 FROM settings WHERE key='menus_v26'"):  # Duty Roster made room for Daily Checks
         db.ex("UPDATE roles SET menus = array_replace(menus,'duty','checks') WHERE 'duty' = ANY(menus)")

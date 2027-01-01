@@ -92,7 +92,7 @@ Tab Templates (admin) mengelola template.
 
 ## Admin
 
-Users: peran dan status akun. Credentials: kredensial SNMP dan SSH, tersimpan terenkripsi dan tidak pernah ditampilkan lagi. Settings: semua ambang dan jadwal. OS profiles: perintah backup, paging, masuk dan keluar mode konfigurasi, perintah simpan, awalan baca-saja, perintah cepat, serta OID CPU dan memori opsional per keluarga OS. Sesuaikan di sini bila vendor Anda memakai sintaks lain, tanpa mengubah kode. Notifications: kanal webhook dan email. Integration: token API. Audit log: siapa melakukan apa. Demo data: reset atau hapus data simulasi.
+Users: peran dan status akun. Peran View Only melihat semua pemantauan tanpa SSH, tools, dan konfigurasi. Credentials: kredensial SNMP dan SSH, tersimpan terenkripsi dan tidak pernah ditampilkan lagi. Settings: semua ambang dan jadwal. OS profiles: perintah backup, paging, masuk dan keluar mode konfigurasi, perintah simpan, awalan baca-saja, perintah cepat, serta OID CPU dan memori opsional per keluarga OS. Sesuaikan di sini bila vendor Anda memakai sintaks lain, tanpa mengubah kode. Notifications: kanal webhook dan email. Integration: token API. Audit log: siapa melakukan apa. Demo data: reset atau hapus data simulasi.
 
 CPU dan memori dibaca dari HOST-RESOURCES-MIB. Bila perangkat memakai MIB vendor untuk CPU, isi OID CPU di profilnya dan metrik itu dipakai sebagai gantinya.
 
@@ -112,6 +112,10 @@ Administration > Notifications punya enam bagian: Receivers, Groups, Reports & m
 **3. Tambah penerima (Receivers)**. Pilih grup, lokasi, tingkat alert, dan laporan. Tanpa grup berarti semua jenis; tanpa lokasi berarti semua cabang dan NODE sendiri. Penerima yang dibatasi lokasi juga mendapat laporan untuk lokasi itu saja. Centang "Critical alerts nobody acknowledged" untuk koordinator atau atasan: mereka diberi tahu saat alert kritis tidak ditanggapi. Nama dan nomor telepon koordinator yang bertugas diambil dari halaman Shift.
 
 **4. Laporan**. Laporan shift dikirim lima menit setelah pergantian shift; harian, mingguan (Senin), dan bulanan (tanggal 1) pada jam di Rules. Bila NODE mati pada jam itu, laporan masih dikirim sampai empat jam sesudahnya. Lihat isinya lebih dulu di Reports & messages.
+
+**5. Perintah Telegram**. Di penerima Telegram, pilih Commands: *View only* untuk bertanya, *View and acknowledge* bila juga boleh menandai alert sedang ditangani. Di grup, semua anggota bisa memakainya. Jawabannya dibatasi pada lokasi penerima itu. Contoh: `/status`, `/status lembar`, `/alerts gresik`, `/isp`, `/ping lembar`, `/find 10.0.0.1`, `/report daily`. Kirim `/help` untuk daftarnya. Chat yang tidak terdaftar tidak dijawab.
+
+**Koordinasi ke ISP** hanya disebut untuk perangkat berperan interchange atau yang bernama ISP. Alert lain berisi langkah pengecekan untuk tim teknis internal. Bila link ISP belum dikenali, betulkan peran perangkatnya di Devices.
 
 Supaya tidak membanjiri: alert menunggu 20 detik dan digabung bila lebih dari tiga, gangguan yang selesai sebelum terkirim tidak dikirim, dan gangguan sama yang berulang ditunda. Jam tenang hanya menahan alert yang tidak kritis.
 

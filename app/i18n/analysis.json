@@ -5,7 +5,7 @@
   "act.vpn_mfa": "Check that multi-factor login is on for every VPN user",
   "act.vpn_block": "On the firewall, allow the VPN only from the countries you use and turn on brute-force protection",
   "cause.shared_net": "Slow or lost answers from {n} sites at once: most likely the line NODE itself uses, not the sites",
-  "cause.shared_site": "{n} devices at {site} show the same at once: most likely the internet link of the site",
+  "cause.shared_site": "{n} devices at {site} show the same at once: most likely one shared cause, such as power or the uplink",
   "act.check_node_path": "Check the internet link and the VPN at the place where NODE runs",
   "alert.new_device": "New device in VLAN {vlan} at {where}: {who}",
   "alert.poe_high": "{dev} uses {value}% of its PoE power",
@@ -101,7 +101,9 @@
   "act.block_threat": "Check the firewall rule that lets this traffic in and block the source if it is not expected",
   "act.open_isp_ticket": "Report the loss to the provider with the time it started",
   "act.ack_alerts": "Acknowledge or resolve them, or hand them over to the next shift",
-  "act.check_ap": "Check the power and the PoE port of the access point"
+  "act.check_ap": "Check the power and the PoE port of the access point",
+  "cause.shared_isp": "{n} devices at {site} show the same at once: most likely the ISP link of the site",
+  "cause.loss_lan": "Packet loss without a busy port: most likely a cable, a transceiver or the link above it"
  },
  "id": {
   "alert.vpn_attack": "Serangan password VPN: {n} login gagal dalam {min} menit dari {ips} alamat ({countries})",
@@ -109,7 +111,7 @@
   "act.vpn_mfa": "Pastikan login multi-faktor aktif untuk semua user VPN",
   "act.vpn_block": "Di firewall, izinkan VPN hanya dari negara yang dipakai dan aktifkan proteksi brute force",
   "cause.shared_net": "Jawaban lambat atau hilang dari {n} site sekaligus: kemungkinan besar jalur yang dipakai NODE sendiri, bukan site-nya",
-  "cause.shared_site": "{n} perangkat di {site} mengalami hal yang sama bersamaan: kemungkinan besar link internet site itu",
+  "cause.shared_site": "{n} perangkat di {site} mengalami hal yang sama bersamaan: kemungkinan satu penyebab, misalnya listrik atau uplink",
   "act.check_node_path": "Periksa link internet dan VPN di lokasi server NODE",
   "alert.new_device": "Perangkat baru di VLAN {vlan} di {where}: {who}",
   "alert.poe_high": "{dev} memakai {value}% daya PoE-nya",
@@ -205,6 +207,8 @@
   "act.block_threat": "Periksa aturan firewall yang meloloskan trafik ini dan blokir sumbernya bila tidak diharapkan",
   "act.open_isp_ticket": "Laporkan kehilangan paket ke provider beserta waktu mulainya",
   "act.ack_alerts": "Akui atau selesaikan, atau serahkan ke shift berikutnya",
-  "act.check_ap": "Periksa daya dan port PoE access point"
+  "act.check_ap": "Periksa daya dan port PoE access point",
+  "cause.shared_isp": "{n} perangkat di {site} mengalami hal yang sama bersamaan: kemungkinan besar link ISP cabang itu",
+  "cause.loss_lan": "Packet loss tanpa port yang sibuk: kemungkinan kabel, transceiver, atau link di atasnya"
  }
 }

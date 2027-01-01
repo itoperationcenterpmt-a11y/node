@@ -2,7 +2,7 @@
 import datetime as dt, re, time
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
-from . import brief, channels as CH, chatops, db, deliver as D, netutil, notifytext as T, security, settings
+from . import botcmd, brief, channels as CH, chatops, db, deliver as D, netutil, notifytext as T, security, settings
 from .security import audit, need
 
 router = APIRouter(prefix="/admin/notify")
@@ -29,7 +29,7 @@ def overview(u=A):
             "telegram": {"set": tg, "bot": D.state("telegram").get("bot", "") if tg else "", "error": chatops.discover["error"] if tg else "", "seen": [c for c in reversed(list(chatops.discover["chats"].values())) if c["id"] not in have]},
             "whatsapp": {"set": bool(w), "auto": bool(w.get("auto")), "url": "" if w.get("auto") else w.get("url", ""), "session": w.get("session", "default"), "key": bool(w.get("key"))},
             "email": {**{k: s.get(k) or "" for k in ("host", "port", "security", "user", "from", "from_name")}, "set": bool(s.get("host")), "password": bool(s.get("password"))},
-            "types": [{"key": k, "group": g, "label": l} for k, g, l, _ in T.TYPES], "reports": [{"key": k, "label": l} for k, l in T.REPORTS.items()],
+            "types": [{"key": k, "group": g, "label": l} for k, g, l, _ in T.TYPES], "reports": [{"key": k, "label": l} for k, l in T.REPORTS.items()], "commands": [{"cmd": n, "id": i, "en": e, "ex": x} for n, _, i, e, x in botcmd.COMMANDS],
             "groups": db.q("SELECT id,name,types FROM notify_groups ORDER BY sort,id"), "recipients": db.q("SELECT * FROM notify_recipients ORDER BY name,id"), "rules": D.rules(),
             "sites": [r["site"] for r in db.q("SELECT DISTINCT site FROM devices WHERE site<>'' ORDER BY 1")]}
 
@@ -200,6 +200,7 @@ class RecIn(BaseModel):
     escalation: bool = False
     reports: list[str] = []
     enabled: bool = True
+    commands: str = Field("none", pattern="^(none|read|ack)$")
 
 
 def _rec(b: RecIn, rid: int = 0) -> tuple:
@@ -212,20 +213,20 @@ def _rec(b: RecIn, rid: int = 0) -> tuple:
         raise HTTPException(400, "A chosen group or location no longer exists. Open the page again.")
     if db.q1("SELECT 1 FROM notify_recipients WHERE channel=%s AND target=%s AND id<>%s", (b.channel, t, rid)):
         raise HTTPException(409, "This receiver exists already")
-    return b.name.strip(), b.channel, t, sorted(set(b.groups)), sorted(set(b.sites)), b.level, b.escalation, [k for k in T.REPORTS if k in b.reports], b.enabled
+    return b.name.strip(), b.channel, t, sorted(set(b.groups)), sorted(set(b.sites)), b.level, b.escalation, [k for k in T.REPORTS if k in b.reports], b.enabled, b.commands if b.channel == "telegram" else "none"
 
 
 @router.post("/recipients")
 def rec_add(b: RecIn, request: Request, u=A):
     v = _rec(b)
     audit(request, "notify.receiver.save", v[0], f"{v[1]} {v[2]}")
-    return db.ex("INSERT INTO notify_recipients(name,channel,target,groups,sites,level,escalation,reports,enabled) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id", v)
+    return db.ex("INSERT INTO notify_recipients(name,channel,target,groups,sites,level,escalation,reports,enabled,commands) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id", v)
 
 
 @router.put("/recipients/{rid}")
 def rec_save(rid: int, b: RecIn, request: Request, u=A):
     v = _rec(b, rid)
-    if not db.ex("UPDATE notify_recipients SET name=%s,channel=%s,target=%s,groups=%s,sites=%s,level=%s,escalation=%s,reports=%s,enabled=%s WHERE id=%s RETURNING id", (*v, rid)):
+    if not db.ex("UPDATE notify_recipients SET name=%s,channel=%s,target=%s,groups=%s,sites=%s,level=%s,escalation=%s,reports=%s,enabled=%s,commands=%s WHERE id=%s RETURNING id", (*v, rid)):
         raise HTTPException(404, "This receiver no longer exists")
     audit(request, "notify.receiver.save", v[0], f"{v[1]} {v[2]}")
     return {"ok": True}
@@ -280,11 +281,23 @@ def preview_report(kind: str, rid: int = 0, lang: str = "", u=A):
 @router.get("/preview/alert/{event}")
 def preview_alert(event: str, lang: str = "", u=A):
     """The words of an alert, with an example device."""
-    if event not in ("opened", "resolved", "escalated", "many", "flapping", "slow", "slow_over"):
+    if event not in ("opened", "resolved", "escalated", "many", "flapping", "slow", "slow_over") and event.removesuffix("_over") not in SAMPLES:
         raise HTTPException(404, "Unknown message")
     c = D.ctx()
     c["lang"] = lang if lang in T.WORDS else c["lang"]
     return sample(event, c)
+
+
+# one example of every other type: kind, severity, title as NODE stores it, value, port, device
+SAMPLES = {
+    "device": ("device_down", "critical", "", None, "", "ACCESS-SW-07"), "loss": ("packet_loss", "warning", "", 20, "", "ACCESS-SW-07"), "isp_loss": ("packet_loss", "warning", "", 20, "", "ISP-PROVIDER-GRESIK"), "link_full": ("high_util", "warning", "", 91, "1/0/24", "CORE-SW-01"),
+    "port": ("if_down", "warning", "", None, "1/0/3", "CORE-SW-01"), "cpu": ("high_cpu", "warning", "", 93, "", "CORE-SW-01"), "mem": ("high_mem", "warning", "", 91, "", "CORE-SW-01"), "poe": ("poe_high", "warning", "ACCESS-SW-07 uses 92% of its PoE power", 92, "", "ACCESS-SW-07"),
+    "hardware": ("log_hw_fault", "critical", "Hardware / Power / Optical Sensor Fault on CORE-SW-01: Power supply 2 failed", None, "", "CORE-SW-01"), "disk": ("srv_disk", "warning", "Disk D: on SERVER-01 is 91% full", 91, "D:", "SERVER-01"), "service": ("srv_service", "critical", "Service sqlserver is not running on SERVER-01", None, "sqlserver", "SERVER-01"),
+    "app": ("app_down", "critical", "Portal is not working: HTTP 502", 3, "", "SERVER-01"), "cert": ("tls_expiring", "warning", "Certificate of Portal expires in 12 day(s)", 12, "", "SERVER-01"), "drift": ("config_drift", "warning", "Config drift on CORE-SW-01 (2 line(s) from Golden baseline)", None, "", "CORE-SW-01"),
+    "vlan": ("port_change", "warning", "VLAN of CORE-SW-01 1/0/3 changed: 10 → 20", None, "1/0/3", "CORE-SW-01"), "new_device": ("new_device", "warning", "New device in VLAN 20 at ACCESS-SW-07 1/0/5: Raspberry Pi", None, "1/0/5", "ACCESS-SW-07"), "warranty": ("warranty", "info", "Warranty of CORE-SW-01 ends in 30 day(s)", 30, "", "CORE-SW-01"),
+    "vpn": ("vpn_attack", "critical", "VPN password attack: 240 failed logins in 10 minutes from 35 addresses (Country A, Country B)", 240, "", "VPN"), "scan": ("port_scan", "warning", "Possible port scan: 192.0.2.77 contacted 340 different ports seen by CORE-SW-01", 340, "", "CORE-SW-01"),
+    "node": ("node", "critical", "NODE has not measured any device for 6 minutes. No new alerts are raised until this is fixed.", None, "", "NODE"), "backup": ("backup", "critical", "The NODE backup node-sample.zip could not be restored in the weekly test: the file is damaged", None, "", "NODE"),
+}
 
 
 def sample(event: str, c: dict) -> dict:
@@ -294,6 +307,11 @@ def sample(event: str, c: dict) -> dict:
            "sites": ["Gresik"], "analysis": {"cause": {"code": "cause.site_isolated", "p": {"site": "Gresik"}}, "confidence": .76, "actions": [{"code": "act.check_isp", "p": {"site": "Gresik"}}]}, "team": "Team 2", "shift": "Pagi",
            "coordinators": [{"name": "Nama Koordinator", "phone": "0812xxxxxxx"}] if event == "escalated" else [], "waiting": 15, "before": [{"kind": "high_latency", "value": 226, "at": ago(100)}]}
     slow = {**isp, "code": "NET-LAT-00043", "kind": "high_latency", "sev": "warning", "value": 226, "usual": 28, "n": 1, "analysis": {}, "before": [], "opened": ago(167)}
+    s = SAMPLES.get(event.removesuffix("_over"))
+    if s:
+        itself, role = s[5] in ("NODE", "VPN"), "interchange" if s[5].startswith("ISP-") else "access"
+        return T.alert("resolved" if event.endswith("_over") else "opened", [{**isp, "kind": s[0], "type": T.type_of(s[0], role), "sev": s[1], "title": s[2], "value": s[3], "port": s[4], "dev": s[5], "code": "" if s[5] == "NODE" else f"SAMPLE-{s[0][:3].upper()}-00042", "role": role, "site": "" if itself else isp["site"], "ip": "" if itself else isp["ip"],
+                        "sites": [], "n": 1, "before": [], "analysis": {"actions": [{"code": "act.check_cable", "p": {"dev": s[5], "port": s[4]}}]} if s[0] in ("if_down", "packet_loss") else {}}], c)
     if event != "many":
         return T.alert({"slow": "opened", "slow_over": "resolved"}.get(event, event), [slow if event in ("slow", "slow_over", "flapping") else isp], c)
     sw = {**isp, "role": "access", "before": []}

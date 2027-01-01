@@ -7,7 +7,7 @@ log = config.log
 RETRY_MIN = (1, 5, 15, 60)  # minutes until the next attempt
 EXPIRE_H = {"report": 12, "test": 1}
 HOLD_S, MERGE_OVER = 20, 3
-RULES = {"lang": "id", "quiet_from": "22:00", "quiet_to": "06:00", "repeat_min": 60, "report_time": "07:00", "public_url": "", "wa_hour": 20, "wa_day": 100}
+RULES = {"lang": "en", "quiet_from": "22:00", "quiet_to": "06:00", "repeat_min": 60, "report_time": "07:00", "public_url": "", "wa_hour": 20, "wa_day": 100}
 CHANNELS = ("telegram", "whatsapp", "email", "webhook")
 RANK = {"info": 1, "warning": 2, "critical": 3}
 _started, _wa_next = False, 0.0
@@ -38,6 +38,12 @@ def server_id() -> str:
         return str(db.q1("SELECT system_identifier::text || ':' || current_database() id FROM pg_control_system()")["id"])
     except Exception:
         return ""
+
+
+def is_copy() -> bool:
+    """This database came from another server."""
+    s, me = state("engine"), server_id()
+    return bool(s.get("server") and me and s["server"] != me)
 
 
 def paused() -> str:
@@ -156,6 +162,16 @@ def merge(channel: str):
                 db.ex("UPDATE notify_messages SET status='merged', sent_at=now(), subject=%s, detail=%s WHERE id = ANY(%s) AND status='queued'", (t["subject"], f"Sent together in message {g[0]['id']}", [m["id"] for m in g[1:]]))
 
 
+def ack_button(m: dict):
+    """A button under one alert, when this chat may acknowledge and nobody did yet."""
+    aid = (m["data"] or {}).get("id")
+    if m["kind"] not in ("alert", "escalation") or not aid or db.q1("SELECT 1 FROM notify_messages WHERE recipient_id=%s AND status='merged' AND detail=%s LIMIT 1", (m["recipient_id"], f"Sent together in message {m['id']}",)):
+        return None
+    from . import chatops
+    ac = chatops.access(m["target"])
+    return (T.w(ctx()["lang"])["ack"], f"ack:{aid}") if ac and ac["ack"] and db.q1("SELECT 1 FROM alerts WHERE id=%s AND state='open'", (aid,)) else None
+
+
 def send(m: dict):
     if m["channel"] == "webhook":
         from . import notify
@@ -170,9 +186,10 @@ def send(m: dict):
     token = tg_token()
     if not token:
         raise CH.SendError("The Telegram bot is not set up", permanent=True)
-    for i, part in enumerate(CH.split_text(m["body"])):
+    parts = CH.split_text(m["body"])
+    for i, part in enumerate(parts):
         if i >= m["step"]:
-            CH.tg_text(token, m["target"], part)
+            CH.tg_text(token, m["target"], part, ack_button(m) if i == len(parts) - 1 else None)
             db.ex("UPDATE notify_messages SET step=%s WHERE id=%s", (i + 1, m["id"]))
 
 
@@ -252,12 +269,16 @@ def _clock():
 
 def seed():
     """The suggested groups, once. What an admin changes or deletes afterwards stays that way."""
-    if state("seeded"):
+    s = state("seeded")
+    if s:
+        if s.get("v", 1) < 2:  # 2.9.1: ISP links got a type of their own; who had both keeps both
+            db.ex("UPDATE notify_groups SET types = array_append(types,'isp_quality') WHERE 'quality' = ANY(types) AND NOT 'isp_quality' = ANY(types)")
+            put("seeded", {"v": 2})
         return
     names = list(dict.fromkeys(t[1] for t in T.TYPES))
     for i, n in enumerate(names):
         db.ex("INSERT INTO notify_groups(name,types,sort) VALUES (%s,%s,%s) ON CONFLICT (name) DO NOTHING", (n, [t[0] for t in T.TYPES if t[1] == n], i))
-    put("seeded", {"v": 1})
+    put("seeded", {"v": 2})
 
 
 def start():

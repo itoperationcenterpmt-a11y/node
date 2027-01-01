@@ -1,6 +1,6 @@
 """More insights, all computed from what is already stored: security events, flagged links, site health, clients, alerts nobody picked up, configuration churn, Wi-Fi.
 Each returns the same dicts as insight.py (fp, kind, dev, sev, code, p, detail)."""
-from . import db
+from . import db, topology
 from .i18n import item
 
 
@@ -62,7 +62,7 @@ def links(devs):
                           [txt(f"Average of the last 30 minutes: in {a / 1e6:.0f} Mbps, out {b / 1e6:.0f} Mbps, committed {r['bw_bps'] / 1e6:.0f} Mbps")], [item("act.find_talker"), item("act.add_capacity")], 0.85, [d["name"]], [d["site"]]))
         elif r["oper_up"] and a is not None and b is not None and a + b < 2000 and (r["in24"] or 0) + (r["out24"] or 0) > 100_000:
             out.append(mk(f"link_silent:{d['id']}:{r['name']}", "link", d["id"], "warning", "ins.link_silent", {"dev": d["name"], "port": r["name"], "purpose": tag},
-                          [txt(f"Now {(a + b) / 1e3:.1f} kbps, over the last 24 hours {((r['in24'] or 0) + (r['out24'] or 0)) / 1e6:.1f} Mbps on average")], [item("act.check_isp", site=d["site"]), item("act.check_cable", dev=d["name"], port=r["name"])], 0.75, [d["name"]], [d["site"]]))
+                          [txt(f"Now {(a + b) / 1e3:.1f} kbps, over the last 24 hours {((r['in24'] or 0) + (r['out24'] or 0)) / 1e6:.1f} Mbps on average")], [item("act.check_isp", site=d["site"])] if topology.is_isp(d) else [item("act.check_cable", dev=d["name"], port=r["name"])], 0.75, [d["name"]], [d["site"]]))
         if r["err30"] and r["err30"] >= 1:
             out.append(mk(f"link_err:{d['id']}:{r['name']}", "link", d["id"], "warning" if r["err30"] >= 10 else "info", "ins.link_err", {"dev": d["name"], "port": r["name"], "rate": f"{r['err30']:.1f}"},
                           [], [item("act.check_loop"), item("act.check_cable", dev=d["name"], port=r["name"])], 0.8, [d["name"]], [d["site"]]))
@@ -72,7 +72,7 @@ def links(devs):
         d = devs.get(r["device_id"])
         if d and d["enabled"] and d["status"] != "down":
             out.append(mk(f"loss:{d['id']}", "loss", d["id"], "warning" if r["l"] >= 20 else "info", "ins.loss", {"dev": d["name"], "pct": f"{r['l']:.0f}"}, [],
-                          [item("act.check_isp", site=d["site"]), item("act.open_isp_ticket")], 0.8, [d["name"]], [d["site"]]))
+                          [item("act.check_isp", site=d["site"]), item("act.open_isp_ticket")] if topology.is_isp(d) else [item("act.check_cable", dev=d["name"], port="")], 0.8, [d["name"]], [d["site"]]))
     return out
 
 
@@ -85,10 +85,10 @@ def sites(devs):
         down = [d for d in ds if d["status"] == "down"]
         if len(ds) >= 2 and len(down) * 2 >= len(ds):
             out.append(mk(f"site_down:{s}", "site", None, "critical" if len(down) == len(ds) else "warning", "ins.site_down", {"site": s, "n": len(down), "m": len(ds)},
-                          [txt(", ".join(d["name"] for d in down[:8]))], [item("act.check_isp", site=s), item("act.check_power", site=s)], 0.9, [d["name"] for d in down], [s]))
+                          [txt(", ".join(d["name"] for d in down[:8]))], [item("act.check_power", site=s)] + [item("act.check_isp", site=s)] * any(topology.is_isp(d) for d in down), 0.9, [d["name"] for d in down], [s]))
     for r in db.q("""SELECT site, (array_agg(n ORDER BY ts DESC))[1] now, percentile_cont(0.5) WITHIN GROUP (ORDER BY n) med FROM client_counts WHERE ts > now() - interval '24 hours' GROUP BY 1"""):
         if r["med"] >= 10 and r["now"] < 0.5 * r["med"]:
-            out.append(mk(f"clients_drop:{r['site']}", "site", None, "warning", "ins.clients_drop", {"site": r["site"], "now": r["now"], "base": f"{r['med']:.0f}"}, [], [item("act.check_isp", site=r["site"]), item("act.check_power", site=r["site"])], 0.7, [], [r["site"]]))
+            out.append(mk(f"clients_drop:{r['site']}", "site", None, "warning", "ins.clients_drop", {"site": r["site"], "now": r["now"], "base": f"{r['med']:.0f}"}, [], [item("act.check_power", site=r["site"])], 0.7, [], [r["site"]]))
     for r in db.q("SELECT site, count(*) FILTER (WHERE lower(status) !~ '^online') off, count(*) tot FROM wifi_aps WHERE site<>'' GROUP BY 1 HAVING count(*) FILTER (WHERE lower(status) !~ '^online') > 0"):
         out.append(mk(f"ap_down:{r['site']}", "wifi", None, "warning" if r["off"] * 2 >= r["tot"] else "info", "ins.ap_down", {"n": r["off"], "m": r["tot"], "site": r["site"]}, [], [item("act.check_ap")], 0.9, [], [r["site"]]))
     return out
