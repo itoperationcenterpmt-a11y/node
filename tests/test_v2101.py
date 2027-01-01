@@ -150,3 +150,28 @@ def test_event_groups_read_the_log_once():
     body = src[src.index("def _groups("):src.index('@router.get("/siem/summary")')]
     assert body.count("FROM events e") == 1 and "array_agg" not in body
     assert "GROUP_CAP + 1" in body and '"seen"' in body
+
+
+def test_errors_and_rare_sources_have_their_own_index():
+    from app import db, siem
+    assert "severity <= 3" in db.LATE_INDEXES["events_errors"] and "source <> 'syslog'" in db.LATE_INDEXES["events_rare"]
+    where, args = siem._filter({}, "", False, 3, 0, "", "", 24, "", "")
+    assert "e.severity <= 3" in where and args == [24]
+    assert "severity" not in siem._filter({}, "", False, None, 0, "", "", 24, "", "")[0]
+
+
+def test_event_groups_are_kept_ready(monkeypatch):
+    from app import siem
+    seen, naps = [], []
+
+    def nap(s):
+        naps.append(s)
+        if len(naps) == 2:
+            raise SystemExit
+    monkeypatch.setattr(siem, "groups", lambda **k: seen.append(k) or (_ for _ in ()).throw(RuntimeError("db away")))
+    monkeypatch.setattr(siem.time, "sleep", nap)
+    try:
+        siem._keep_groups()
+    except SystemExit:
+        pass
+    assert [k["sev"] for k in seen] == [None, 3] and naps == [120, 600]  # one failure does not stop the next

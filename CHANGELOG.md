@@ -2,6 +2,11 @@
 
 Every change to NODE is listed here. Changes made inside a running system (devices, IPAM, roster, users, settings, scans, remote sessions) are recorded in Admin > Audit log.
 
+## 2.10.4
+
+- **Event Logs, tampilan grup** untuk 24 jam terakhir (semua log, dan hanya error) disiapkan di belakang layar setiap 10 menit, mulai dua menit setelah NODE menyala. Sebelumnya pembukaan pertama menunggu disk sekitar 20 detik.
+- **Filter Critical, Error, dan sumber log yang jarang (misalnya trap)** punya indeks kecil sendiri, jadi tidak lagi menyisir log seharian. Indeksnya dibuat di belakang layar setelah pembaruan.
+
 ## 2.10.3
 
 - **Event Logs, tampilan grup** tidak lagi gagal setelah 30 detik di server dengan jutaan log. Log dibaca satu kali, bukan dua kali, dan tidak lagi diurutkan di disk. Kalau log yang cocok sangat banyak, grup mencakup 100.000 log terbaru (sebelumnya 300.000), dan halamannya menuliskan itu.

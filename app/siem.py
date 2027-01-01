@@ -317,6 +317,7 @@ def start():
     except Exception:
         log.warning("Failed to clear legacy SIEM alerts: %s", traceback.format_exc())
     threading.Thread(target=writer, name="siem", daemon=True).start()
+    threading.Thread(target=_keep_groups, name="siem-groups", daemon=True).start()
 
 
 def purge():
@@ -434,8 +435,7 @@ def _filter(u, q, regex, sev, device_id, src, source, hours, date_from, date_to)
         w.append("(e.app || ' ' || e.message) " + ("~*" if regex else "ILIKE") + " %s")
         a.append(q if regex else f"%{q}%")
     if sev is not None:
-        w.append("e.severity <= %s")
-        a.append(sev)
+        w.append(f"e.severity <= {int(sev)}")  # written out, so the small index of the errors always applies
     if device_id:
         w.append("e.device_id=%s")
         a.append(device_id)
@@ -499,6 +499,18 @@ def groups(q: str = "", regex: bool = False, sev: int | None = None, device_id: 
         with db.slow(90):
             return _groups(where, a)
     return cache.swr(key, cache.window_ttl(hours) * 2, compute, max_stale=3600)
+
+
+def _keep_groups():
+    """The groups of the last day, all events and errors, are made ready here: on a slow disk the first look at them takes most of a minute, and nobody should wait for that."""
+    time.sleep(120)
+    while True:
+        for sev in (None, 3):
+            try:
+                groups(sev=sev, u={})
+            except Exception as e:
+                log.warning("event groups could not be prepared: %s", getattr(e, "detail", e))
+        time.sleep(600)
 
 
 GROUP_CAP = 100_000  # folding rewrites every message text, so a long window is grouped over its newest events only

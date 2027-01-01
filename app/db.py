@@ -73,7 +73,10 @@ def ex(sql, args=None):
         return cur.fetchone() if cur.description else None
 
 
-LATE_INDEXES = {"events_panorama": "ON events(ts DESC) WHERE app='panorama-config'"}
+LATE_INDEXES = {"events_panorama": "ON events(ts DESC) WHERE app='panorama-config'",
+                # errors and the quiet sources are a few lines in a thousand: without these a page reads the whole day to find them
+                "events_errors": "ON events(ts DESC) WHERE severity <= 3",
+                "events_rare": "ON events(source, ts DESC) WHERE source <> 'syslog' AND source <> 'panorama'"}
 
 
 def late_indexes():
