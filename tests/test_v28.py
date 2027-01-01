@@ -123,3 +123,33 @@ def test_a_backup_that_is_interrupted_leaves_no_file(monkeypatch, tmp_path):
     with pytest.raises(RuntimeError):
         backup.make()
     assert list(tmp_path.iterdir()) == []
+
+
+def test_part_of_a_log_table_ends_at_a_whole_row():
+    import csv, io
+    rows = [[str(i), 'line one\nline "two", ' + "x" * 300] for i in range(3000)]
+    f = io.StringIO()
+    csv.writer(f, lineterminator="\n").writerows([["id", "message"]] + rows)
+    z = io.BytesIO(f.getvalue().encode())
+    got = list(csv.reader(io.StringIO(b"".join(backup.part(z, 200_000)).decode())))[1:]
+    assert got == rows[:len(got)] and 500 < len(got) < 1200
+    assert z.read() == b""  # the rest was read too, so damage further on is noticed
+
+
+def test_a_running_backup_does_not_hold_up_the_poller(monkeypatch):
+    import threading, time
+    go, ran = threading.Event(), []
+    monkeypatch.setattr(backup, "_run_due", lambda: (backup._making.acquire(), ran.append(1), go.wait(5), backup._making.release()))
+    t = time.time()
+    backup.scheduled()
+    time.sleep(0.1)
+    backup.scheduled()
+    assert time.time() - t < 1 and ran == [1]
+    go.set()
+
+
+def test_a_big_backup_of_our_own_may_be_restored(tmp_path):
+    f = tmp_path / "node-x.zip"
+    with open(f, "wb") as h:
+        h.truncate(1_087_417_557)
+    assert backup.max_size(f) > 60_000_000_000

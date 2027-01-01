@@ -1,7 +1,7 @@
 """Backup and restore of NODE itself: every table as CSV inside one zip (excluding SECRET_KEY / data/secret.key for security).
 Scheduled (settings: db_backup_interval_hours, db_backup_keep) and on demand. Restore replaces the data, and takes a safety backup first.
 shortcut: logical backup through COPY, fine up to a few GB. For a very large metrics table switch to pg_dump and WAL archiving."""
-import csv, datetime as dt, pathlib, re, threading, time, zipfile
+import csv, datetime as dt, pathlib, re, threading, time, traceback, zipfile
 import psycopg
 from psycopg.rows import dict_row
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -11,9 +11,13 @@ from .security import audit, need
 
 router = APIRouter()
 DIR = lambda: (config.DATA_DIR / "backups")
-LAST = {"at": 0.0}
+LAST = {"failed": 0.0}
 TEST_DB = "node_restore_test"
 _test = threading.Lock()
+_making = threading.Lock()  # one backup at a time
+LOGS = ("events", "soc_events")  # the raw logs, by far the largest tables
+SAMPLE = 32_000_000  # bytes of each raw log table that the restore test really loads
+MAX_UPLOAD = 5_000_000_000
 
 
 def tables():
@@ -21,6 +25,11 @@ def tables():
 
 
 def make(label: str = "manual", with_metrics: bool = False) -> dict:
+    with _making:
+        return _make(label, with_metrics)
+
+
+def _make(label: str, with_metrics: bool) -> dict:
     DIR().mkdir(parents=True, exist_ok=True)
     name = f"node-{dt.datetime.now().strftime('%Y%m%d-%H%M%S')}-{re.sub(r'[^a-z]', '', label.lower())[:14] or 'manual'}.zip"
     skip = set() if with_metrics else {"metrics"}
@@ -67,7 +76,11 @@ def prune():
         p.unlink(missing_ok=True)
 
 
-MAX_DECOMPRESSED = 8_000_000_000
+def max_size(path) -> int:
+    """How far a zip may expand. Logs shrink to about a fifteenth; a file made to fill the disk shrinks a thousandfold."""
+    return max(8_000_000_000, pathlib.Path(path).stat().st_size * 100)
+
+
 COPY_IN = 'COPY "{t}" ({cols}) FROM STDIN WITH (FORMAT csv, HEADER)'
 
 
@@ -88,8 +101,24 @@ def reason(e: Exception) -> str:
     return str(e).strip()[:300] or type(e).__name__
 
 
-def _load(c, z, names):
-    """Fill every table from the zip, inside the caller's transaction."""
+def part(zf, size: int):
+    """The first rows of a CSV, about size bytes, cut at the end of a row. The rest is still read, which proves that it is not damaged."""
+    sent, quotes, done = 0, 0, False
+    while chunk := zf.read(65536):
+        if done:
+            continue
+        if sent >= size:
+            at = -1
+            while (at := chunk.find(b"\n", at + 1)) >= 0:
+                if (quotes + chunk.count(b'"', 0, at)) % 2 == 0:  # a line break inside quotes belongs to a value
+                    chunk, done = chunk[:at + 1], True
+                    break
+        sent, quotes = sent + len(chunk), quotes + chunk.count(b'"')
+        yield chunk
+
+
+def _load(c, z, names, limit: int, sample: int = 0):
+    """Fill every table from the zip, inside the caller's transaction. With sample, only the first part of the raw logs."""
     total_read = 0
     c.execute("SET LOCAL session_replication_role = replica")
     c.execute("SET LOCAL statement_timeout = 0")  # COPY of the events table alone can take several minutes
@@ -100,9 +129,9 @@ def _load(c, z, names):
         with z.open(f"{t}.csv") as zf:
             cols = columns(zf.readline(65536).decode("utf-8").rstrip("\r\n"), have, t)
         with z.open(f"{t}.csv") as zf, c.cursor() as cur, cur.copy(COPY_IN.format(t=t, cols=cols)) as cp:
-            while chunk := zf.read(65536):
+            for chunk in part(zf, sample) if sample and t in LOGS else iter(lambda: zf.read(65536), b""):
                 total_read += len(chunk)
-                if total_read > MAX_DECOMPRESSED:
+                if total_read > limit:
                     raise ValueError("Decompressed backup exceeded maximum allowed size")
                 cp.write(chunk)
 
@@ -110,21 +139,35 @@ def _load(c, z, names):
 def restore(path):
     """Replace all data with the backup atomically, streaming CSVs with a real decompressed byte cap."""
     with zipfile.ZipFile(path) as z:
-        if sum(i.file_size for i in z.infolist()) > MAX_DECOMPRESSED:
+        if sum(i.file_size for i in z.infolist()) > max_size(path):
             raise ValueError("This zip expands to an unreasonable size")
         names = {n[:-4] for n in z.namelist() if n.endswith(".csv")}
         have = set(tables())
         if not names or not names <= have:
             raise ValueError("This zip is not a NODE backup for this version")
         with db.tx() as c:
-            _load(c, z, names)
+            _load(c, z, names, max_size(path))
             for r in c.execute("SELECT s.relname seq, t.relname tbl, a.attname col FROM pg_class s JOIN pg_depend d ON d.objid=s.oid JOIN pg_class t ON d.refobjid=t.oid JOIN pg_attribute a ON a.attrelid=t.oid AND a.attnum=d.refobjsubid WHERE s.relkind='S'").fetchall():
                 c.execute(f"SELECT setval('\"{r['seq']}\"', coalesce((SELECT max(\"{r['col']}\") FROM \"{r['tbl']}\"),0)+1, false)")
     settings._at = 0
 
 
 def scheduled():
-    """Called by the poller loop. The newest file on disk decides, so a restart does not skip or repeat a backup."""
+    """Called by the poller loop, which must not wait: a backup of a busy server takes minutes."""
+    if not _making.locked() and time.time() - LAST["failed"] > 3600:  # a full disk is not tried again every few seconds
+        threading.Thread(target=_due, name="backup", daemon=True).start()
+
+
+def _due():
+    try:
+        _run_due()
+    except Exception:
+        LAST["failed"] = time.time()
+        config.log.warning("scheduled backup failed: %s", traceback.format_exc())
+
+
+def _run_due():
+    """The newest file on disk decides, so a restart does not skip or repeat a backup."""
     DIR().mkdir(parents=True, exist_ok=True)
     own = lambda: [p for p in DIR().glob("node-*.zip") if not p.stem.endswith(("-uploaded", "-beforerestore"))]  # files from elsewhere say nothing about the backups made here
     if time.time() - max((p.stat().st_mtime for p in own()), default=0) > float(settings.get("db_backup_interval_hours")) * 3600:
@@ -138,7 +181,8 @@ def scheduled():
 
 
 def verify(path) -> dict | None:
-    """Prove that a backup can be restored: load it into a database of its own, look at what arrived, and drop that database again. The live data is never touched."""
+    """Prove that a backup can be restored: load it into a database of its own, look at what arrived, and drop that database again. The live data is never touched.
+    Of the raw logs only a part is loaded: a second copy of tens of gigabytes could fill the disk of the live database."""
     if not _test.acquire(blocking=False):
         return None
     t0, admin, r = time.time(), None, {"file": pathlib.Path(path).name, "ok": False, "tables": 0, "rows": 0, "detail": ""}
@@ -154,7 +198,7 @@ def verify(path) -> dict | None:
             if not {"users", "devices", "settings"} <= names:
                 raise ValueError("The file does not hold a complete NODE backup")
             with c.transaction():
-                _load(c, z, names)
+                _load(c, z, names, max_size(path), SAMPLE)
             n = {t: c.execute(f'SELECT count(*) n FROM "{t}"').fetchone()["n"] for t in names}
             if not n["users"] or not n["settings"]:
                 raise ValueError("No users or settings arrived")
@@ -193,6 +237,8 @@ def listing(u=Depends(need("admin"))):
 
 @router.post("/admin/backups")
 def create(request: Request, with_metrics: bool = False, u=Depends(need("admin"))):
+    if _making.locked():
+        raise HTTPException(409, "A backup is already being made")
     r = make("manual", with_metrics)
     audit(request, "backup.create", r["name"], f"{r['size']} bytes, metrics={with_metrics}")
     return r
@@ -232,13 +278,13 @@ async def upload(request: Request, u=Depends(need("admin"))):
                 if first:
                     first = False
                     if not chunk.startswith(b"PK"):
-                        raise HTTPException(400, "Send a NODE backup .zip (max 500 MB)")
+                        raise HTTPException(400, "Send a NODE backup .zip (max 5 GB)")
                 size += len(chunk)
-                if size > 500_000_000:
-                    raise HTTPException(400, "Send a NODE backup .zip (max 500 MB)")
+                if size > MAX_UPLOAD:
+                    raise HTTPException(400, "Send a NODE backup .zip (max 5 GB)")
                 f.write(chunk)
         if size == 0:
-            raise HTTPException(400, "Send a NODE backup .zip (max 500 MB)")
+            raise HTTPException(400, "Send a NODE backup .zip (max 5 GB)")
     except Exception:
         p.unlink(missing_ok=True)
         raise

@@ -2,6 +2,13 @@
 
 Every change to NODE is listed here. Changes made inside a running system (devices, IPAM, roster, users, settings, scans, remote sessions) are recorded in Admin > Audit log.
 
+## 2.9.2
+
+- **Cadangan besar bisa dipulihkan lagi**: cadangan yang isinya lebih dari 8 GB ditolak saat restore dan saat uji mingguan. Batasnya kini mengikuti ukuran berkasnya.
+- **Pemantauan tidak lagi berhenti saat cadangan dibuat**: cadangan berjalan di jalur sendiri. Bila gagal, dicoba lagi satu jam kemudian.
+- **Uji restore lebih ringan**: log mentah dimuat sebagian dan sisanya dibaca sampai habis, supaya disk server tidak penuh. Tabel lain dimuat seluruhnya.
+- **Unggah cadangan** sampai 5 GB, sebelumnya 500 MB.
+
 ## 2.9.1
 
 - **Peran View Only** (Administration > Users & Roles): melihat semua pemantauan, keamanan, dan inventaris, tanpa SSH, remote desktop, network tools, konfigurasi, dan pengaturan. Batasnya dijaga server, bukan hanya disembunyikan di tampilan.
