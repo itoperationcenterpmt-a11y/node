@@ -2,6 +2,11 @@
 
 Every change to NODE is listed here. Changes made inside a running system (devices, IPAM, roster, users, settings, scans, remote sessions) are recorded in Admin > Audit log.
 
+## 2.10.2
+
+- **SOC Monitoring dan Threat Analyst** tetap cepat di server dengan disk lambat. Log serius, log VPN, dan sign-in yang gagal kini punya salinan kecil sendiri. Sebelumnya baris-baris itu dicari satu per satu di tabel puluhan GB, dan di server besar halamannya gagal setelah dua sampai tiga menit.
+- **Hitungan awal setelah pembaruan** membaca log lama bergantian, bukan bersamaan, supaya disk tetap longgar. Log dua hari terakhir didahulukan.
+
 ## 2.10.1
 
 - **Halaman keamanan dan dashboard jauh lebih cepat**: log firewall dan event log kini dihitung sekali saat masuk, lalu semua halaman membaca hasil hitungannya. Sebelumnya tiap halaman menghitung ulang jutaan baris, di server besar tidak pernah selesai, dan ikut memperlambat halaman lain. Log baru ikut terhitung dalam sekitar setengah menit.

@@ -134,3 +134,11 @@ def test_backup_blocks_hold_every_byte():
     rows = [bytes([65 + i % 26]) * (i % 50) for i in range(5000)]
     out = list(backup.blocks(iter(map(memoryview, rows)), 4096))
     assert b"".join(out) == b"".join(rows) and all(len(x) >= 4096 for x in out[:-1]) and list(backup.blocks(iter([]))) == []
+
+
+def test_pages_pick_single_vpn_and_serious_logs_from_the_small_copy():
+    src = (APP / "soc.py").read_text(encoding="utf-8")
+    for x in re.findall(r"FROM soc_events\b([^()]{0,260})", src):
+        assert "'globalprotect'" not in x and "severity='critical'" not in x and "severity='high'" not in x, x
+    cols = re.search(r"CREATE TABLE IF NOT EXISTS soc_pick \((.*?)\);", (APP / "schema.sql").read_text(encoding="utf-8"), re.S)[1]
+    assert all(re.search(rf"\b{c} (text|int|bigint|timestamptz)", cols) for c in logroll.PICK.split(", "))

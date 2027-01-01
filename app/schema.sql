@@ -441,6 +441,12 @@ CREATE TABLE IF NOT EXISTS soc_roll (
   total int NOT NULL, threats int NOT NULL, critical int NOT NULL, high int NOT NULL, medium int NOT NULL, low int NOT NULL, denied int NOT NULL, blocked int NOT NULL, vpn_ok int NOT NULL, auth_fail int NOT NULL,
   failed_auth int NOT NULL, allowed_crit_high int NOT NULL, hot int NOT NULL, hot_blocked int NOT NULL, PRIMARY KEY (step, dim, bucket, observer, val, sample)
 ) WITH (fillfactor = 80, autovacuum_vacuum_scale_factor = 0.02, autovacuum_analyze_scale_factor = 0.02);
+-- the few firewall logs that pages look at one by one (serious, VPN, failed sign-ins), without their raw text: on a slow disk picking them out of soc_events takes minutes
+CREATE TABLE IF NOT EXISTS soc_pick (
+  id bigint PRIMARY KEY, ts timestamptz NOT NULL, source text NOT NULL, log_type text NOT NULL, subtype text NOT NULL, observer text NOT NULL, device_id int, src_ip text NOT NULL, dst_ip text NOT NULL, src_port int, dst_port int,
+  src_zone text NOT NULL, dst_zone text NOT NULL, src_country text NOT NULL, app text NOT NULL, url_category text NOT NULL, rule text NOT NULL, threat_name text NOT NULL, username text NOT NULL, severity text NOT NULL, action text NOT NULL, bytes bigint NOT NULL);
+CREATE INDEX IF NOT EXISTS soc_pick_type ON soc_pick(log_type, ts DESC);
+CREATE INDEX IF NOT EXISTS soc_pick_sev ON soc_pick(severity, ts DESC);
 CREATE TABLE IF NOT EXISTS soc_src (
   kind text NOT NULL, bucket timestamptz NOT NULL, src_ip text NOT NULL, observer text NOT NULL, val text NOT NULL, sample boolean NOT NULL, n int NOT NULL, blocked int NOT NULL, last_ts timestamptz NOT NULL,
   PRIMARY KEY (kind, bucket, src_ip, observer, val, sample)

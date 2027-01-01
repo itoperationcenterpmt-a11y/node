@@ -843,7 +843,7 @@ def _soc_dashboard_compute(hours: int, site: str, host: str, zone: str, action: 
             FROM soc_events WHERE {wh_prev}""", [deny] + args_prev)),
         vpn_users=lambda: db.q(f"""SELECT username, src_ip, src_country, observer, dst_ip, subtype, ts FROM (
             SELECT DISTINCT ON (username) username, src_ip, src_country, observer, dst_ip, subtype, action, ts
-            FROM soc_events
+            FROM soc_pick
             WHERE {wh} AND log_type='globalprotect' AND username <> ''
               AND lower(subtype) = ANY(%s)
             ORDER BY username, ts DESC
@@ -854,11 +854,11 @@ def _soc_dashboard_compute(hours: int, site: str, host: str, zone: str, action: 
         vpn_tunnels=lambda: db.q1(f"""SELECT
             count(DISTINCT observer) FILTER (WHERE lower(action) IN ('allow','success','succeeded') AND lower(subtype) = ANY(%s)) up_n,
             count(DISTINCT src_ip) FILTER (WHERE lower(action) LIKE '%%fail%%') fail_n
-            FROM soc_events WHERE {wh} AND log_type='globalprotect'""", [list(GP_GATEWAY_TUNNEL_SUBTYPES)] + args),
+            FROM soc_pick WHERE {wh} AND log_type='globalprotect'""", [list(GP_GATEWAY_TUNNEL_SUBTYPES)] + args),
         top_threat=lambda: logroll.soc_top_threat(hours, observers) if counted else db.q1(f"""SELECT COALESCE(NULLIF(threat_name,''), NULLIF(rule,''), app, log_type) AS name,
                 COALESCE(NULLIF(src_zone,''), NULLIF(dst_zone,''), 'untrust') AS zone,
                 severity, count(*) AS n
-            FROM soc_events WHERE {wh} AND severity IN ('critical','high')
+            FROM soc_pick WHERE {wh} AND severity IN ('critical','high')
             GROUP BY 1, 2, 3
             ORDER BY CASE severity WHEN 'critical' THEN 1 ELSE 2 END, n DESC LIMIT 1""", args),
         facets=lambda: _soc_facets(hours),
@@ -920,15 +920,15 @@ def _soc_dashboard_compute(hours: int, site: str, host: str, zone: str, action: 
     if action or q:
         recent = db.q(f"""SELECT id, ts, source, log_type, subtype, observer, device_id, src_ip, dst_ip, src_port, dst_port,
             src_zone, dst_zone, src_country, app, url_category, rule, threat_name, username, severity, action, bytes
-            FROM ({" UNION ALL ".join(f"(SELECT * FROM soc_events WHERE {wh} AND {w} ORDER BY ts DESC LIMIT 90)" for w in ("severity='critical'", "severity='high'", "severity='medium'", "severity NOT IN ('critical','high','medium')"))}) x
+            FROM ({" UNION ALL ".join(f"(SELECT {logroll.PICK} FROM {t} WHERE {wh} AND {w} ORDER BY ts DESC LIMIT 90)" for t, w in (("soc_pick", "severity='critical'"), ("soc_pick", "severity='high'"), ("soc_events", "severity='medium'"), ("soc_events", "severity NOT IN ('critical','high','medium')")))}) x
             ORDER BY {sev_ord}, ts DESC LIMIT 90""", args * 4)
     else:
         cols_sel = """id, ts, source, log_type, subtype, observer, device_id, src_ip, dst_ip, src_port, dst_port,
             src_zone, dst_zone, src_country, app, url_category, rule, threat_name, username, severity, action, bytes"""
         recent = db.q(f"""WITH bounded AS (
-            (SELECT {cols_sel}, 1 AS sr FROM soc_events WHERE {wh} AND severity='critical' ORDER BY ts DESC LIMIT 150)
+            (SELECT {cols_sel}, 1 AS sr FROM soc_pick WHERE {wh} AND severity='critical' ORDER BY ts DESC LIMIT 150)
             UNION ALL
-            (SELECT {cols_sel}, 2 AS sr FROM soc_events WHERE {wh} AND severity='high' ORDER BY ts DESC LIMIT 150)
+            (SELECT {cols_sel}, 2 AS sr FROM soc_pick WHERE {wh} AND severity='high' ORDER BY ts DESC LIMIT 150)
             UNION ALL
             (SELECT {cols_sel}, 3 AS sr FROM soc_events WHERE {wh} AND severity='medium' ORDER BY ts DESC LIMIT 120)
             UNION ALL
@@ -1022,7 +1022,7 @@ def _soc_dashboard_compute(hours: int, site: str, host: str, zone: str, action: 
                 "last_detail": pan_src["last_detail"],
             } if pan_src else None,
             "has_sample": has_sample,
-            "counting_from": since if counted and (since := logroll.covered("soc")) > logroll.window("soc_roll", hours)[1] else None,  # after an update, until all stored logs are counted
+            "counting_from": since if counted and (since := max(logroll.covered("soc"), logroll.covered("pick"))) > logroll.window("soc_roll", hours)[1] else None,  # after an update, until all stored logs are counted
         },
         "kpis": {
             "threats": kpi["threats"],
@@ -1131,7 +1131,7 @@ def soc_panorama_sync(request: Request, u=O):
 
 
 def _drop_sample():
-    with logroll.held("soc"):  # not while a round is counting those rows
+    with logroll.held():  # not while a round is counting those rows
         db.ex("DELETE FROM soc_events WHERE source='sample'")
         logroll.forget_sample()
     cache.clear("scans")
@@ -1214,7 +1214,7 @@ def soc_sample_seed(request: Request, u=A):
                 "action": "auth-failed" if is_fail else "allow", "bytes": rng.randint(2000, 500000), "raw": f"SAMPLE PAN-OS GLOBALPROTECT {usr}",
             })
     store_batch(rows)
-    logroll.catch_up("soc")
+    logroll.catch_up()
     cache.clear("scans")
     _clear_soc_cache()
     audit(request, "soc.sample.seed", f"{len(rows)} events")
@@ -1908,8 +1908,8 @@ def _soc_analyst_queue_compute(hours: int, category: str, q: str, limit: int, ob
         app, url_category, rule, threat_name, username, severity, action"""
     # Each part walks one index from the newest row back and stops at its limit, instead of reading and sorting every row of the day
     since = "ts >= now() - (%s * interval '1 hour')"
-    serious = " UNION ALL ".join(f"(SELECT {q_cols} FROM soc_events WHERE {since} AND severity='{sev}' AND log_type = ANY(%s){extra_sql} ORDER BY ts DESC LIMIT 2500)" for sev in ("critical", "high"))
-    other = " UNION ALL ".join(f"""(SELECT {q_cols} FROM soc_events WHERE {since} AND log_type=%s AND severity NOT IN ('critical','high')
+    serious = " UNION ALL ".join(f"(SELECT {q_cols} FROM soc_pick WHERE {since} AND severity='{sev}' AND log_type = ANY(%s){extra_sql} ORDER BY ts DESC LIMIT 2500)" for sev in ("critical", "high"))
+    other = " UNION ALL ".join(f"""(SELECT {q_cols} FROM {'soc_events' if t in ('threat', 'url', 'traffic') else 'soc_pick'} WHERE {since} AND log_type=%s AND severity NOT IN ('critical','high')
         {"" if t in ("threat", "url") else "AND (severity = 'medium' OR lower(action) = ANY(%s) OR lower(action) LIKE '%%fail%%')"}{extra_sql} ORDER BY ts DESC LIMIT 2000)""" for t in types)
     other_p = [x for t in types for x in [hours, t, *([] if t in ("threat", "url") else [list(DENY_ACTIONS)]), *extra_p]]
     rows = db.q(f"""WITH candidate_pool AS (
@@ -2092,7 +2092,9 @@ def _compute_correlations(hours: int = 24) -> list[dict]:
     gp_ok_subs = list(GP_TUNNEL_SUCCESS_SUBTYPES)
     gp_gw_subs = list(GP_GATEWAY_TUNNEL_SUBTYPES)
     try:
-        bf_ok = db.q("""WITH gp_ok AS (
+        bf_ok = db.q("""WITH bad AS MATERIALIZED (SELECT src_ip, lower(username) uname, ts FROM soc_pick WHERE ts >= now() - ((%s + 1) * interval '1 hour')
+                AND log_type='globalprotect' AND src_ip <> '' AND username <> '' AND (action='auth-failed' OR action LIKE '%%fail%%')),
+            gp_ok AS (
                 SELECT src_ip, lower(username) AS uname, max(username) AS username,
                     max(observer) AS observer, max(src_country) AS country,
                     max(ts) AS ok_ts,
@@ -2100,22 +2102,17 @@ def _compute_correlations(hours: int = 24) -> list[dict]:
                     count(*) FILTER (WHERE lower(subtype) = ANY(%s)) AS gw_oks,
                     max(subtype) FILTER (WHERE lower(subtype) = ANY(%s)) AS gw_stage,
                     max(subtype) AS any_stage
-                FROM soc_events
+                FROM soc_pick
                 WHERE ts >= now() - (%s * interval '1 hour')
                   AND log_type='globalprotect' AND src_ip <> '' AND username <> ''
                   AND action IN ('allow','success','succeeded')
                   AND lower(subtype) = ANY(%s)
                 GROUP BY src_ip, lower(username)
             )
-            SELECT o.src_ip, o.username, o.observer, o.country, o.ok_ts, o.oks, o.gw_oks,
-                COALESCE(o.gw_stage, o.any_stage) AS ok_stage,
-                f.fails
-            FROM gp_ok o
-            CROSS JOIN LATERAL (SELECT count(*) fails FROM soc_events f
-                WHERE f.src_ip = o.src_ip AND f.src_ip <> '' AND f.ts <= o.ok_ts AND f.ts >= o.ok_ts - interval '60 minutes'
-                  AND f.log_type='globalprotect' AND lower(f.username) = o.uname AND (f.action='auth-failed' OR f.action LIKE '%%fail%%')) f
-            WHERE f.fails >= 5
-            ORDER BY (o.gw_oks > 0) DESC, fails DESC LIMIT 10""", (gp_gw_subs, gp_gw_subs, hours, gp_ok_subs))
+            SELECT o.src_ip, o.username, o.observer, o.country, o.ok_ts, o.oks, o.gw_oks, COALESCE(o.gw_stage, o.any_stage) AS ok_stage, count(*) AS fails
+            FROM gp_ok o JOIN bad f ON f.src_ip = o.src_ip AND f.uname = o.uname AND f.ts <= o.ok_ts AND f.ts >= o.ok_ts - interval '60 minutes'
+            GROUP BY 1, 2, 3, 4, 5, 6, 7, 8 HAVING count(*) >= 5
+            ORDER BY (o.gw_oks > 0) DESC, fails DESC LIMIT 10""", (hours, gp_gw_subs, gp_gw_subs, hours, gp_ok_subs))
         for r in bf_ok:
             has_tunnel = (r.get("gw_oks") or 0) > 0
             stage_s = f" [{r['ok_stage']}]" if r.get("ok_stage") else ""
@@ -2144,7 +2141,7 @@ def _compute_correlations(hours: int = 24) -> list[dict]:
     # 2. Foreign / Multi-Country Successful VPN Login (verified gateway tunnel events only)
     try:
         f_vpn = db.q("""SELECT username, src_ip, src_country, max(observer) AS observer, count(*) AS n, max(ts) AS last_ts
-            FROM soc_events
+            FROM soc_pick
             WHERE ts >= now() - (%s * interval '1 hour')
               AND log_type='globalprotect'
               AND username <> ''
@@ -2357,7 +2354,7 @@ def soc_edl_txt(auto_bf: int = 0, u=R):
     ips = [r["ip"] for r in db.q("SELECT ip FROM soc_edl WHERE expires_at IS NULL OR expires_at > now() ORDER BY added_at DESC LIMIT 5000")]
     seen = set(ips)
     if auto_bf:
-        bf_rows = db.q("""SELECT src_ip FROM soc_events
+        bf_rows = db.q("""SELECT src_ip FROM soc_pick
             WHERE ts >= now() - interval '24 hours'
               AND (action='auth-failed' OR (log_type='globalprotect' AND action LIKE '%%fail%%'))
               AND src_ip <> ''

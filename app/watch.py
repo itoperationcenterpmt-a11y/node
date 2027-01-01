@@ -126,9 +126,9 @@ def vpn_attack():
     """One alert, not one per log line, while VPN logins fail far more often than people mistype a password."""
     limit = num("vpn_fail_alert")
     row = db.q1("SELECT id, updated_at < now() - (%s * interval '1 minute') quiet FROM alerts WHERE fingerprint=%s AND state<>'resolved'", (VPN_WINDOW_MIN, VPN_FP))
-    seen = db.q1(f"SELECT count(*) n, count(DISTINCT src_ip) ips FROM soc_events WHERE {VPN_FAILED}", (VPN_WINDOW_MIN,)) if limit else {"n": 0, "ips": 0}
+    seen = db.q1(f"SELECT count(*) n, count(DISTINCT src_ip) ips FROM soc_pick WHERE {VPN_FAILED}", (VPN_WINDOW_MIN,)) if limit else {"n": 0, "ips": 0}
     if limit and seen["n"] >= limit:
-        countries = ", ".join(r["src_country"] for r in db.q(f"SELECT src_country FROM soc_events WHERE {VPN_FAILED} AND src_country<>'' GROUP BY 1 ORDER BY count(*) DESC LIMIT 3", (VPN_WINDOW_MIN,)))
+        countries = ", ".join(r["src_country"] for r in db.q(f"SELECT src_country FROM soc_pick WHERE {VPN_FAILED} AND src_country<>'' GROUP BY 1 ORDER BY count(*) DESC LIMIT 3", (VPN_WINDOW_MIN,)))
         lang = settings.get("notify_lang")
         title = i18n.render(i18n.item("alert.vpn_attack", n=seen["n"], min=VPN_WINDOW_MIN, ips=seen["ips"], countries=countries or "-"), lang)[:300]
         if row:

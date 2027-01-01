@@ -6,15 +6,16 @@ Pages read those tables. After an update the worker also counts the logs that ar
 
     soc_roll   firewall logs per slot, firewall and one dimension (DIMS)
     soc_src    firewall logs per hour and source address: alarming lines (h), threats (t), and the targets (d) and ports (p) an internal address was stopped at
+    soc_pick   the serious, VPN and failed sign-in logs themselves, which pages list one by one
     log_roll   event log lines per slot, device, source and severity
 
 Everything here can be worked out again from the raw logs, so backups leave it out."""
-import datetime as dt, logging, threading, time
+import contextlib, datetime as dt, logging, threading, time
 from . import db, settings
 
 log = logging.getLogger("node")
 UTC = dt.timezone.utc
-TABLES = ("soc_roll", "soc_src", "log_roll", "log_roll_state")
+TABLES = ("soc_roll", "soc_src", "soc_pick", "log_roll", "log_roll_state")
 TICK, SETTLE = 20, 20  # seconds. An id is handed out a moment before its row can be read, so ids are counted only when they are SETTLE seconds old
 CHUNK, WORK_S = 100_000, 3.0  # rows per step at first; afterwards as many as fit in about WORK_S seconds
 STEP = 1800
@@ -69,8 +70,20 @@ def _log_sql() -> tuple[str, dict]:
         SELECT max(ts) t FROM r""", {}
 
 
-STREAMS = {"soc": ("soc_events", _soc_sql), "log": ("events", _log_sql)}
+PICK = "id, ts, source, log_type, subtype, observer, device_id, src_ip, dst_ip, src_port, dst_port, src_zone, dst_zone, src_country, app, url_category, rule, threat_name, username, severity, action, bytes"
+
+
+def _pick_sql() -> tuple[str, dict]:
+    from . import soc
+    return f"""WITH r AS MATERIALIZED (SELECT {PICK}, severity IN ('critical','high') OR log_type='globalprotect' OR action='auth-failed'
+                    OR (log_type IN ('system','config') AND (severity='medium' OR lower(action) = ANY(%(deny)s) OR lower(action) LIKE '%%fail%%')) keep FROM soc_events WHERE id > %(a)s AND id <= %(b)s),
+        one AS (INSERT INTO soc_pick({PICK}) SELECT {PICK} FROM r WHERE keep ON CONFLICT DO NOTHING)
+        SELECT max(ts) t FROM r""", {"deny": list(soc.DENY_ACTIONS)}
+
+
+STREAMS = {"pick": ("soc_events", _pick_sql), "soc": ("soc_events", _soc_sql), "log": ("events", _log_sql)}
 _locks = {k: threading.Lock() for k in STREAMS}
+_disk = threading.Lock()  # one stream at a time reads old logs
 
 
 # ---------- counting ----------
@@ -138,24 +151,34 @@ def _run(stream):
                     if mark and now - seen >= SETTLE:
                         _live(stream, mark)
                     mark, seen, due = _top(stream), time.monotonic(), time.monotonic() + TICK
-                done, size, took = _back(stream, size)
-            time.sleep(TICK if done else max(.2, took))  # the disk is busy at most half of the time
+            # the picked logs of the last two days come first: without them the security pages have little to show
+            if not done and (stream == "pick" or covered("pick") < dt.datetime.now(UTC) - dt.timedelta(hours=48)):
+                with _disk:
+                    with _locks[stream]:
+                        done, size, took = _back(stream, size)
+                    time.sleep(max(.2, took))  # the disk is busy at most half of the time
+                time.sleep(.1)  # let another stream have its turn
+            else:
+                time.sleep(TICK if done else 5)
         except Exception as e:
             log.warning("counting the %s logs failed, trying again in a minute: %s", stream, e)
             time.sleep(60)
 
 
-def catch_up(stream):
-    """Count what was just stored, without waiting for the next round."""
-    with _locks[stream]:
-        top = _top(stream)
-        time.sleep(1)
-        _live(stream, top)
+def catch_up():
+    """Count the firewall logs that were just stored, without waiting for the next round."""
+    top = _top("soc")
+    time.sleep(1)
+    for k in ("pick", "soc"):
+        with _locks[k]:
+            _live(k, top)
 
 
-def held(stream):
-    """Keeps the counting still inside a `with` block."""
-    return _locks[stream]
+@contextlib.contextmanager
+def held():
+    """Keeps the counting of firewall logs still inside a `with` block."""
+    with _locks["pick"], _locks["soc"]:
+        yield
 
 
 def _late():
@@ -190,6 +213,7 @@ def reset(c):
 def forget_sample():
     for t in ("soc_roll", "soc_src"):
         db.ex(f"DELETE FROM {t} WHERE sample")
+    db.ex("DELETE FROM soc_pick WHERE source='sample'")
 
 
 def purge():
@@ -197,6 +221,7 @@ def purge():
     for t, (fine, hours) in FINE.items():
         db.purge_batched(t, "step=%s AND bucket < now() - (%s * interval '1 day')", (STEP, days))
         db.purge_batched(t, "step=%s AND bucket < now() - (%s * interval '1 hour')", (fine, hours + 2))
+    db.purge_batched("soc_pick", "ts < now() - (%s * interval '1 day')", (days,))
     db.purge_batched("soc_src", f"bucket < now() - interval '{SRC_DAYS} days'")
 
 

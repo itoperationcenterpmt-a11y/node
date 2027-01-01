@@ -134,7 +134,7 @@ def build(kind: str, sites: list[str] | None = None, c: dict | None = None, now:
         sec.append(("🚦", L["s_links"], [f"{r['name']} {r['port']}: {L['normal'].format(v=N(r['u']), p=N(r['peak']))}" for r in links]))
     s = []
     if not sites:
-        vpn = db.q1("SELECT count(*) n FROM soc_events WHERE log_type='globalprotect' AND (action='auth-failed' OR action LIKE '%%fail%%') AND ts >= %s AND ts < %s", (a, b))["n"] if kind in ("shift", "daily") else 0  # raw logs are kept for a short time only
+        vpn = db.q1("SELECT count(*) n FROM soc_pick WHERE log_type='globalprotect' AND (action='auth-failed' OR action LIKE '%%fail%%') AND ts >= %s AND ts < %s", (a, b))["n"] if kind in ("shift", "daily") else 0  # raw logs are kept for a short time only
         fw = db.q1("SELECT sum(total)::bigint n FROM log_daily WHERE kind='firewall' AND site='*' AND day BETWEEN %s AND %s", p["days"])["n"] if "days" in p else None
         ep = db.q1("SELECT count(*) n FROM ep_alerts WHERE open")["n"]
         s = [L[k].format(n=N(v)) for k, v in (("vpn", vpn), ("fw", fw), ("ep", ep)) if v]
