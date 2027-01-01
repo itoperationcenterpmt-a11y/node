@@ -25,6 +25,8 @@ def test_isp_story():
     assert slow.startswith("🟠 *Latensi tinggi di link ISP Lintasarta Lembar*\nSekarang: 226 ms, biasanya 28 ms")
     down = T.alert("opened", [fact(before=[{"kind": "high_latency", "value": 226, "at": "2027-01-01T01:40:00+00:00"}], **link)], C)["body"]
     assert "*Link ISP Lintasarta Lembar down*" in down and "Sebelumnya: latensi 226 ms sejak 08:40" in down
+    assert "NODE kehilangan" not in T.alert("resolved", [fact(many="net", sites=["A", "B"])], C)["body"]
+    assert "console" not in T.alert("opened", [fact(analysis={"actions": [{"code": "act.console", "p": {}}]}, **link)], C)["body"]
     for kind in T.KEY:  # every kind, both languages, open and over
         for lang in T.WORDS:
             for event in ("opened", "resolved"):

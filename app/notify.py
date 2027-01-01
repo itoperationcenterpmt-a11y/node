@@ -91,8 +91,8 @@ def facts(a: dict, dev_name: str, extra: dict | None = None) -> dict:
     if a.get("device_id") and a["kind"] == "high_latency":  # what is normal for this link, from the days before
         usual = db.q1("SELECT percentile_cont(.5) WITHIN GROUP (ORDER BY ping_ms) v FROM avail_daily WHERE device_id=%s AND ping_ms IS NOT NULL AND day BETWEEN current_date-15 AND current_date-1", (a["device_id"],))["v"]
     if a.get("device_id") and a["kind"] == "device_down":  # the trouble that led to it
-        before = [{"kind": r["kind"], "value": r["value"], "at": r["at"].isoformat()} for r in db.q("""SELECT DISTINCT ON (kind) kind, value, coalesce(last_opened,opened_at) at FROM alerts WHERE device_id=%s AND kind IN ('high_latency','packet_loss')
-                   AND (state<>'resolved' OR resolved_at > now() - interval '30 minutes') ORDER BY kind, id DESC""", (a["device_id"],))]
+        before = [{"kind": r["kind"], "value": r["value"], "at": r["at"].isoformat()} for r in db.q("""SELECT DISTINCT ON (kind) kind, value, coalesce(last_opened,opened_at) at FROM alerts WHERE device_id=%s AND kind IN ('high_latency','packet_loss') AND coalesce(last_opened,opened_at) < %s
+                   AND (state<>'resolved' OR resolved_at > now() - interval '30 minutes') ORDER BY kind, id DESC""", (a["device_id"], a.get("last_opened") or a["opened_at"]))]
     shared = {"cause.shared_net": "net", "cause.shared_site": "site"}.get((an.get("cause") or {}).get("code"), "")
     hit, duty_ = an.get("impact") or {}, x.get("on_duty") or {}
     iso = lambda t: t.isoformat() if t else None
