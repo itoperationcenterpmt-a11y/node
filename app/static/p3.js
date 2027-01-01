@@ -68,6 +68,17 @@ NODE.pages.configure = async (v, r) => {
     await T[k]($("#tb", v));
   };
 
+  const approveGolden = (sid, devName, onDone) => confirmBox(
+    `${t("Approve the latest configuration as the new Golden baseline for")} ${devName}?`,
+    async () => {
+      try {
+        await post(`/config/snapshots/${sid}/golden`);
+        toast(t("Golden baseline updated"));
+        onDone();
+      } catch (er) { fail(er) }
+    }
+  );
+
   const openSnapModal = async sid => {
     const s = await api("/config/snapshots/" + sid);
     const allLines = (s.content || "").split("\n");
@@ -106,7 +117,21 @@ NODE.pages.configure = async (v, r) => {
   const T = {
     async backups(el) {
       let dev = "", q = "", searchMode = "table", goldenOnly = false;
-      const openCompare = async (a, b) => { try { const d = await api(`/config/diff?a=${a}&b=${b}`); modal(html`<h3>${d.a.device} → ${d.b.device}</h3><div class="mute sm">${dt(d.a.taken_at)} → ${dt(d.b.taken_at)}</div>${diffHtml(d.lines)}<div class="row" style="justify-content:flex-end;margin-top:10px"><button class="btn" data-act="closeModal">${t("Close")}</button></div>`) } catch (e) { fail(e) } };
+      const openCompare = async (a, b, approveInfo = null) => {
+        try {
+          const d = await api(`/config/diff?a=${a}&b=${b}`);
+          const m = modal(html`<h3>${d.a.device} → ${d.b.device}</h3><div class="mute sm">${dt(d.a.taken_at)} → ${dt(d.b.taken_at)}</div>${diffHtml(d.lines)}<div class="row" style="justify-content:flex-end;gap:8px;margin-top:10px">${op && approveInfo ? html`<button class="btn pri" id="cmpApprove">★ ${t("Approve as Golden")}</button>` : ""}<button class="btn" data-act="closeModal">${t("Close")}</button></div>`);
+          $("#cmpApprove", m)?.addEventListener("click", async e => {
+            e.target.disabled = true;
+            try {
+              await post(`/config/snapshots/${approveInfo.latestId}/golden`);
+              m.remove();
+              toast(t("Golden baseline updated"));
+              draw();
+            } catch (er) { fail(er); e.target.disabled = false }
+          });
+        } catch (e) { fail(e) }
+      };
       const devIp = Object.fromEntries(devs.map(d => [d.name, (d.ip || "").toLowerCase()]));
       const draw = async () => {
         const [rows, allSnaps, drift] = await Promise.all([
@@ -124,7 +149,7 @@ NODE.pages.configure = async (v, r) => {
           <section class="card cfgsum"><div class="ovs-h ${missingDevs.length || changed.length ? "warn" : "good"}">${ic(missingDevs.length || changed.length ? "bell" : "admin")}<h2>${missingDevs.length ? `${missingDevs.length} ${t(missingDevs.length === 1 ? "device has no backup" : "devices have no backup")}` : changed.length ? `${changed.length} ${t(changed.length === 1 ? "device changed since its approved configuration" : "devices changed since their approved configuration")}` : sshDevs.length ? t("Every device is backed up") : t("No device has an SSH credential yet")}</h2>
               ${op && missingDevs.length ? html`<button class="btn pri right" id="bkRunMiss">${t("Back up these now")} (${missingDevs.length})</button>` : ""}</div>
             <p class="mute">${sshDevs.length - missingDevs.length} ${t("of")} ${sshDevs.length} ${t("devices backed up")} · ${goldenIds.size} ${t("with an approved configuration")} · ${covRows.length} ${t("snapshots stored, encrypted")}</p>
-            ${changed.length ? html`<h3>${t("Changed since approved")}</h3>${changed.slice(0, 8).map(d => html`<div class="lrow"><i class="sevd warning"></i><span class="lt"><b>${d.device}</b><small>${d.site} · ${d.drift_lines} ${t("lines differ")} · ${ago(d.latest_at)}</small></span><button class="btn sm" data-dcmp="${d.golden_id}|${d.latest_id}">${t("Compare")}</button></div>`)}${changed.length > 8 ? html`<p class="mute sm">+${changed.length - 8}</p>` : ""}` : ""}
+            ${changed.length ? html`<h3>${t("Changed since approved")}</h3>${changed.slice(0, 8).map(d => html`<div class="lrow"><i class="sevd warning"></i><span class="lt"><b>${d.device}</b><small>${d.site} · ${d.drift_lines} ${t("lines differ")} · ${ago(d.latest_at)}</small></span><span class="row nowrap" style="gap:6px"><button class="btn sm" data-dcmp="${d.golden_id}|${d.latest_id}" data-dname="${d.device}">${t("Compare")}</button>${op ? html`<button class="btn sm pri" data-dgold="${d.latest_id}" data-dname="${d.device}" title="${t("Set latest snapshot as Golden baseline")}">★ ${t("Approve as Golden")}</button>` : ""}</span></div>`)}${changed.length > 8 ? html`<p class="mute sm">+${changed.length - 8}</p>` : ""}` : ""}
             ${missingDevs.length ? html`<h3>${t("Without a backup")}</h3><div class="brs">${missingDevs.slice(0, 24).map(d => html`<button class="br warn" data-dp="${d.id}"><b>${d.name}</b><small>${d.site || d.ip}</small></button>`)}</div>${missingDevs.length > 24 ? html`<p class="mute sm">+${missingDevs.length - 24}</p>` : ""}` : ""}</section>
 
           <div class="cfg-toolbar">
@@ -156,7 +181,8 @@ NODE.pages.configure = async (v, r) => {
           <div class="tw"><table><thead><tr><th style="width:32px"></th><th>${t("Device")}</th><th>${t("Taken")}</th><th>${t("Source")}</th><th>${t("By")}</th><th>SHA</th><th style="text-align:right"></th></tr></thead><tbody id="bkTb"></tbody></table></div><div class="empty" id="bkEmpty" hidden>${t("No backups yet")}</div>`.s;
 
         $$("[data-dp]", el).forEach(b => b.onclick = () => NODE.devPanel(b.dataset.dp));
-        $$("[data-dcmp]", el).forEach(b => b.onclick = () => { const [a, c] = b.dataset.dcmp.split("|"); openCompare(a, c) });
+        $$("[data-dcmp]", el).forEach(b => b.onclick = () => { const [a, c] = b.dataset.dcmp.split("|"); openCompare(a, c, { latestId: c, device: b.dataset.dname }) });
+        $$("[data-dgold]", el).forEach(b => b.onclick = () => approveGolden(b.dataset.dgold, b.dataset.dname, draw));
         $("#bkRunMiss", el)?.addEventListener("click", async e => {
           e.target.disabled = true;
           try {
@@ -375,6 +401,14 @@ NODE.pages.configure = async (v, r) => {
       const [rows, rules, drift] = await Promise.all([api("/config/compliance"), api("/config/rules"), api("/config/drift").catch(() => [])]);
       const devsN = [...new Set(rows.map(r => r.device))], ruleN = [...new Set(rows.map(r => r.rule))], g = (d, r) => rows.find(x => x.device === d && x.rule === r);
       const bad = rows.filter(r => !r.pass).length, drifted = drift.filter(x => x.drifted).length;
+      const compIssues = bad + drifted;
+      tabBadges.compliance = compIssues > 0 ? { txt: String(compIssues), cls: "bad", title: `${compIssues} compliance/drift issues` } : null;
+      const compBtn = $('.cfg-tabs button[data-t="compliance"]', v);
+      if (compBtn) {
+        const oldBd = $(".cfg-tbd", compBtn);
+        if (oldBd) oldBd.remove();
+        if (tabBadges.compliance) compBtn.insertAdjacentHTML("beforeend", `<em class="cfg-tbd is-${tabBadges.compliance.cls}" title="${esc(tabBadges.compliance.title)}">${esc(tabBadges.compliance.txt)}</em>`);
+      }
       let failOnly = false;
       el.innerHTML = html`
         <div class="cfg-kpis" style="grid-template-columns:repeat(3,minmax(0,1fr))">
@@ -393,7 +427,7 @@ NODE.pages.configure = async (v, r) => {
         </div>
         <div class="card" style="margin-bottom:14px"><div class="hd"><h3>${t("Golden Baseline Drift")}</h3><span class="mute sm right">${t("Mark any snapshot as ★ Golden under Backups to enable drift alerting.")}</span></div>
           ${drift.length ? html`<div class="tw"><table><thead><tr><th>${t("Device")}</th><th>${t("Golden Baseline")}</th><th>${t("Latest Snapshot")}</th><th>${t("Status")}</th><th></th></tr></thead><tbody>
-            ${drift.map(x => html`<tr><td><b>${x.device}</b></td><td class="sm mute">${dt(x.golden_at)}</td><td class="sm mute">${dt(x.latest_at)}</td><td>${x.drifted ? chip("warning", `${t("Drifted")} (${x.drift_lines} lines)`) : chip("up", t("Clean"))}</td><td>${x.drifted ? html`<button class="btn sm" data-ddiff="${x.golden_id}:${x.latest_id}">${t("Compare vs Golden")}</button>` : ""}</td></tr>`)}
+            ${drift.map(x => html`<tr><td><b>${x.device}</b></td><td class="sm mute">${dt(x.golden_at)}</td><td class="sm mute">${dt(x.latest_at)}</td><td>${x.drifted ? chip("warning", `${t("Drifted")} (${x.drift_lines} lines)`) : chip("up", t("Clean"))}</td><td class="nowrap" style="text-align:right">${x.drifted ? html`<button class="btn sm" data-ddiff="${x.golden_id}:${x.latest_id}">${t("Compare vs Golden")}</button>${op ? html` <button class="btn sm pri" data-dgold="${x.latest_id}" data-dname="${x.device}" title="${t("Set latest snapshot as Golden baseline")}">★ ${t("Approve as Golden")}</button>` : ""}` : ""}</td></tr>`)}
           </tbody></table></div>` : html`<div class="empty">${t("No Golden baselines set yet. Open Backups and click ★ Golden on a known-good config.")}</div>`}
         </div>
         ${rows.length ? html`<div class="card">
@@ -427,7 +461,23 @@ NODE.pages.configure = async (v, r) => {
         a.download = `node-compliance-${new Date().toISOString().slice(0, 10)}.csv`;
         a.click(); URL.revokeObjectURL(a.href);
       };
-      $$("[data-ddiff]", el).forEach(b => b.onclick = async () => { const [a, c] = b.dataset.ddiff.split(":"); const d = await api(`/config/diff?a=${a}&b=${c}`); modal(html`<h3>${d.a.device} (Golden → Latest)</h3><div class="mute sm">${dt(d.a.taken_at)} → ${dt(d.b.taken_at)}</div>${diffHtml(d.lines)}<div class="row" style="justify-content:flex-end;margin-top:10px"><button class="btn" data-act="closeModal">${t("Close")}</button></div>`) });
+      $$("[data-ddiff]", el).forEach(b => b.onclick = async () => {
+        const [a, c] = b.dataset.ddiff.split(":");
+        try {
+          const d = await api(`/config/diff?a=${a}&b=${c}`);
+          const m = modal(html`<h3>${d.a.device} (Golden → Latest)</h3><div class="mute sm">${dt(d.a.taken_at)} → ${dt(d.b.taken_at)}</div>${diffHtml(d.lines)}<div class="row" style="justify-content:flex-end;gap:8px;margin-top:10px">${op ? html`<button class="btn pri" id="cmpApprove">★ ${t("Approve as Golden")}</button>` : ""}<button class="btn" data-act="closeModal">${t("Close")}</button></div>`);
+          $("#cmpApprove", m)?.addEventListener("click", async e => {
+            e.target.disabled = true;
+            try {
+              await post(`/config/snapshots/${c}/golden`);
+              m.remove();
+              toast(t("Golden baseline updated"));
+              open("compliance");
+            } catch (er) { fail(er); e.target.disabled = false }
+          });
+        } catch (er) { fail(er) }
+      });
+      $$("[data-dgold]", el).forEach(b => b.onclick = () => approveGolden(b.dataset.dgold, b.dataset.dname, () => open("compliance")));
       $$("[data-rd]", el).forEach(b => b.onclick = async () => { await api("/config/rules/" + b.dataset.rd, { method: "DELETE" }).catch(fail); open("compliance") });
       $("#rf", el)?.addEventListener("submit", async e => { e.preventDefault(); const f = new FormData(e.target); try { await post("/config/rules", { name: f.get("name"), pattern: f.get("pattern"), os_profile: f.get("os_profile") || "", severity: f.get("severity") || "warning", must_match: !!f.get("must") }); open("compliance") } catch (er) { fail(er) } });
     },
@@ -827,4 +877,7 @@ NODE.pages.admin = async (v, r) => {
 };
 Object.assign(NODE.ID, { "device has no backup": "perangkat belum punya cadangan", "devices have no backup": "perangkat belum punya cadangan", "device changed since its approved configuration": "perangkat berubah dari konfigurasi yang disetujui", "devices changed since their approved configuration": "perangkat berubah dari konfigurasi yang disetujui",
   "Every device is backed up": "Semua perangkat sudah dicadangkan", "No device has an SSH credential yet": "Belum ada perangkat dengan kredensial SSH", "Back up these now": "Cadangkan sekarang", "devices backed up": "perangkat tercadangkan", "with an approved configuration": "punya konfigurasi yang disetujui", "snapshots stored, encrypted": "snapshot tersimpan, terenkripsi",
-  "Changed since approved": "Berubah sejak disetujui", "lines differ": "baris berbeda", "Without a backup": "Tanpa cadangan", "Compare": "Bandingkan", "failed": "gagal" });
+  "Changed since approved": "Berubah sejak disetujui", "lines differ": "baris berbeda", "Without a backup": "Tanpa cadangan", "Compare": "Bandingkan", "failed": "gagal",
+  "Approve as Golden": "Setujui sebagai Golden", "Set latest snapshot as Golden baseline": "Jadikan snapshot terbaru sebagai Golden baseline",
+  "Approve the latest configuration as the new Golden baseline for": "Setujui konfigurasi terbaru sebagai Golden baseline baru untuk",
+  "Golden baseline updated": "Golden baseline diperbarui" });
