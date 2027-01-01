@@ -740,18 +740,7 @@ NODE.pages.admin = async (v, r) => {
       }; draw();
     },
     sources: el => NODE.adminSources(el),
-    async notify(el) {
-      const rows = await api("/admin/channels");
-      el.innerHTML = html`${rows.length ? rows.map(c => html`<div class="card" style="margin-bottom:10px"><div class="row"><b>${c.name}</b><span class="mute sm">${c.kind} · ${t("from")} ${c.min_severity}</span>${c.level === 2 ? chip("warning", t("Escalation")) : ""}<button class="btn sm right" data-ct="${c.id}">${t("Send test")}</button><button class="btn sm dng" data-cx="${c.id}">${t("Delete")}</button></div></div>`) : html`<div class="empty">${t("No channels yet")}</div>`}
-        <form id="nf" class="card"><div class="hd"><h3>${t("New channel")}</h3></div><div class="grid g4">${F("name", t("Name"))}<label class="f"><span>${t("Type")}</span><select name="kind" id="nk" style="width:100%"><option value="webhook">Webhook</option><option value="email">Email (SMTP)</option></select></label>
-        <label class="f"><span>${t("Minimum severity")}</span><select name="min_severity" style="width:100%"><option>info</option><option selected>warning</option><option>critical</option></select></label><label class="f"><span>${t("Who hears about it")}</span><select name="level" style="width:100%"><option value="1">${t("Every alert")}</option><option value="2">${t("Escalation: only what nobody picked up")}</option></select></label></div><div id="nfld"></div><button class="btn pri">${t("Save")}</button></form><div id="arb" style="margin-top:14px"></div>`.s;
-      NODE.alertRules($("#arb", el)).catch(fail);
-      const fld = () => { $("#nfld", el).innerHTML = ($("#nk", el).value === "webhook" ? html`<div class="grid g2">${F("url", "URL")}${F("auth", "Authorization header (optional)")}</div>` : html`<div class="grid g3">${F("host", "SMTP host")}${F("port", "Port", "587")}${F("user", t("User"))}${F("password", t("Password"), "", "password")}${F("from", t("From"))}${F("to", t("To"))}</div>`).s };
-      $("#nk", el).onchange = fld; fld();
-      $$("[data-ct]", el).forEach(b => b.onclick = async () => { await post(`/admin/channels/${b.dataset.ct}/test`).catch(fail); toast(t("Test sent")) });
-      $$("[data-cx]", el).forEach(b => b.onclick = async () => { await api("/admin/channels/" + b.dataset.cx, { method: "DELETE" }).catch(fail); open("notify") });
-      $("#nf", el).onsubmit = async e => { e.preventDefault(); const f = Object.fromEntries(new FormData(e.target)), { name, kind, min_severity, level, ...config } = f; Object.keys(config).forEach(k => config[k] === "" && delete config[k]); try { await post("/admin/channels", { name, kind, min_severity, level: +level, config }); open("notify") } catch (er) { fail(er) } };
-    },
+    notify: (el, sub) => NODE.notifyAdmin(el, sub),
     async integration(el, sub = "") {
       const mode = sub === "sources" ? "sources" : sub === "sso_chatops" ? "sso_chatops" : "tokens";
       el.innerHTML = html`<div class="bar"><div class="seg">

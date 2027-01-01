@@ -1,10 +1,10 @@
 """Interactive ChatOps Engine for NODE (Telegram Bot polling + Webhook command runner).
 Supports: /status [device], /alerts, /ack <id>, /trace <ip|mac>, /sla [days], /help.
 """
-import json, threading, time, urllib.parse, urllib.request
+import json, re, threading, time, urllib.parse, urllib.request
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
-from . import analyzer, config, db, netutil, reports, security, settings
+from . import analyzer, channels, config, db, netutil, reports, security, settings
 from .security import audit, need
 
 router = APIRouter()
@@ -108,11 +108,25 @@ def chatops_command(b: ChatOpsIn, request: Request, u=O):
 
 
 def _tg_call(token: str, method: str, payload: dict | None = None, timeout: int = 12):
-    url = f"https://api.telegram.org/bot{token}/{method}"
+    url = f"{channels.TG_API}/bot{token}/{method}"
     data = json.dumps(payload).encode() if payload else None
     req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"} if data else {})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read(131072).decode("utf-8", "ignore"))
+
+
+discover = {"until": 0.0, "chats": {}, "error": ""}
+
+
+def _seen(chat: dict):
+    """Chats that wrote to the bot, so an admin can pick one instead of looking up its number."""
+    cid = str(chat.get("id") or "")
+    if re.fullmatch(r"-?\d{3,20}", cid):
+        name = chat.get("title") or " ".join(x for x in (chat.get("first_name"), chat.get("last_name")) if x) or chat.get("username") or cid
+        discover["chats"].pop(cid, None)
+        discover["chats"][cid] = {"id": cid, "name": str(name)[:80], "type": str(chat.get("type") or "")[:20]}
+        while len(discover["chats"]) > 30:
+            discover["chats"].pop(next(iter(discover["chats"])))
 
 
 def _tg_loop():
@@ -121,27 +135,30 @@ def _tg_loop():
         time.sleep(3)
         try:
             s = settings.all_()
-            if str(s.get("chatops_enabled", "false")).lower() != "true":
-                time.sleep(10)
-                continue
+            on = str(s.get("chatops_enabled", "false")).lower() == "true"
+            look = time.time() < discover["until"]  # Administration > Notifications is open and waits for new chats
             tok = security.dec_text(str(s.get("telegram_bot_token") or "").strip())
             allowed = {x.strip() for x in str(s.get("telegram_allowed_chats") or "").split(",") if x.strip()}
-            if not tok or not allowed:
-                time.sleep(10)
+            if not tok or not (look or (on and allowed)):
+                time.sleep(3)
                 continue
+            discover["error"] = ""
             res = _tg_call(tok, f"getUpdates?timeout=10&offset={_tg_offset}", timeout=16)
             for upd in res.get("result") or []:
                 _tg_offset = max(_tg_offset, int(upd["update_id"]) + 1)
-                msg = upd.get("message") or {}
+                msg = upd.get("message") or upd.get("my_chat_member") or {}
+                _seen(msg.get("chat") or {})
                 cid = str((msg.get("chat") or {}).get("id", ""))
                 txt = str(msg.get("text") or "").strip()
-                if not txt or cid not in allowed:
+                if not on or not txt or cid not in allowed:
                     continue
                 who = (msg.get("from") or {}).get("username") or f"tg:{cid}"
                 reply = execute_command(txt, actor=f"tg:{who}")
                 _tg_call(tok, "sendMessage", {"chat_id": cid, "text": reply[:4000]})
         except Exception as e:
-            log.debug("Telegram ChatOps poll: %s", e)
+            code = getattr(e, "code", 0)
+            discover["error"] = "Another application reads the messages of this bot. Use a bot of its own for NODE." if code == 409 else "Telegram refused the bot token" if code in (401, 404) else f"Telegram cannot be reached ({type(e).__name__})"
+            log.debug("Telegram ChatOps poll: %s", type(e).__name__)
             time.sleep(10)
 
 

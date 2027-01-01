@@ -2,6 +2,15 @@
 
 Every change to NODE is listed here. Changes made inside a running system (devices, IPAM, roster, users, settings, scans, remote sessions) are recorded in Admin > Audit log.
 
+## 2.9.0
+
+- **Notifikasi ke Telegram, WhatsApp, dan email** (Administration > Notifications), dengan cara kerja yang sama seperti TERA. Tiap penerima memilih grup alert, lokasi, tingkat, dan laporan. Kanal webhook yang lama tetap berjalan dengan isi yang sama.
+- **Grup jenis notifikasi**: 17 jenis alert disusun dalam enam grup awal yang bisa diubah, ditambah, atau dihapus. Perubahan grup langsung berlaku bagi penerimanya.
+- **Laporan otomatis**: laporan shift setelah tiap pergantian shift, harian, mingguan (Senin), dan bulanan (tanggal 1). Pratinjau teks chat dan emailnya ada di Reports & messages, memakai angka nyata.
+- **Tidak membanjiri**: gangguan yang mulai bersamaan digabung, gangguan yang selesai sebelum terkirim tidak dikirim, gangguan sama yang berulang ditunda, dan jam tenang menahan alert yang tidak kritis. WhatsApp dibatasi per jam dan per hari.
+- **Riwayat kirim 90 hari**: pesan yang gagal dicoba lagi otomatis, dan alasannya tertulis.
+- **Aman untuk server uji**: database yang dipindah ke server lain tidak mengirim apa pun sampai admin menyalakannya di sana.
+
 ## 2.8.2
 
 - **Overview dan laporan lebih cepat**: Overview dibuka dalam sepersekian detik, sebelumnya beberapa detik. Laporan bulanan sepuluh kali lebih cepat dengan angka yang sama.

@@ -28,7 +28,11 @@ Antarmuka adalah HTML, CSS, dan JavaScript biasa tanpa langkah build. Satu-satun
 | `i18n.py`, `i18n/analysis.json` | Teks analisis dua bahasa |
 | `ssh.py` | SSH dan Telnet untuk terminal web, serta pelari perintah |
 | `configure.py` | Backup, diff, template, push, kepatuhan |
-| `notify.py` | Webhook dan email |
+| `notify.py` | Menyerahkan alert ke antrean notifikasi; isi webhook |
+| `deliver.py` | Antrean dan riwayat kirim, penggabungan, percobaan ulang, jam tenang |
+| `channels.py` | Telegram, WhatsApp (WAHA), email |
+| `notifytext.py`, `brief.py` | Kata-kata pesan; laporan shift, harian, mingguan, bulanan |
+| `notifyapi.py` | Administration > Notifications |
 | `security.py` | Sesi, token, hash kata sandi, enkripsi kredensial, audit |
 | `schema.sql` | Skema database, idempoten |
 

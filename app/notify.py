@@ -1,12 +1,9 @@
-import json, queue, smtplib, threading, urllib.parse, urllib.request
+import json, smtplib, traceback, urllib.parse, urllib.request
 from email.message import EmailMessage
-from . import config, db, netutil, security, settings
+from . import config, db, deliver, netutil, notifytext, security, settings
 from .i18n import render
 
 RANK = {"info": 1, "warning": 2, "critical": 3}
-_q: queue.Queue = queue.Queue(maxsize=500)
-_workers_started = False
-_wlock = threading.Lock()
 
 
 def payload(alert: dict, dev_name: str, event: str, lang: str, extra: dict | None = None):
@@ -86,41 +83,29 @@ def _send(ch: dict, p: dict):
             s.send_message(m)
 
 
-def _worker():
-    while True:
-        alert, p, chans, test_channel = _q.get()
-        try:
-            for ch in chans:
-                if not test_channel and RANK[alert["severity"]] < RANK[ch["min_severity"]]:
-                    continue
-                try:
-                    _send(ch, p)
-                except Exception as e:
-                    db.ex("INSERT INTO audit(username,action,target,detail) VALUES ('system','notify.failed',%s,%s)", (ch["name"], str(e)[:300]))
-        finally:
-            _q.task_done()
-
-
-def _ensure_workers():
-    global _workers_started
-    if _workers_started:
-        return
-    with _wlock:
-        if not _workers_started:
-            for _ in range(2):
-                threading.Thread(target=_worker, daemon=True, name="notify-worker").start()
-            _workers_started = True
+def facts(a: dict, dev_name: str, extra: dict | None = None) -> dict:
+    """What a message needs to know about one alert, as plain values."""
+    d = db.q1("SELECT ip,site,role FROM devices WHERE id=%s", (a["device_id"],)) if a.get("device_id") else None
+    an, x, d = a.get("analysis") or {}, extra or {}, d or {}
+    shared = {"cause.shared_net": "net", "cause.shared_site": "site"}.get((an.get("cause") or {}).get("code"), "")
+    hit, duty_ = an.get("impact") or {}, x.get("on_duty") or {}
+    iso = lambda t: t.isoformat() if t else None
+    return {"id": a["id"], "code": a.get("code") or "", "kind": a["kind"], "type": notifytext.type_of(a["kind"], d.get("role", "")), "sev": a["severity"], "title": a["title"], "dev": dev_name or "", "ip": d.get("ip") or "", "site": d.get("site") or "",
+            "role": d.get("role") or "", "port": a.get("port") or "", "value": a.get("value"), "key": a.get("fingerprint") or f"{a['kind']}:{a['id']}", "opened": iso(a.get("last_opened") or a.get("opened_at")), "resolved": iso(a.get("resolved_at")),
+            "many": shared, "n": int(hit.get("devices") or 1), "sites": sorted({s for s in [d.get("site"), *(hit.get("sites") or [])] if s}), "analysis": {k: an[k] for k in ("cause", "confidence", "actions") if k in an},
+            "team": duty_.get("team") or a.get("duty_team") or "", "shift": duty_.get("shift") or a.get("duty_shift") or "", "coordinators": duty_.get("coordinators") or [], "waiting": x.get("waiting_min")}
 
 
 def dispatch(alert: dict, dev_name: str, event: str, test_channel: int | None = None, extra: dict | None = None):
-    """Channels of level 1 hear about every alert. Channels of level 2 hear only about the ones nobody picked up, and when those are over."""
-    _ensure_workers()
-    lang = settings.get("notify_lang")
-    p = payload(alert, dev_name, event, lang, extra)
-    chans = db.q("SELECT * FROM notify_channels WHERE enabled" + (" AND id=%s" if test_channel else " AND level = ANY(%s)"), (test_channel or ([2] if event == "escalated" else [1, 2] if alert.get("escalated_at") else [1]),))
-    if not chans:
-        return
+    """Hand an alert to everybody it concerns: the receivers (Telegram, WhatsApp, email) and the channels (webhook, older email channels).
+    Channels of level 1 hear about every alert; level 2 only about the ones nobody picked up, and when those are over. A problem in here never stops the measuring."""
     try:
-        _q.put_nowait((alert, p, chans, test_channel))
-    except queue.Full:
-        config.log.warning("Notification queue full; dropping %s notification for %s", event, dev_name)
+        chans = db.q("SELECT * FROM notify_channels WHERE enabled" + (" AND id=%s" if test_channel else " AND level = ANY(%s)"), (test_channel or ([2] if event == "escalated" else [1, 2] if alert.get("escalated_at") else [1]),))
+        p = json.loads(json.dumps(payload(alert, dev_name, event, settings.get("notify_lang"), extra), default=str)) if chans else {}
+        for ch in chans:
+            if test_channel or RANK[alert["severity"]] >= RANK[ch["min_severity"]]:
+                deliver.add("test" if test_channel else {"resolved": "recovery", "escalated": "escalation"}.get(event, "alert"), "webhook", channel_id=ch["id"], name=ch["name"], sev=alert["severity"], msg={"subject": alert["title"][:240]}, data=p)
+        if not test_channel and event != "sla_report":  # receivers have reports of their own
+            deliver.queue_alert(event, facts(alert, dev_name, extra))
+    except Exception:
+        config.log.warning("notification for %s was not queued: %s", dev_name, traceback.format_exc())

@@ -98,6 +98,21 @@ CPU dan memori dibaca dari HOST-RESOURCES-MIB. Bila perangkat memakai MIB vendor
 
 ## Notifikasi
 
-Kanal webhook mengirim JSON ke URL Anda, lengkap dengan analisis. Kanal email memakai SMTP. Setiap kanal punya tingkat minimum (info, warning, critical). Bahasa isi notifikasi mengikuti pengaturan `notify_lang`, terlepas dari bahasa yang sedang Anda pakai di layar. Tombol Send test mengirim pesan uji.
+Administration > Notifications punya enam bagian: Receivers, Groups, Reports & messages, Channels, Rules, dan Delivery log.
 
-Kanal bertanda **Escalation** hanya menerima alert kritis yang tidak ditanggapi, dan kabar saat alert itu selesai. Pakai untuk koordinator atau atasan. Nama dan nomor telepon koordinator diambil dari Shift > Personnel.
+**1. Siapkan kanal (Channels)**
+
+- **Telegram**: buat bot lewat @BotFather, tempel tokennya, tekan Connect. Masukkan bot ke grup lalu kirim `/start@nama_bot` di grup itu. Grupnya muncul di halaman; tekan Add. Pakai bot yang tidak dibaca aplikasi lain, termasuk TERA. Bot ini sama dengan bot ChatOps di Integrations.
+- **WhatsApp**: isi `WAHA_API_KEY` di `.env` dengan teks acak yang panjang, jalankan `docker compose --profile whatsapp up -d`, lalu `docker compose up -d app`. Tekan Show QR code dan pindai dari WhatsApp > Perangkat tertaut. Ini bukan layanan resmi WhatsApp, jadi pakai nomor terpisah.
+- **Email**: alamat server SMTP, port, enkripsi, dan pengirim. Untuk server internal dengan sertifikat buatan sendiri, pilih "STARTTLS, certificate not checked".
+- **Webhook**: JSON ke sistem lain, lengkap dengan analisis. Bahasanya mengikuti `notify_lang` di Settings.
+
+**2. Susun grup (Groups)**. Grup adalah kumpulan jenis alert. Ubah nama dan isinya sesuai pembagian tim. Satu jenis boleh masuk beberapa grup.
+
+**3. Tambah penerima (Receivers)**. Pilih grup, lokasi, tingkat alert, dan laporan. Tanpa grup berarti semua jenis; tanpa lokasi berarti semua cabang dan NODE sendiri. Penerima yang dibatasi lokasi juga mendapat laporan untuk lokasi itu saja. Centang "Critical alerts nobody acknowledged" untuk koordinator atau atasan: mereka diberi tahu saat alert kritis tidak ditanggapi. Nama dan nomor telepon koordinator yang bertugas diambil dari halaman Shift.
+
+**4. Laporan**. Laporan shift dikirim lima menit setelah pergantian shift; harian, mingguan (Senin), dan bulanan (tanggal 1) pada jam di Rules. Bila NODE mati pada jam itu, laporan masih dikirim sampai empat jam sesudahnya. Lihat isinya lebih dulu di Reports & messages.
+
+Supaya tidak membanjiri: alert menunggu 20 detik dan digabung bila lebih dari tiga, gangguan yang selesai sebelum terkirim tidak dikirim, dan gangguan sama yang berulang ditunda. Jam tenang hanya menahan alert yang tidak kritis.
+
+Database yang dipulihkan di server lain tidak mengirim apa pun sampai admin menekan **Send from this server**. Hal yang sama terjadi bila database PROD dipindah ke server database baru, jadi periksa halaman ini sesudahnya.

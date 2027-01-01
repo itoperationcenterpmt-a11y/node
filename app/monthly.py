@@ -35,8 +35,12 @@ def available(a: dt.date, b: dt.date, site: str) -> dict:
 
 
 def interruptions(a: dt.date, b: dt.date, site: str) -> list[dict]:
+    return cuts(rollup.span(a)[0], rollup.span(b)[1], site)
+
+
+def cuts(t0: dt.datetime, t1: dt.datetime, site: str = "") -> list[dict]:
     """Every time a device did not answer for at least two minutes. Devices of one site that went down together count as one interruption."""
-    t0, t1 = rollup.span(a)[0], min(rollup.span(b)[1], dt.datetime.now(dt.timezone.utc))
+    t1 = min(t1, dt.datetime.now(dt.timezone.utc))
     ev = db.q(f"SELECT e.ts,e.device_id,e.detail,d.name,d.site,d.role FROM device_events e JOIN devices d ON d.id=e.device_id WHERE d.enabled AND e.kind='status' AND e.ts >= %s::timestamptz - interval '7 days' AND e.ts < %s", [t0, t1])
     l = sorted(({"site": s["site"], "name": s["name"], "from": max(s["ts"], t0), "to": t, "end": t or t1} for s, t, _ in reports.outages(ev, t1) if (t or t1) > t0), key=lambda x: x["from"])
     many = max(4, db.q1("SELECT count(DISTINCT site) n FROM devices WHERE enabled AND site<>''")["n"] * .3)

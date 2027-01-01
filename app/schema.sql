@@ -416,3 +416,19 @@ CREATE TABLE IF NOT EXISTS avail_daily (day date NOT NULL, device_id int NOT NUL
 CREATE TABLE IF NOT EXISTS blind_rounds (at timestamptz PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS link_daily (day date NOT NULL, device_id int NOT NULL REFERENCES devices(id) ON DELETE CASCADE, port text NOT NULL, in_p95 double precision, out_p95 double precision, util_p95 real, util_max real, PRIMARY KEY (day, device_id, port));
 CREATE TABLE IF NOT EXISTS device_poe (device_id int NOT NULL REFERENCES devices(id) ON DELETE CASCADE, unit int NOT NULL, power_w real NOT NULL, used_w real NOT NULL, state text NOT NULL DEFAULT '', at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (device_id, unit));
+
+-- 2.9: notifications: groups of alert types, receivers, one queue that is also the delivery log. No foreign keys: restoring an older backup must not empty these tables.
+CREATE TABLE IF NOT EXISTS notify_groups (id serial PRIMARY KEY, name text UNIQUE NOT NULL, types text[] NOT NULL DEFAULT '{}', sort int NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS notify_recipients (
+  id serial PRIMARY KEY, name text NOT NULL, channel text NOT NULL CHECK (channel IN ('telegram','whatsapp','email')), target text NOT NULL,
+  groups int[] NOT NULL DEFAULT '{}', sites text[] NOT NULL DEFAULT '{}', level text NOT NULL DEFAULT 'critical' CHECK (level IN ('critical','warning','info','none')),
+  escalation boolean NOT NULL DEFAULT false, reports text[] NOT NULL DEFAULT '{}', enabled boolean NOT NULL DEFAULT true, created_at timestamptz NOT NULL DEFAULT now(), UNIQUE (channel, target));
+CREATE TABLE IF NOT EXISTS notify_messages (
+  id bigserial PRIMARY KEY, created_at timestamptz NOT NULL DEFAULT now(), kind text NOT NULL, channel text NOT NULL, recipient_id int, channel_id int, to_name text NOT NULL DEFAULT '', target text NOT NULL DEFAULT '',
+  key text NOT NULL DEFAULT '', severity text NOT NULL DEFAULT 'info', subject text NOT NULL DEFAULT '', body text NOT NULL DEFAULT '', html text NOT NULL DEFAULT '', data jsonb NOT NULL DEFAULT '{}',
+  status text NOT NULL DEFAULT 'queued', step int NOT NULL DEFAULT 0, attempts int NOT NULL DEFAULT 0, next_try timestamptz NOT NULL DEFAULT now(), expires_at timestamptz NOT NULL DEFAULT now() + interval '6 hours',
+  sent_at timestamptz, detail text NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS notify_messages_due ON notify_messages(channel, next_try) WHERE status IN ('queued','sending');
+CREATE INDEX IF NOT EXISTS notify_messages_key ON notify_messages(recipient_id, key, id DESC);
+CREATE INDEX IF NOT EXISTS notify_messages_at ON notify_messages(created_at DESC);
+CREATE TABLE IF NOT EXISTS notify_state (key text PRIMARY KEY, value jsonb NOT NULL);
