@@ -14,9 +14,21 @@ def fact(**k):
 
 def test_alert_text_in_both_languages():
     a = T.alert("opened", [fact()], C)
-    assert a["body"].startswith("🔴 *KRITIS: Perangkat tidak merespons*\nSW-1 (Gresik)") and "1 Jan 2027, 10:00 WIB" in a["body"]
+    assert a["body"].startswith("🔴 *SW-1 (Gresik) down*\n") and "KRITIS" in a["subject"] and "1 Jan 2027, 10:00 WIB" in a["body"]
     r = T.alert("resolved", [fact()], {**C, "lang": "en"})
-    assert "Device responds again" in r["body"] and "1 h 30 min" in r["body"] and "On duty" not in r["body"]
+    assert "SW-1 (Gresik) is up again" in r["body"] and "1 h 30 min" in r["body"] and "On duty" not in r["body"]
+
+
+def test_isp_story():
+    link = dict(dev="ISP-LINTASARTA-LEMBAR", site="Lembar", role="interchange")
+    slow = T.alert("opened", [fact(kind="high_latency", sev="warning", value=226.4, usual=28, **link)], C)["body"]
+    assert slow.startswith("🟠 *Latensi tinggi di link ISP Lintasarta Lembar*\nSekarang: 226 ms, biasanya 28 ms")
+    down = T.alert("opened", [fact(before=[{"kind": "high_latency", "value": 226, "at": "2027-01-01T01:40:00+00:00"}], **link)], C)["body"]
+    assert "*Link ISP Lintasarta Lembar down*" in down and "Sebelumnya: latensi 226 ms sejak 08:40" in down
+    for kind in T.KEY:  # every kind, both languages, open and over
+        for lang in T.WORDS:
+            for event in ("opened", "resolved"):
+                assert "{" not in T.alert(event, [fact(kind=kind, value=50, port="1/0/1")], {**C, "lang": lang})["body"]
 
 
 def test_names_cannot_break_an_email():

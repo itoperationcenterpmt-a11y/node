@@ -280,7 +280,7 @@ def preview_report(kind: str, rid: int = 0, lang: str = "", u=A):
 @router.get("/preview/alert/{event}")
 def preview_alert(event: str, lang: str = "", u=A):
     """The words of an alert, with an example device."""
-    if event not in ("opened", "resolved", "escalated", "many", "flapping"):
+    if event not in ("opened", "resolved", "escalated", "many", "flapping", "slow", "slow_over"):
         raise HTTPException(404, "Unknown message")
     c = D.ctx()
     c["lang"] = lang if lang in T.WORDS else c["lang"]
@@ -289,12 +289,15 @@ def preview_alert(event: str, lang: str = "", u=A):
 
 def sample(event: str, c: dict) -> dict:
     now = dt.datetime.now(dt.timezone.utc)
-    f = {"id": 42, "code": "NET-DWN-00042", "kind": "device_down", "type": "device_down", "sev": "critical", "title": "", "dev": "CORE-SW-01", "ip": "192.0.2.10", "site": "Gresik", "role": "core", "port": "", "value": None, "key": "sample", "opened": (now - dt.timedelta(minutes=17)).isoformat(),
-         "resolved": now.isoformat(), "many": "", "n": 6, "sites": ["Gresik"], "analysis": {"cause": {"code": "cause.link_down", "p": {"dev": "FW-01", "port": "1/0/24"}}, "confidence": .82, "actions": [{"code": "act.check_power", "p": {"site": "Gresik"}}]},
-         "team": "Team 2", "shift": "Pagi", "coordinators": [{"name": "Nama Koordinator", "phone": "0812xxxxxxx"}] if event == "escalated" else [], "waiting": 15}
+    ago = lambda m: (now - dt.timedelta(minutes=m)).isoformat()
+    isp = {"id": 42, "code": "NET-DWN-00042", "kind": "device_down", "type": "isp_down", "sev": "critical", "title": "", "dev": "ISP-PROVIDER-GRESIK", "ip": "192.0.2.10", "site": "Gresik", "role": "interchange", "port": "", "value": None, "key": "sample", "opened": ago(17), "resolved": now.isoformat(), "many": "", "n": 6,
+           "sites": ["Gresik"], "analysis": {"cause": {"code": "cause.site_isolated", "p": {"site": "Gresik"}}, "confidence": .76, "actions": [{"code": "act.check_isp", "p": {"site": "Gresik"}}]}, "team": "Team 2", "shift": "Pagi",
+           "coordinators": [{"name": "Nama Koordinator", "phone": "0812xxxxxxx"}] if event == "escalated" else [], "waiting": 15, "before": [{"kind": "high_latency", "value": 226, "at": ago(100)}]}
+    slow = {**isp, "code": "NET-LAT-00043", "kind": "high_latency", "sev": "warning", "value": 226, "usual": 28, "n": 1, "analysis": {}, "before": [], "opened": ago(167)}
     if event != "many":
-        return T.alert(event, [f], c)
-    return T.alert("opened", [f, {**f, "dev": "ISP-GRESIK", "role": "interchange"}, {**f, "dev": "ACCESS-SW-07", "site": "Dumai", "role": "access"}, {**f, "kind": "if_down", "sev": "warning", "port": "1/0/3", "dev": "CORE-SW-02", "site": "Makassar"}], c)
+        return T.alert({"slow": "opened", "slow_over": "resolved"}.get(event, event), [slow if event in ("slow", "slow_over", "flapping") else isp], c)
+    sw = {**isp, "role": "access", "before": []}
+    return T.alert("opened", [isp, {**sw, "dev": "CORE-SW-01"}, {**sw, "dev": "ACCESS-SW-07", "site": "Dumai"}, {**sw, "kind": "if_down", "sev": "warning", "port": "1/0/3", "dev": "CORE-SW-02", "site": "Makassar"}], c)
 
 
 class SendIn(BaseModel):

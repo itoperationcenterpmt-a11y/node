@@ -87,13 +87,19 @@ def facts(a: dict, dev_name: str, extra: dict | None = None) -> dict:
     """What a message needs to know about one alert, as plain values."""
     d = db.q1("SELECT ip,site,role FROM devices WHERE id=%s", (a["device_id"],)) if a.get("device_id") else None
     an, x, d = a.get("analysis") or {}, extra or {}, d or {}
+    usual = before = None
+    if a.get("device_id") and a["kind"] == "high_latency":  # what is normal for this link, from the days before
+        usual = db.q1("SELECT percentile_cont(.5) WITHIN GROUP (ORDER BY ping_ms) v FROM avail_daily WHERE device_id=%s AND ping_ms IS NOT NULL AND day BETWEEN current_date-15 AND current_date-1", (a["device_id"],))["v"]
+    if a.get("device_id") and a["kind"] == "device_down":  # the trouble that led to it
+        before = [{"kind": r["kind"], "value": r["value"], "at": r["at"].isoformat()} for r in db.q("""SELECT DISTINCT ON (kind) kind, value, coalesce(last_opened,opened_at) at FROM alerts WHERE device_id=%s AND kind IN ('high_latency','packet_loss')
+                   AND (state<>'resolved' OR resolved_at > now() - interval '30 minutes') ORDER BY kind, id DESC""", (a["device_id"],))]
     shared = {"cause.shared_net": "net", "cause.shared_site": "site"}.get((an.get("cause") or {}).get("code"), "")
     hit, duty_ = an.get("impact") or {}, x.get("on_duty") or {}
     iso = lambda t: t.isoformat() if t else None
     return {"id": a["id"], "code": a.get("code") or "", "kind": a["kind"], "type": notifytext.type_of(a["kind"], d.get("role", "")), "sev": a["severity"], "title": a["title"], "dev": dev_name or "", "ip": d.get("ip") or "", "site": d.get("site") or "",
             "role": d.get("role") or "", "port": a.get("port") or "", "value": a.get("value"), "key": a.get("fingerprint") or f"{a['kind']}:{a['id']}", "opened": iso(a.get("last_opened") or a.get("opened_at")), "resolved": iso(a.get("resolved_at")),
             "many": shared, "n": int(hit.get("devices") or 1), "sites": sorted({s for s in [d.get("site"), *(hit.get("sites") or [])] if s}), "analysis": {k: an[k] for k in ("cause", "confidence", "actions") if k in an},
-            "team": duty_.get("team") or a.get("duty_team") or "", "shift": duty_.get("shift") or a.get("duty_shift") or "", "coordinators": duty_.get("coordinators") or [], "waiting": x.get("waiting_min")}
+            "team": duty_.get("team") or a.get("duty_team") or "", "shift": duty_.get("shift") or a.get("duty_shift") or "", "coordinators": duty_.get("coordinators") or [], "waiting": x.get("waiting_min"), "usual": usual if usual and a.get("value") and usual < a["value"] * .8 else None, "before": before or []}
 
 
 def dispatch(alert: dict, dev_name: str, event: str, test_channel: int | None = None, extra: dict | None = None):

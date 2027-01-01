@@ -36,15 +36,15 @@ WORDS = {
     "id": {"critical": "KRITIS", "warning": "PERINGATAN", "info": "INFO", "ok": "PULIH", "esc": "ESKALASI", "since": "Sejak", "cause": "Dugaan sebab", "check": "Periksa", "impact": "Dampak", "devices": "perangkat", "duty": "Petugas", "coord": "Koordinator",
            "code": "Kode", "shift": "Shift", "lasted": "Lama gangguan", "new": "gangguan baru", "back": "gangguan pulih", "more": "lagi", "flap": "HILANG TIMBUL", "flapline": "Gangguan ini sudah beberapa kali kembali.", "wait": "belum ditanggapi selama {n} menit",
            "min": "menit", "h": "jam", "d": "hari", "open": "Buka NODE", "test": "Tes notifikasi NODE", "testbody": "Penerima ini sudah terhubung. Notifikasi dari NODE akan masuk ke sini.", "foot": "Dikirim otomatis oleh NODE. Penerima diatur oleh administrator.", "dear": "Yth. Bapak/Ibu,",
-           "site": "Lokasi", "allsites": "Semua cabang", "down_isp": "Link ISP tidak merespons", "down": "Perangkat tidak merespons", "loss": "Packet loss {v}%", "latency": "Latensi {v} ms", "util": "Port {p} terpakai {v}%", "if_down": "Port {p} down", "cpu": "CPU {v}%", "mem": "Memori {v}%",
-           "many_site": "{n} perangkat bermasalah bersamaan", "many_net": "NODE kehilangan jawaban dari {n} cabang",
-           "ok_isp": "Link ISP merespons lagi", "ok_down": "Perangkat merespons lagi", "ok_loss": "Packet loss sudah normal", "ok_latency": "Latensi sudah normal", "ok_util": "Beban port {p} sudah turun", "ok_if_down": "Port {p} up lagi", "ok_cpu": "CPU sudah normal", "ok_mem": "Memori sudah normal"},
+           "down": "{O} down", "loss": "Packet loss {v}% di {o}", "latency": "Latensi tinggi di {o}", "util": "Port {p} di {o} hampir penuh ({v}%)", "if_down": "Port {p} di {o} down", "cpu": "CPU {o} tinggi ({v}%)", "mem": "Memori {o} hampir penuh ({v}%)",
+           "ok_down": "{O} up lagi", "ok_loss": "Packet loss di {o} sudah hilang", "ok_latency": "Latensi {o} normal lagi", "ok_util": "Port {p} di {o} sudah lega", "ok_if_down": "Port {p} di {o} up lagi", "ok_cpu": "CPU {o} normal lagi", "ok_mem": "Memori {o} normal lagi",
+           "isp": "link ISP {x}", "at": "{d} ({s})", "many_site": "{n} perangkat di {s} bermasalah bersamaan", "many_net": "NODE kehilangan jawaban dari {n} cabang", "now": "Sekarang", "usual": "{v} ms, biasanya {u} ms", "ms": "{v} ms", "before": "Sebelumnya", "b_loss": "packet loss {v}% sejak {t}", "b_latency": "latensi {v} ms sejak {t}", "dev": "Perangkat"},
     "en": {"critical": "CRITICAL", "warning": "WARNING", "info": "INFO", "ok": "RECOVERED", "esc": "ESCALATION", "since": "Since", "cause": "Probable cause", "check": "Check", "impact": "Impact", "devices": "devices", "duty": "On duty", "coord": "Coordinator",
            "code": "Code", "shift": "Shift", "lasted": "Lasted", "new": "new problems", "back": "problems solved", "more": "more", "flap": "COMES AND GOES", "flapline": "This problem has come back several times.", "wait": "not acknowledged for {n} minutes",
            "min": "min", "h": "h", "d": "days", "open": "Open NODE", "test": "NODE notification test", "testbody": "This receiver is connected. Notifications from NODE will arrive here.", "foot": "Sent automatically by NODE. Receivers are managed by the administrator.", "dear": "Dear Sir/Madam,",
-           "site": "Location", "allsites": "All sites", "down_isp": "ISP link does not respond", "down": "Device does not respond", "loss": "Packet loss {v}%", "latency": "Latency {v} ms", "util": "Port {p} at {v}%", "if_down": "Port {p} is down", "cpu": "CPU {v}%", "mem": "Memory {v}%",
-           "many_site": "{n} devices in trouble together", "many_net": "NODE gets no answer from {n} sites",
-           "ok_isp": "ISP link responds again", "ok_down": "Device responds again", "ok_loss": "Packet loss is over", "ok_latency": "Latency is normal again", "ok_util": "Port {p} is less busy again", "ok_if_down": "Port {p} is up again", "ok_cpu": "CPU is normal again", "ok_mem": "Memory is normal again"},
+           "down": "{O} is down", "loss": "Packet loss {v}% on {o}", "latency": "High latency on {o}", "util": "Port {p} on {o} is nearly full ({v}%)", "if_down": "Port {p} on {o} is down", "cpu": "High CPU on {o} ({v}%)", "mem": "Memory of {o} is nearly full ({v}%)",
+           "ok_down": "{O} is up again", "ok_loss": "Packet loss on {o} is over", "ok_latency": "Latency on {o} is normal again", "ok_util": "Port {p} on {o} has room again", "ok_if_down": "Port {p} on {o} is up again", "ok_cpu": "CPU of {o} is normal again", "ok_mem": "Memory of {o} is normal again",
+           "isp": "ISP link {x}", "at": "{d} ({s})", "many_site": "{n} devices at {s} in trouble together", "many_net": "NODE gets no answer from {n} sites", "now": "Now", "usual": "{v} ms, usually {u} ms", "ms": "{v} ms", "before": "Before that", "b_loss": "packet loss {v}% since {t}", "b_latency": "latency {v} ms since {t}", "dev": "Device"},
 }
 
 
@@ -97,33 +97,29 @@ def shift_name(n: str, lang: str) -> str:
 
 
 # ---------- alerts ----------
-def what(f: dict, lang: str, over: bool = False) -> str:
-    """The problem in a few words, without the name of the device."""
-    W, v, k = w(lang), num(f.get("value"), lang), f["kind"]
-    key = {"device_down": "isp" if over and f.get("role") == "interchange" else "down", "packet_loss": "loss", "high_latency": "latency", "high_util": "util", "if_down": "if_down", "high_cpu": "cpu", "high_mem": "mem"}.get(k)
-    if over and key and not f.get("many"):
-        return W["ok_" + key].format(p=f.get("port") or "-")
-    if f.get("many") == "net":
-        return W["many_net"].format(n=len(f["sites"]))
-    if f.get("many") == "site":
-        return W["many_site"].format(n=f["n"])
-    if k == "device_down":
-        return W["down_isp"] if f.get("role") == "interchange" else W["down"]
-    return W[key].format(v=v, p=f.get("port") or "-") if key else f["title"]
+def name(f: dict, lang: str) -> str:
+    """What people call it: "link ISP Lintasarta Lembar" for ISP-LINTASARTA-LEMBAR, otherwise the device with its site."""
+    W, part = w(lang), f["dev"].split("-")
+    if f.get("role") == "interchange" and len(part) >= 3 and part[0].upper() == "ISP":
+        x = part[1].title()
+        return W["isp"].format(x=f"{x} {f['site']}" if f.get("site") else x)
+    return W["at"].format(d=f["dev"], s=f["site"]) if f.get("site") and f["dev"] else f["dev"]
 
 
-def where(f: dict) -> str:
-    if f.get("many") == "net":
-        return ""
-    if f.get("many") == "site":
-        return f.get("site") or ""
-    if f["title"] == what(f, "en") and f["dev"] in f["title"]:  # the title names the device already
-        return f.get("site") or ""
-    return f"{f['dev']} ({f['site']})" if f.get("site") and f["dev"] else f["dev"] or ""
+KEY = {"device_down": "down", "packet_loss": "loss", "high_latency": "latency", "high_util": "util", "if_down": "if_down", "high_cpu": "cpu", "high_mem": "mem"}
 
 
 def line(f: dict, lang: str, over: bool = False) -> str:
-    return ": ".join(x for x in (what(f, lang, over), where(f)) if x)
+    """The whole event in one short sentence; it is the headline of a message and one line of a combined message."""
+    W, k = w(lang), KEY.get(f["kind"])
+    if f.get("many") == "net":
+        return W["many_net"].format(n=len(f["sites"]))
+    if f.get("many") == "site":
+        return W["many_site"].format(n=f["n"], s=f.get("site") or "-")
+    if not k:
+        return f["title"]
+    o = name(f, lang)
+    return W[("ok_" if over else "") + k].format(o=o, O=o[:1].upper() + o[1:], v=num(f.get("value"), lang), p=f.get("port") or "-")
 
 
 def _btn(url: str, lang: str) -> str:
@@ -168,14 +164,18 @@ def alert(event: str, fs: list[dict], c: dict) -> dict:
         body = [f"{icon} *{head}*"] + ([lead] if lead else []) + [f"- {x}" for x in items[:15] + rest]
         mail = (f"<p>{html.escape(lead)}</p>" if lead else "") + '<ul style="margin:0;padding-left:18px">' + "".join(f'<li style="margin:0 0 6px">{html.escape(x)}</li>' for x in items[:40]) + "</ul>"
         return {"subject": f"[NODE] {head}", "body": "\n".join(body + ([url] if url else [])), "html": page(head, [], mail, lang, url, c.get("company", ""), tone)}
-    rows = []
+    rows, over = [], event == "resolved"
+    if f["kind"] == "high_latency" and not over and not f.get("many") and f.get("value") is not None:
+        rows.append((W["now"], W["usual" if f.get("usual") else "ms"].format(v=num(f["value"], lang), u=num(f.get("usual"), lang))))
     if event == "resolved" and f.get("opened") and f.get("resolved"):
         a, b = local(f["opened"], tz), local(f["resolved"], tz)
         rows.append((W["lasted"], f"{dur((b - a).total_seconds() / 60, lang)} ({day(a, lang, False)} {hm(a)} – {(day(b, lang, False) + ' ') if b.date() != a.date() else ''}{hm(b)} {zone(tz)})"))
     elif f.get("opened"):
         rows.append((W["since"], at(f["opened"])))
-    if f.get("ip") and not f.get("many"):
-        rows.append(("IP", f["ip"]))
+    for b in f.get("before") or []:
+        if not over:
+            t = local(b["at"], tz)
+            rows.append((W["before"], W["b_" + KEY[b["kind"]]].format(v=num(b["value"], lang), t=("" if f.get("opened") and local(f["opened"], tz).date() == t.date() else day(t, lang, False) + " ") + hm(t))))
     if event != "resolved":
         an = f.get("analysis") or {}
         if an.get("cause") and an["cause"].get("code") != "cause.generic" and float(an.get("confidence") or 0) >= .5:
@@ -188,13 +188,14 @@ def alert(event: str, fs: list[dict], c: dict) -> dict:
             rows.append((W["duty"], ", ".join(x for x in (f.get("team"), f"{W['shift']} {shift_name(f['shift'], lang)}" if f.get("shift") else "") if x)))
         for p in f.get("coordinators") or []:
             rows.append((W["coord"], f"{p['name']} {p.get('phone') or ''}".strip()))
+    if f["dev"] and not f.get("many") and f["kind"] not in ("node", "backup"):
+        rows.append((W["dev"], f["dev"] + (f", {f['ip']}" if f.get("ip") else "")))
     if f.get("code"):
         rows.append((W["code"], f["code"]))
-    head = f"{word}: {what(f, lang, event == 'resolved')}"
-    place = where(f)
+    head = line(f, lang, over)
     extra = W["wait"].format(n=f.get("waiting") or 0).capitalize() + "." if event == "escalated" else W["flapline"] if event == "flapping" else ""
-    body = [f"{icon} *{head}*"] + ([place] if place else []) + ([extra] if extra else []) + ([""] if rows else []) + [f"{a}: {b}" for a, b in rows] + ([url] if url else [])
-    return {"subject": f"[NODE] {head}" + (f", {place}" if place else ""), "body": "\n".join(body), "html": page(head, [place, extra], _rows(rows), lang, url, c.get("company", ""), tone)}
+    body = [f"{icon} *{head}*"] + ([extra] if extra else []) + [f"{a}: {b}" for a, b in rows] + ([url] if url else [])
+    return {"subject": f"[NODE] {word}: {head}", "body": "\n".join(body), "html": page(head, [word, extra], _rows(rows), lang, url, c.get("company", ""), tone)}
 
 
 def test(c: dict) -> dict:
