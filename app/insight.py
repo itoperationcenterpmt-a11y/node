@@ -2,7 +2,7 @@
 robust anomaly detection, least-squares capacity forecast, single points of failure,
 flap detection, change correlation and root-cause analysis for alerts."""
 import math, statistics, time
-from . import db, insight_deep, settings, topology
+from . import cache, db, insight_deep, settings, topology
 from .i18n import item, render
 
 
@@ -196,21 +196,14 @@ def run_analysis():
 
 
 # ---------- health score ----------
-_up24: dict = {"at": 0.0, "rows": {}}
-
-
 def uptime_24h() -> dict[int, tuple[float, int]]:
     """Per device: the share of polls it answered in 24 hours and how many polls. Kept for a minute: half a million rows, asked for by almost every page, and a day's average hardly moves."""
-    if time.monotonic() - _up24["at"] > 60 or not _up24["rows"]:
-        _up24["rows"] = {r["device_id"]: (r["a"], r["n"]) for r in db.q("SELECT device_id, avg(value) a, count(*) n FROM metrics WHERE key='up' AND ts > now() - interval '24 hours' GROUP BY 1")}
-        _up24["at"] = time.monotonic()
-    return _up24["rows"]
+    return cache.swr(("uptime24",), 60, lambda: {r["device_id"]: (r["a"], r["n"]) for r in db.q("SELECT device_id, avg(value) a, count(*) n FROM metrics WHERE key='up' AND ts > now() - interval '24 hours' GROUP BY 1")})
 
 
 def health_scores():
     av = {i: a for i, (a, _) in uptime_24h().items()}
-    cpu = {r["device_id"]: r["value"] for r in db.q("SELECT DISTINCT ON (device_id) device_id, value FROM metrics WHERE key='cpu' AND ts > now() - interval '1 hour' ORDER BY device_id, ts DESC")}
-    mem = {r["device_id"]: r["value"] for r in db.q("SELECT DISTINCT ON (device_id) device_id, value FROM metrics WHERE key='mem' AND ts > now() - interval '1 hour' ORDER BY device_id, ts DESC")}
+    cpu, mem = cache.swr(("health.load",), 15, lambda: [{r["device_id"]: r["value"] for r in db.q("SELECT DISTINCT ON (device_id) device_id, value FROM metrics WHERE key=%s AND ts > now() - interval '1 hour' ORDER BY device_id, ts DESC", (k,))} for k in ("cpu", "mem")])
     al = {}
     for r in db.q("SELECT device_id, severity, count(*) n FROM alerts WHERE state<>'resolved' AND suppressed_by IS NULL GROUP BY 1,2"):
         al.setdefault(r["device_id"], {})[r["severity"]] = r["n"]

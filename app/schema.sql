@@ -433,3 +433,19 @@ CREATE INDEX IF NOT EXISTS notify_messages_due ON notify_messages(channel, next_
 CREATE INDEX IF NOT EXISTS notify_messages_key ON notify_messages(recipient_id, key, id DESC);
 CREATE INDEX IF NOT EXISTS notify_messages_at ON notify_messages(created_at DESC);
 CREATE TABLE IF NOT EXISTS notify_state (key text PRIMARY KEY, value jsonb NOT NULL);
+
+-- counts of the raw logs (app/logroll.py): filled as logs arrive, left out of backups
+CREATE TABLE IF NOT EXISTS log_roll_state (stream text PRIMARY KEY, lo bigint NOT NULL, hi bigint NOT NULL, covered timestamptz NOT NULL, done boolean NOT NULL DEFAULT false);
+CREATE TABLE IF NOT EXISTS soc_roll (
+  step smallint NOT NULL, dim smallint NOT NULL, bucket timestamptz NOT NULL, observer text NOT NULL, val text NOT NULL, sample boolean NOT NULL, first_ts timestamptz NOT NULL,
+  total int NOT NULL, threats int NOT NULL, critical int NOT NULL, high int NOT NULL, medium int NOT NULL, low int NOT NULL, denied int NOT NULL, blocked int NOT NULL, vpn_ok int NOT NULL, auth_fail int NOT NULL,
+  failed_auth int NOT NULL, allowed_crit_high int NOT NULL, hot int NOT NULL, hot_blocked int NOT NULL, PRIMARY KEY (step, dim, bucket, observer, val, sample)
+) WITH (fillfactor = 80, autovacuum_vacuum_scale_factor = 0.02, autovacuum_analyze_scale_factor = 0.02);
+CREATE TABLE IF NOT EXISTS soc_src (
+  kind text NOT NULL, bucket timestamptz NOT NULL, src_ip text NOT NULL, observer text NOT NULL, val text NOT NULL, sample boolean NOT NULL, n int NOT NULL, blocked int NOT NULL, last_ts timestamptz NOT NULL,
+  PRIMARY KEY (kind, bucket, src_ip, observer, val, sample)
+) WITH (fillfactor = 80, autovacuum_vacuum_scale_factor = 0.02, autovacuum_analyze_scale_factor = 0.02);
+CREATE TABLE IF NOT EXISTS log_roll (
+  step smallint NOT NULL, bucket timestamptz NOT NULL, device_id int NOT NULL, source text NOT NULL, severity smallint NOT NULL, app text NOT NULL, src_ip text NOT NULL, host text NOT NULL, n int NOT NULL, last_ts timestamptz NOT NULL,
+  PRIMARY KEY (step, bucket, device_id, source, severity, app, src_ip, host)
+) WITH (fillfactor = 80, autovacuum_vacuum_scale_factor = 0.02, autovacuum_analyze_scale_factor = 0.02);

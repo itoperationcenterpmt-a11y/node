@@ -2,7 +2,7 @@
 import csv, datetime as dt, io
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
-from . import db, duty, logdaily, netutil, rollup
+from . import cache, db, duty, logdaily, logroll, netutil, rollup
 from .security import audit, need
 
 router = APIRouter()
@@ -166,8 +166,8 @@ def rep_warranty(f):
 
 def rep_siem(f):
     w, a = _site(f["site"])
-    rows = db.q(f"""SELECT coalesce(d.name,'(not registered)') device, e.src_ip, count(*) total, count(*) FILTER (WHERE e.severity<=3) serious, count(*) FILTER (WHERE e.severity=4) warnings, max(e.ts) last_event
-                    FROM events e LEFT JOIN devices d ON d.id=e.device_id WHERE e.ts >= %s AND e.ts < %s {w} GROUP BY 1,2 ORDER BY serious DESC, total DESC""", [f["from"], f["to"], *a])
+    rows = db.q(f"""SELECT coalesce(d.name,'(not registered)') device, e.src_ip, sum(e.n)::bigint total, coalesce(sum(e.n) FILTER (WHERE e.severity<=3), 0)::bigint serious, coalesce(sum(e.n) FILTER (WHERE e.severity=4), 0)::bigint warnings, max(e.last_ts) last_event
+                    FROM log_roll e LEFT JOIN devices d ON d.id=e.device_id WHERE e.step={logroll.STEP} AND e.bucket >= %s AND e.bucket < %s {w} GROUP BY 1,2 ORDER BY serious DESC, total DESC""", [f["from"], f["to"], *a])
     return ["device", "source_ip", "events", "critical_or_worse", "warnings", "last_event"], [list(r.values()) for r in rows]
 
 
@@ -243,13 +243,18 @@ def sla_board(days: int = 30, site: str = "", target: float = 99.9, u=Depends(ne
     days = max(1, min(days, 90))
     if u.get("scope") == "own":
         site = u.get("site") or "-none-"
+    return cache.swr(("sla", days, site, target), 60, lambda: _sla_board(days, site, target), max_stale=900)
+
+
+def _sla_board(days: int, site: str, target: float) -> dict:
     now = dt.datetime.now(dt.timezone.utc)
-    frm = now - dt.timedelta(days=days)
     w, a = _site(site)
-    rows = db.q(f"""SELECT d.id, d.name, d.ip, d.site, d.role, d.status, count(*) polls,
-                           avg(m.value)*100 av
-                    FROM devices d JOIN metrics m ON m.device_id=d.id AND m.key='up' AND m.ts >= %s AND m.ts < %s{rollup.seen()}
-                    WHERE d.enabled {w} GROUP BY d.id ORDER BY av ASC, d.name""", [frm, now, *a])
+    # full days come from the daily lines, only today is read from the measurements
+    first, t0 = rollup.today() - dt.timedelta(days=days), rollup.span(rollup.today())[0]
+    rows = db.q(f"""SELECT d.id, d.name, d.ip, d.site, d.role, d.status, sum(x.polls)::bigint polls, sum(x.up)*100.0/sum(x.polls) av
+                    FROM devices d JOIN (SELECT device_id, polls, up::float8 up FROM avail_daily WHERE day >= %s AND day < %s
+                        UNION ALL SELECT device_id, count(*), sum(value) FROM metrics m WHERE m.key='up' AND m.ts >= %s{rollup.seen()} GROUP BY 1) x ON x.device_id=d.id
+                    WHERE d.enabled AND x.polls > 0 {w} GROUP BY d.id ORDER BY av ASC, d.name""", [first, rollup.today(), t0, *a])
     by_site: dict[str, list] = {}
     for r in rows:
         by_site.setdefault(r["site"] or "-", []).append(r["av"])
@@ -260,7 +265,7 @@ def sla_board(days: int = 30, site: str = "", target: float = 99.9, u=Depends(ne
     vals = [r["av"] for r in rows]
     overall = round(sum(vals) / len(vals), 3) if vals else None
     return {
-        "days": days, "target": target, "overall_sla": overall, "blind_minutes": round(rollup.blind_minutes(frm, now)),
+        "days": days, "target": target, "overall_sla": overall, "blind_minutes": round(rollup.blind_minutes(rollup.span(first)[0], now)),
         "total_devices": len(rows), "meeting_sla": sum(1 for x in vals if x >= target),
         "below_sla": sum(1 for x in vals if x < target),
         "sites": sites,

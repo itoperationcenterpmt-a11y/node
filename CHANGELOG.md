@@ -2,6 +2,18 @@
 
 Every change to NODE is listed here. Changes made inside a running system (devices, IPAM, roster, users, settings, scans, remote sessions) are recorded in Admin > Audit log.
 
+## 2.10.1
+
+- **Halaman keamanan dan dashboard jauh lebih cepat**: log firewall dan event log kini dihitung sekali saat masuk, lalu semua halaman membaca hasil hitungannya. Sebelumnya tiap halaman menghitung ulang jutaan baris, di server besar tidak pernah selesai, dan ikut memperlambat halaman lain. Log baru ikut terhitung dalam sekitar setengah menit.
+- **Setelah pembaruan ini** log yang sudah tersimpan dihitung satu kali di belakang layar, dari yang terbaru. Selama itu SOC Monitoring dan Event Logs menuliskan sejak kapan angkanya lengkap. Pembersihan log lama menunggu sampai hitungan selesai, paling lama dua jam.
+- **Threat Analyst**: antrean tidak lagi gagal setelah 30 detik.
+- **Insights**: pemeriksaan log keamanan tidak lagi gagal di server dengan jutaan log.
+- **Ringkasan log harian** dihitung dari tabel yang sama, bukan membaca ulang satu sampai tiga hari log setiap beberapa jam.
+- **SLA Board** membaca catatan harian untuk hari yang sudah lewat. Jendelanya kini hari penuh ditambah hari ini.
+- **Dashboard, port, laporan bulanan, dan Endpoint Protection**: angka yang berat disimpan sebentar dan diperbarui di belakang layar. Permintaan yang sama dari satu layar digabung, dan browser tidak lagi menanyakan tiap berkas tampilan pada setiap kunjungan.
+- **Cadangan database** dibuat lebih cepat. Tabel hitungan tidak ikut dicadangkan karena bisa dihitung ulang dari log.
+- Pencarian yang terlalu berat kini memberi pesan yang jelas: pilih waktu yang lebih pendek.
+
 ## 2.10.0
 
 - **Lima tema**: Default (tampilan yang sekarang), Signature, Twin Deck, Wall, dan Floors. Tiap tema punya kerangka, dashboard, dan warna terang atau gelapnya sendiri. Menu, halaman, dan kata-katanya sama di semua tema.

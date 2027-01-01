@@ -1350,6 +1350,7 @@
                 ${canOpNow && st.panorama ? html`<button type="button" class="btn" id="socSyncBtn">${ic("refresh")}${t("Fetch now")}</button>` : ""}
                 ${isAdmin ? html`<button type="button" class="btn" data-open-pan="1">${ic("cfg")}${t("Log sources")}</button>` : ""}
                 <button type="button" class="btn" id="socFsBtn"></button></div></div>
+            ${countNote(st.counting_from)}
             ${st.has_sample ? html`<p class="note warn">${ic("bell")}<span>${t("Example data is mixed in. It is not from your firewalls.")}</span>${isAdmin ? html`<button type="button" class="btn sm" id="socDemoClr">${t("Remove example data")}</button>` : ""}</p>` : ""}
             ${!st.panorama && !k.total_events ? html`<p class="note">${ic("cfg")}<span><b>${t("Panorama is not connected yet.")}</b> ${t("Connect it, or send PAN-OS syslog to")} <span class="mono">${location.hostname}:514</span>.</span>${isAdmin ? html`<button type="button" class="btn sm pri" id="socPanCfg2">${t("Connect Panorama")}</button><button type="button" class="btn sm" id="socDemoLoad2">${t("Show example data")}</button>` : ""}</p>` : ""}
             <div class="strip">

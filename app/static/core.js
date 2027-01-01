@@ -17,6 +17,8 @@ const lsSet = (k, v) => { try { localStorage.setItem(k, v) } catch { } };
 const num = (v, d = 0) => v == null || isNaN(v) ? "-" : Number(v).toLocaleString(S.lang === "id" ? "id-ID" : "en-US", { maximumFractionDigits: d });
 const bps = v => { if (v == null) return "-"; const u = ["bps", "Kbps", "Mbps", "Gbps", "Tbps"]; let i = 0; v = +v; while (v >= 1000 && i < 4) { v /= 1000; i++ } return num(v, v < 10 ? 2 : 1) + " " + u[i] };
 const ago = ts => { if (!ts) return "-"; const s = Math.max(0, (Date.now() - new Date(ts)) / 1000); if (s < 60) return t("just now"); if (s < 3600) return Math.floor(s / 60) + " " + t("min ago"); if (s < 86400) return Math.floor(s / 3600) + " " + t("h ago"); return Math.floor(s / 86400) + " " + t("d ago") };
+/* after an update the stored logs are counted once; until then a figure may be too low */
+const countNote = since => since ? html`<p class="note">${ic("refresh")}<span>${new Date(since) > Date.now() ? t("The stored logs are being counted once. The first figures appear here within a few minutes.") : html`${t("The stored logs are being counted once. Until that is done, these figures only hold the logs from")} <b>${dt(since)}</b>.`}</span></p>` : "";
 const dt = ts => ts ? new Date(ts).toLocaleString(S.lang === "id" ? "id-ID" : "en-GB", { dateStyle: "medium", timeStyle: "short" }) : "-";
 /* shift names are typed in Indonesian at setup; the English screens say them in English */
 NODE.shiftName = n => S.lang === "en" ? { pagi: "Morning", siang: "Afternoon", sore: "Evening", malam: "Night" }[(n || "").toLowerCase()] || n : n;
@@ -73,6 +75,7 @@ if (!navigator.clipboard) Object.defineProperty(navigator, "clipboard", { value:
 
 /* ---------- api ---------- */
 let busy = 0; // requests in flight: the bar under the top edge shows when one takes longer than a moment
+const flying = new Map();
 async function api(path, opt) {
   busy++; setTimeout(() => { if (busy) document.body.classList.add("busy") }, 300);
   try { return await api0(path, opt) } finally { if (--busy <= 0) { busy = 0; document.body.classList.remove("busy") } }
@@ -80,11 +83,20 @@ async function api(path, opt) {
 async function api0(path, opt = {}) {
   const o = { method: opt.method || "GET", credentials: "same-origin", headers: { "X-NODE": "1" } };
   if (opt.body !== undefined) { o.body = JSON.stringify(opt.body); o.headers["Content-Type"] = "application/json" }
-  const r = await fetch("/api" + path, o);
+  if (o.method === "GET") {  // several parts of one screen ask for the same thing at the same moment: one request, and each gets a copy of its own
+    let p = flying.get(path);
+    if (!p) { p = fetch("/api" + path, o).then(async r => ({ r, body: await r.text() })); flying.set(path, p); p.catch(() => { }).finally(() => { if (flying.get(path) === p) flying.delete(path) }) }
+    const { r, body } = await p; return answer(path, r, async () => body, async () => JSON.parse(body));
+  }
+  flying.clear();  // what was asked before this change may come back without it
+  const r = await fetch("/api" + path, o).finally(() => flying.clear());
+  return answer(path, r, () => r.text(), () => r.json());
+}
+async function answer(path, r, text, json) {
   if (r.status === 401 && path !== "/login") { showLogin(); throw new Error("Not signed in") }
-  if (!r.ok) { let m = r.statusText; try { const j = await r.json(); m = typeof j.detail === "string" ? j.detail : JSON.stringify(j.detail) } catch { } throw new Error(m) }
+  if (!r.ok) { let m = r.statusText; try { const j = await json(); m = typeof j.detail === "string" ? j.detail : JSON.stringify(j.detail) } catch { } throw new Error(m) }
   const ct = r.headers.get("content-type") || "";
-  return ct.includes("json") ? r.json() : r.text();
+  return ct.includes("json") ? json() : text();
 }
 const post = (p, b = {}) => api(p, { method: "POST", body: b });
 function toast(msg, err) { const d = document.createElement("div"); d.className = "toast" + (err ? " err" : ""); d.textContent = msg; $("#toasts").append(d); setTimeout(() => d.remove(), err ? 6000 : 3200) }

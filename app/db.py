@@ -73,6 +73,24 @@ def ex(sql, args=None):
         return cur.fetchone() if cur.description else None
 
 
+LATE_INDEXES = {"events_panorama": "ON events(ts DESC) WHERE app='panorama-config'"}
+
+
+def late_indexes():
+    """Indexes on tables that may already hold millions of rows. Built beside the running system, so a start after an update is not held up and logs keep coming in."""
+    import psycopg
+    with psycopg.connect(config.DATABASE_URL, autocommit=True) as c:
+        c.execute("SET statement_timeout = 0")
+        for name, body in LATE_INDEXES.items():
+            r = c.execute("SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass(%s)", (name,)).fetchone()
+            if r and r[0]:
+                continue
+            if r:  # left half built by a restart
+                c.execute(f"DROP INDEX {name}")
+            c.execute(f"CREATE INDEX CONCURRENTLY {name} {body}")
+            config.log.info("index %s is ready", name)
+
+
 def copy_rows(table_cols: str, rows):
     with pool.connection() as c, c.cursor() as cur:
         with cur.copy(f"COPY {table_cols} FROM STDIN") as cp:

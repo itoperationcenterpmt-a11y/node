@@ -2,7 +2,7 @@
 pages can show, so the Dashboard does not need to know NODE's tables. Bump `schema` when a field changes meaning."""
 import datetime as dt
 from fastapi import APIRouter, Depends
-from . import db, duty, insight, ipam, settings, siem
+from . import cache, db, duty, insight, ipam, settings, siem
 from .security import need
 
 router = APIRouter()
@@ -20,8 +20,8 @@ def feed(site: str = "", u=Depends(need("viewer"))):
     w, a = ("WHERE d.site=%s", (site,)) if site else ("WHERE true", ())
     devs = db.q(f"SELECT d.id,d.name,d.ip,d.site,d.category,d.role,d.vlan,d.status,d.enabled,d.last_seen FROM devices d {w}", a)
     ids = [d["id"] for d in devs]
-    up = db.q("""SELECT d.site, d.category, floor(extract(hour from m.ts))::int hr, avg(m.value) a, count(*) n FROM metrics m JOIN devices d ON d.id=m.device_id
-                 WHERE m.key='up' AND m.ts > now()-interval '24 hours' AND m.device_id = ANY(%s) GROUP BY 1,2,3""", (ids,))
+    up = cache.swr(("feed.up", site or ""), 60, lambda: db.q("""SELECT d.site, d.category, floor(extract(hour from m.ts))::int hr, avg(m.value) a, count(*) n FROM metrics m JOIN devices d ON d.id=m.device_id
+                 WHERE m.key='up' AND m.ts > now()-interval '24 hours' AND m.device_id = ANY(%s) GROUP BY 1,2,3""", (ids,)))
     shifts, _, rot = duty.cfg()
     tz = int(rot["tz_offset"])
     by_shift: dict = {}

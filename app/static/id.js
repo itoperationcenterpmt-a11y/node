@@ -578,5 +578,7 @@ Object.assign(NODE.ID, {
 "Ping / Port only": "Ping / Port saja",
 "Using SNMP": "Menggunakan SNMP",
 "SNMP unavailable, using Ping / Port only": "SNMP tidak tersedia, menggunakan Ping / Port saja",
+"The stored logs are being counted once. The first figures appear here within a few minutes.": "Log yang tersimpan sedang dihitung satu kali. Angka pertama tampil di sini dalam beberapa menit.",
+"The stored logs are being counted once. Until that is done, these figures only hold the logs from": "Log yang tersimpan sedang dihitung satu kali. Sampai selesai, angka ini hanya memuat log sejak",
 "offline": "offline"
 });

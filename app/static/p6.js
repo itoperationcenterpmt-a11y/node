@@ -93,7 +93,7 @@ NODE.pages.siem = async v => {
     f.hours = Math.max(1, Math.ceil(NODE.range / 60));
     const grouped = f.view === "groups";
     const [s, ev, gr] = await Promise.all([api("/siem/summary?hours=" + f.hours), grouped ? [] : api(`/siem/events?${qs()}&limit=200&offset=0`), grouped ? api(`/siem/groups?${qs()}`) : []]); rows = ev; grp = gr; off = 0; const sev = Object.fromEntries(s.by_severity.map(x => [x.severity, x.n])), rc = s.receiver;
-    v.innerHTML = html`<div class="grid g4"><div class="card tile click" data-k="all"><span class="k">${t("Events")}</span><span class="v">${num(s.total)}</span><span class="s">${t("last")} ${f.hours} h</span></div>
+    v.innerHTML = html`${countNote(s.counting_from)}<div class="grid g4"><div class="card tile click" data-k="all"><span class="k">${t("Events")}</span><span class="v">${num(s.total)}</span><span class="s">${t("last")} ${f.hours} h</span></div>
       <div class="card tile click ${(sev[0] || 0) + (sev[1] || 0) + (sev[2] || 0) ? "bad" : "ok"}" data-k="crit"><span class="k">${t("Critical or worse")}</span><span class="v">${num((sev[0] || 0) + (sev[1] || 0) + (sev[2] || 0))}</span></div>
       <div class="card tile click ${sev[3] ? "warn" : "ok"}" data-k="err"><span class="k">${t("Errors")}</span><span class="v">${num(sev[3] || 0)}</span></div>
       <div class="card tile click ${s.open_alerts ? "warn" : "ok"}" data-k="alerts"><span class="k">${t("Open security alerts")}</span><span class="v">${s.open_alerts}</span></div></div>

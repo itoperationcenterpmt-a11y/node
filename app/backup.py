@@ -6,7 +6,7 @@ import psycopg
 from psycopg.rows import dict_row
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
-from . import config, db, notify, security, settings
+from . import config, db, logroll, notify, security, settings
 from .security import audit, need
 
 router = APIRouter()
@@ -29,10 +29,22 @@ def make(label: str = "manual", with_metrics: bool = False) -> dict:
         return _make(label, with_metrics)
 
 
+def blocks(rows, size: int = 1 << 20):
+    """COPY hands over one row at a time. Written one by one, millions of rows keep the interpreter busy and every page waits; in blocks the compression runs beside the rest."""
+    buf = bytearray()
+    for r in rows:
+        buf += r
+        if len(buf) >= size:
+            yield bytes(buf)
+            buf.clear()
+    if buf:
+        yield bytes(buf)
+
+
 def _make(label: str, with_metrics: bool) -> dict:
     DIR().mkdir(parents=True, exist_ok=True)
     name = f"node-{dt.datetime.now().strftime('%Y%m%d-%H%M%S')}-{re.sub(r'[^a-z]', '', label.lower())[:14] or 'manual'}.zip"
-    skip = set() if with_metrics else {"metrics"}
+    skip = {*logroll.TABLES, *(() if with_metrics else ("metrics",))}
     part = DIR() / (name + ".part")  # it gets its real name only when complete, so a restart halfway leaves no file that looks like a backup
     for old in DIR().glob("*.part"):
         if time.time() - old.stat().st_mtime > 86400:
@@ -46,8 +58,8 @@ def _make(label: str, with_metrics: bool) -> dict:
                     continue
                 # written straight into the zip: holding a multi-GB table in memory runs past the container limit
                 with z.open(f"{t}.csv", "w", force_zip64=True) as out, c.cursor() as cur, cur.copy(f'COPY "{t}" TO STDOUT WITH (FORMAT csv, HEADER)') as cp:
-                    for chunk in cp:
-                        out.write(bytes(chunk))
+                    for chunk in blocks(cp):
+                        out.write(chunk)
             # The encryption key is deliberately NOT in the zip. Credentials, configuration snapshots and channel secrets inside are encrypted with it,
             # so a stolen backup is useless alone. Keep SECRET_KEY (or data/secret.key) somewhere safe and separate: restoring needs the same key.
         part.replace(DIR() / name)
@@ -149,6 +161,7 @@ def restore(path):
             _load(c, z, names, max_size(path))
             for r in c.execute("SELECT s.relname seq, t.relname tbl, a.attname col FROM pg_class s JOIN pg_depend d ON d.objid=s.oid JOIN pg_class t ON d.refobjid=t.oid JOIN pg_attribute a ON a.attrelid=t.oid AND a.attnum=d.refobjsubid WHERE s.relkind='S'").fetchall():
                 c.execute(f"SELECT setval('\"{r['seq']}\"', coalesce((SELECT max(\"{r['col']}\") FROM \"{r['tbl']}\"),0)+1, false)")
+            logroll.reset(c)
     settings._at = 0
 
 

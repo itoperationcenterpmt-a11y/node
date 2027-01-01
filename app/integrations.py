@@ -177,6 +177,7 @@ def pan_sync(src, sec) -> str:
     if "v" not in cur:
         if cur:
             db.ex("DELETE FROM events WHERE source='panorama'")
+            db.ex("DELETE FROM log_roll WHERE source='panorama'")
         cur = {"v": 2}
     now_tz = dt.datetime.now(tz)
     stale_cut = (now_tz - dt.timedelta(hours=48)).strftime("%Y/%m/%d %H:%M:%S")

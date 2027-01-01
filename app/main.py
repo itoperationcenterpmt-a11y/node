@@ -1,16 +1,17 @@
 """NODE: HTTP API, WebSocket terminal and static UI."""
 import asyncio, base64, contextlib, ipaddress, os, pathlib, re, secrets, socket, urllib.parse
+import psycopg
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from . import alerting, analyzer, backup as app_backup, bulk, cache, chatops, checks, clients, cmdb, dashboards, config, configure, db, deliver, desktop, discovery, duty, feed, flow, foreign, i18n, ifaces, importer, insight, integrations, ipam, logdaily, maint, mine, monitor, monthly, pathfind, people, portinfo, porttrack, sites, reports, netutil, notify, notifyapi, poller, security, seed, settings, siem, snmp, soc, ssh, sso, ticketing, trendmicro, topology, unlock, watch
 from .security import audit, need
 
 STATIC = pathlib.Path(__file__).parent / "static"
-VERSION = ticketing.VERSION = "2.10.0"
+VERSION = ticketing.VERSION = "2.10.1"
 CATEGORIES = {"network", "pc", "cctv", "iot", "other"}
 DEFAULT_PORT = {"pc": 3389, "cctv": 554, "iot": 1883}  # service port that proves the device is alive when it drops ping
 
@@ -111,6 +112,11 @@ async def audit_every_change(request: Request, call_next):
     if request.method in ("POST", "PUT", "PATCH", "DELETE") and p.startswith("/api") and resp.status_code < 400 and not getattr(request.state, "audited", False) and p not in ("/api/login", "/api/logout"):
         await asyncio.to_thread(audit, request, f"api.{request.method.lower()}", p)
     return resp
+
+
+@app.exception_handler(psycopg.errors.QueryCanceled)
+async def too_slow(request: Request, e):
+    return JSONResponse({"detail": "This is too much data for one request. Choose a shorter time or a smaller selection."}, 504)
 
 
 R, O, A = Depends(need("viewer")), Depends(need("operator")), Depends(need("admin"))
@@ -433,6 +439,22 @@ def change_pw(b: Pw, request: Request, response: Response, u=R):
 
 
 # ---------- overview ----------
+def _load(ids) -> dict:
+    """Processor, memory and traffic of these devices: the part of the overview that reads the measurements."""
+    avg = lambda k: (db.q1("SELECT avg(v) a FROM (SELECT DISTINCT ON (device_id) value v FROM metrics WHERE key=%s AND device_id = ANY(%s) AND ts > now()-interval '15 minutes' ORDER BY device_id, ts DESC) x", (k, ids)) or {}).get("a")
+    traffic = db.q("SELECT date_bin('30 minutes', ts, '2000-01-01') t, sum(value) v FROM metrics WHERE key='traffic_bps' AND device_id = ANY(%s) AND ts > now()-interval '24 hours' GROUP BY 1 ORDER BY 1", (ids,))
+    top = db.q("""SELECT d.id, d.name, s.v FROM devices d JOIN LATERAL (SELECT max(value) v FROM metrics WHERE device_id=d.id AND key='cpu' AND ts > now()-interval '1 hour') s ON true
+                  WHERE d.id = ANY(%s) AND s.v IS NOT NULL ORDER BY s.v DESC LIMIT 5""", (ids,))
+    # one pass over the last 15 minutes, not one per device over its whole history
+    ports = db.q("""SELECT DISTINCT ON (m.device_id, m.key) d.id device_id, d.name device, regexp_replace(substr(m.key,4), ':(util|err)$', '') iface, m.key LIKE '%%:err' err, m.value v
+                    FROM metrics m JOIN devices d ON d.id=m.device_id WHERE m.ts > now()-interval '15 minutes' AND m.device_id = ANY(%s) AND m.key LIKE 'if:%%' AND (m.key LIKE '%%:util' OR m.key LIKE '%%:err')
+                    ORDER BY m.device_id, m.key, m.ts DESC""", (ids,))
+    ports.sort(key=lambda r: -r["v"])
+    top_if = [{k: r[k] for k in ("device_id", "device", "iface", "v")} for r in ports if not r["err"]][:10]
+    top_err = [{k: r[k] for k in ("device_id", "device", "iface", "v")} for r in ports if r["err"] and r["v"] > 0][:10]
+    return {"cpu_avg": avg("cpu"), "mem_avg": avg("mem"), "traffic": [{"t": r["t"].isoformat(), "v": r["v"]} for r in traffic], "top_cpu": top, "top_if": top_if, "top_err": top_err}
+
+
 @api.get("/overview")
 def overview(site: str = "", u=R):
     site = scoped(u, site)
@@ -453,24 +475,13 @@ def overview(site: str = "", u=R):
     al = db.q("SELECT severity, count(*) n FROM alerts WHERE state<>'resolved' AND kind<>'siem' AND suppressed_by IS NULL AND (device_id = ANY(%s) OR device_id IS NULL) GROUP BY 1", (ids,))
     hs = insight.health_scores()
     scores = [hs[i] for i in ids if i in hs]
-    avg = lambda k: (db.q1("SELECT avg(v) a FROM (SELECT DISTINCT ON (device_id) value v FROM metrics WHERE key=%s AND device_id = ANY(%s) AND ts > now()-interval '15 minutes' ORDER BY device_id, ts DESC) x", (k, ids)) or {}).get("a")
-    traffic = db.q("SELECT date_bin('30 minutes', ts, '2000-01-01') t, sum(value) v FROM metrics WHERE key='traffic_bps' AND device_id = ANY(%s) AND ts > now()-interval '24 hours' GROUP BY 1 ORDER BY 1", (ids,))
-    top = db.q("""SELECT d.id, d.name, s.v FROM devices d JOIN LATERAL (SELECT max(value) v FROM metrics WHERE device_id=d.id AND key='cpu' AND ts > now()-interval '1 hour') s ON true
-                  WHERE d.id = ANY(%s) AND s.v IS NOT NULL ORDER BY s.v DESC LIMIT 5""", (ids,))
+    load = cache.swr(("overview.load", site), 15, lambda: _load(ids))
     seen = [insight.uptime_24h()[i] for i in ids if i in insight.uptime_24h()]
     avail = sum(a * n for a, n in seen) / sum(n for _, n in seen) * 100 if seen else None
     ifs = db.q1("""SELECT count(*) FILTER (WHERE admin_up AND oper_up) up, count(*) FILTER (WHERE admin_up AND NOT oper_up) down, count(*) FILTER (WHERE NOT admin_up) admin_down FROM interfaces WHERE device_id = ANY(%s)""", (ids,))
-    # one pass over the last 15 minutes, not one per device over its whole history
-    ports = db.q("""SELECT DISTINCT ON (m.device_id, m.key) d.id device_id, d.name device, regexp_replace(substr(m.key,4), ':(util|err)$', '') iface, m.key LIKE '%%:err' err, m.value v
-                    FROM metrics m JOIN devices d ON d.id=m.device_id WHERE m.ts > now()-interval '15 minutes' AND m.device_id = ANY(%s) AND m.key LIKE 'if:%%' AND (m.key LIKE '%%:util' OR m.key LIKE '%%:err')
-                    ORDER BY m.device_id, m.key, m.ts DESC""", (ids,))
-    ports.sort(key=lambda r: -r["v"])
-    top_if = [{k: r[k] for k in ("device_id", "device", "iface", "v")} for r in ports if not r["err"]][:10]
-    top_err = [{k: r[k] for k in ("device_id", "device", "iface", "v")} for r in ports if r["err"] and r["v"] > 0][:10]
     last_events = db.q("SELECT e.ts, e.kind, e.detail, d.id device_id, d.name device FROM device_events e JOIN devices d ON d.id=e.device_id WHERE d.id = ANY(%s) ORDER BY e.ts DESC LIMIT 10", (ids,))
-    return {"interfaces": ifs, "top_if": top_if, "top_err": top_err, "last_events": last_events, "in_maintenance": sum(1 for i in ids if maint.covers(i)), "devices": len(devs), "status": cnt, "categories": cats, "duty": {"team": on["team"], "shift": on["shift"]}, "alerts": {r["severity"]: r["n"] for r in al}, "health": round(sum(scores) / len(scores)) if scores else None,
-            "cpu_avg": avg("cpu"), "mem_avg": avg("mem"), "avail_24h": avail, "traffic": [{"t": r["t"].isoformat(), "v": r["v"]} for r in traffic],
-            "top_cpu": top, "sites": [r["site"] for r in db.q("SELECT site FROM (SELECT name AS site FROM sites WHERE name<>'' UNION SELECT site FROM devices WHERE site<>'' UNION SELECT site FROM subnets WHERE site<>'') x ORDER BY 1") if not scoped(u) or r["site"] == scoped(u)],
+    return {"interfaces": ifs, "last_events": last_events, "in_maintenance": sum(1 for i in ids if maint.covers(i)), "devices": len(devs), "status": cnt, "categories": cats, "duty": {"team": on["team"], "shift": on["shift"]}, "alerts": {r["severity"]: r["n"] for r in al}, "health": round(sum(scores) / len(scores)) if scores else None,
+            "avail_24h": avail, **load, "sites": [r["site"] for r in db.q("SELECT site FROM (SELECT name AS site FROM sites WHERE name<>'' UNION SELECT site FROM devices WHERE site<>'' UNION SELECT site FROM subnets WHERE site<>'') x ORDER BY 1") if not scoped(u) or r["site"] == scoped(u)],
             "insights": db.q("SELECT i.id,i.kind,i.severity,i.title,i.device_id,i.detail,i.last_seen,d.name device FROM insights i LEFT JOIN devices d ON d.id=i.device_id WHERE i.active AND (i.device_id = ANY(%s) OR (i.device_id IS NULL AND %s)) ORDER BY CASE i.severity WHEN 'critical' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END, i.last_seen DESC LIMIT 5", (ids, not site)),
             "recent_alerts": db.q("SELECT a.id,a.code,a.severity,a.title,a.state,a.opened_at,a.analysis,a.suppressed_by,d.name device FROM alerts a LEFT JOIN devices d ON d.id=a.device_id WHERE a.state<>'resolved' AND a.kind<>'siem' AND a.suppressed_by IS NULL AND a.device_id = ANY(%s) ORDER BY a.opened_at DESC LIMIT 6", (ids,))}
 
@@ -1799,11 +1810,19 @@ for r_ in (analyzer.router, notifyapi.router, chatops.router, sso.router, ipam.r
 app.include_router(api, prefix="/api")
 app.include_router(api, prefix="/api/v1", include_in_schema=False)
 class RevalidatedStatic(StaticFiles):
-    """Browsers keep script and style files for hours when told nothing. `no-cache` makes them ask first (cheap 304), so an update shows at once."""
+    """Browsers keep script and style files for hours when told nothing. `no-cache` makes them ask first (cheap 304), so an update shows at once. An address with a version (see page) never changes."""
     async def get_response(self, path, scope):
         r = await super().get_response(path, scope)
-        r.headers["Cache-Control"] = "no-cache"
+        r.headers["Cache-Control"] = "public, max-age=31536000, immutable" if scope.get("query_string", b"").startswith(b"v=") else "no-cache"
         return r
+
+
+def page() -> str:
+    """index.html with a version behind every script and style, so a browser keeps them until they really change instead of asking for each one on every visit."""
+    def mark(m):
+        f = STATIC / m[2]
+        return f"{m[1]}/static/{m[2]}?v={int(f.stat().st_mtime)}-{f.stat().st_size}{m[3]}" if f.is_file() else m[0]
+    return re.sub(r'((?:src|href)=")/static/([^"?]+\.(?:js|css))(")', mark, (STATIC / "index.html").read_text(encoding="utf-8"))
 
 
 app.mount("/static", RevalidatedStatic(directory=STATIC), name="static")
@@ -1816,4 +1835,4 @@ def spa(path: str):
     f = (STATIC / path).resolve()
     if path and f.is_file() and STATIC in f.parents:
         return FileResponse(f)
-    return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
+    return HTMLResponse(page(), headers={"Cache-Control": "no-cache"})

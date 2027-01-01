@@ -6,7 +6,7 @@ low-severity firewall rows are purged after a week, and recounting such a day wo
 import datetime as dt, logging, threading
 from collections import defaultdict
 from fastapi import APIRouter, Depends, HTTPException
-from . import db, duty, settings, soc
+from . import db, duty, logroll, settings, soc
 from .security import need, site_of
 
 log = logging.getLogger("node")
@@ -44,48 +44,34 @@ def _tops(rows, dims):
     return out
 
 
-def _top_sql(cols, where):
-    """Top values of each column, per site and for all sites, in one scan."""
-    sets = ", ".join(f"(site, {c}), ({c})" for c in cols)
-    dim = "CASE " + " ".join(f"WHEN GROUPING({c})=0 THEN {i}" for i, c in enumerate(cols)) + " END"
-    name = "CASE " + " ".join(f"WHEN GROUPING({c})=0 THEN {c}" for c in cols) + " END"
-    return f"""WITH g AS (SELECT CASE WHEN GROUPING(site)=1 THEN '*' ELSE site END site, {dim} dim, {name} AS name, count(*) n, count(*) FILTER (WHERE denied) blocked
-                 FROM (SELECT coalesce(m.site,'') site, {', '.join('e.' + c for c in cols)}, lower(e.action) = ANY(%(deny)s) denied
-                       FROM soc_events e LEFT JOIN _obs_site m ON m.observer=e.observer WHERE e.ts >= %(a)s AND e.ts < %(b)s AND e.source <> 'sample' AND {where}) x
-                 GROUP BY GROUPING SETS ({sets}))
-               SELECT site, dim, name, n, blocked FROM (SELECT g.*, row_number() OVER (PARTITION BY site, dim ORDER BY n DESC, name) rn FROM g WHERE name <> '') r WHERE rn <= {TOP}"""
-
-
 def _firewall(c, a, b) -> dict:
-    p = {"a": a, "b": b, "deny": list(soc.DENY_ACTIONS)}
-    seen = [r["observer"] for r in c.execute("SELECT DISTINCT observer FROM soc_events WHERE ts >= %(a)s AND ts < %(b)s AND source <> 'sample'", p)]
+    """From the counts that logroll keeps, so a day costs a moment instead of several passes over its raw rows."""
+    p = {"a": a, "b": b}
+    slots = f"step={logroll.STEP} AND bucket >= %(a)s AND bucket < %(b)s AND NOT sample"
+    seen = [r["observer"] for r in c.execute(f"SELECT DISTINCT observer FROM soc_roll WHERE {slots} AND dim={logroll.TOTAL}", p)]
     if not seen:
         return {}
     c.execute("CREATE TEMP TABLE IF NOT EXISTS _obs_site (observer text PRIMARY KEY, site text NOT NULL) ON COMMIT DROP")
     c.execute("TRUNCATE _obs_site")
     for o, s in soc.observer_sites([o for o in seen if o]).items():
         c.execute("INSERT INTO _obs_site VALUES (%s,%s)", (o, s))
-    rows = c.execute("""SELECT CASE WHEN GROUPING(m.site)=1 THEN '*' ELSE coalesce(m.site,'') END site, count(*) total,
-        count(*) FILTER (WHERE severity='critical') critical, count(*) FILTER (WHERE severity='high') high, count(*) FILTER (WHERE severity='medium') medium,
-        count(*) FILTER (WHERE severity NOT IN ('critical','high','medium')) low,
-        count(*) FILTER (WHERE lower(action) = ANY(%(deny)s)) blocked,
-        count(*) FILTER (WHERE severity IN ('critical','high') AND log_type NOT IN ('system','config') AND action IN ('allow','allowed','alert')) let_through,
-        count(*) FILTER (WHERE action='auth-failed' OR (log_type='globalprotect' AND action LIKE '%%fail%%')) failed_signins,
-        count(DISTINCT e.observer) FILTER (WHERE e.observer <> '') firewalls
-        FROM soc_events e LEFT JOIN _obs_site m ON m.observer=e.observer WHERE e.ts >= %(a)s AND e.ts < %(b)s AND e.source <> 'sample' GROUP BY GROUPING SETS ((m.site), ())""", p).fetchall()
-    tops = _tops(c.execute(_top_sql(("src_ip", "src_country"), "e.severity IN ('critical','high','medium') AND e.log_type NOT IN ('system','config')"), p), ("source_ips", "countries"))
-    for extra in (_tops(c.execute(_top_sql(("threat_name",), "e.log_type='threat'"), p), ("threats",)), _tops(c.execute(_top_sql(("app", "url_category"), "true"), p), ("applications", "url_categories"))):
-        for s, d in extra.items():
-            tops[s].update(d)
+    rows = c.execute(f"""SELECT CASE WHEN GROUPING(m.site)=1 THEN '*' ELSE coalesce(m.site,'') END site, sum(total)::bigint total, sum(critical)::bigint critical, sum(high)::bigint high, sum(medium)::bigint medium, sum(low)::bigint low,
+        sum(blocked)::bigint blocked, sum(allowed_crit_high)::bigint let_through, sum(auth_fail)::bigint failed_signins, count(DISTINCT e.observer) FILTER (WHERE e.observer <> '') firewalls
+        FROM soc_roll e LEFT JOIN _obs_site m ON m.observer=e.observer WHERE {slots} AND dim={logroll.TOTAL} GROUP BY GROUPING SETS ((m.site), ())""", p).fetchall()
+    dims = {-1: "source_ips", logroll.COUNTRY: "countries", logroll.THREAT: "threats", logroll.APP: "applications", logroll.URL: "url_categories"}
+    tops = _tops(c.execute(f"""WITH x AS (SELECT dim, observer, val, CASE WHEN dim={logroll.COUNTRY} THEN hot ELSE total END n, CASE WHEN dim={logroll.COUNTRY} THEN hot_blocked ELSE blocked END blocked
+              FROM soc_roll WHERE {slots} AND dim IN ({logroll.COUNTRY},{logroll.THREAT},{logroll.APP},{logroll.URL})
+              UNION ALL SELECT -1, observer, src_ip, n, blocked FROM soc_src WHERE kind='h' AND bucket >= %(a)s AND bucket < %(b)s AND NOT sample),
+            g AS (SELECT CASE WHEN GROUPING(site)=1 THEN '*' ELSE site END site, dim, val AS name, sum(n)::bigint n, sum(blocked)::bigint blocked FROM (SELECT coalesce(m.site,'') site, x.dim, x.val, x.n, x.blocked FROM x LEFT JOIN _obs_site m ON m.observer=x.observer) y
+              GROUP BY GROUPING SETS ((site, dim, val), (dim, val)))
+            SELECT site, dim, name, n, blocked FROM (SELECT g.*, row_number() OVER (PARTITION BY site, dim ORDER BY n DESC, name) rn FROM g WHERE name <> '' AND n > 0) r WHERE rn <= {TOP}""", p), dims)
     return {r["site"]: (r["total"], {**{k: v for k, v in r.items() if k not in ("site", "total")}, "top": {k: tops[r["site"]].get(k, []) for k in ("threats", "source_ips", "countries", "applications", "url_categories")}}) for r in rows}
 
 
 def _logs(c, a, b) -> dict:
     out = {}
-    for r in c.execute("""SELECT coalesce(d.site,'') site, e.source, e.severity, e.app, coalesce(d.name, nullif(e.host,''), e.src_ip) host, count(*) n
-                          FROM (SELECT device_id, source, severity, CASE WHEN source='panorama' THEN app ELSE '' END app, CASE WHEN device_id IS NULL THEN host ELSE '' END host,
-                                       CASE WHEN device_id IS NULL AND host='' THEN src_ip ELSE '' END src_ip
-                                FROM events WHERE ts >= %s AND ts < %s) e LEFT JOIN devices d ON d.id=e.device_id GROUP BY 1,2,3,4,5""", (a, b)):
+    for r in c.execute(f"""SELECT coalesce(d.site,'') site, e.source, e.severity, e.app, coalesce(d.name, nullif(e.host,''), e.src_ip) host, sum(e.n)::bigint n
+                          FROM log_roll e LEFT JOIN devices d ON d.id=e.device_id WHERE e.step={logroll.STEP} AND e.bucket >= %s AND e.bucket < %s GROUP BY 1,2,3,4,5""", (a, b)):
         for s in (ALL, r["site"]):
             x = out.setdefault(s, {"severity": defaultdict(int), "source": defaultdict(int), "panorama": defaultdict(int), "hosts": defaultdict(int)})
             x["severity"][SEV_NAMES[min(7, max(0, r["severity"]))]] += r["n"]
@@ -97,7 +83,7 @@ def _logs(c, a, b) -> dict:
                                             "top": {"hosts": [{"name": k, "n": n} for k, n in sorted(x["hosts"].items(), key=lambda i: (-i[1], i[0]))[:TOP]]}}) for s, x in out.items()}
 
 
-KINDS = {"firewall": (_firewall, "soc_events", "AND source <> 'sample'"), "logs": (_logs, "events", "")}
+KINDS = {"firewall": (_firewall, "soc"), "logs": (_logs, "log")}
 
 
 def summarise(day: dt.date, kind: str, tz: float) -> bool:
@@ -105,7 +91,7 @@ def summarise(day: dt.date, kind: str, tz: float) -> bool:
     a, b = bounds(day, tz)
     complete = a >= dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=keep_days()[kind])
     with db.tx() as c:
-        c.execute("SET LOCAL statement_timeout = 0")  # a busy day holds more than a million rows
+        c.execute("SET LOCAL statement_timeout = '300s'")
         rows = KINDS[kind][0](c, a, b)
         if not rows:
             return False
@@ -120,16 +106,17 @@ def summarise(day: dt.date, kind: str, tz: float) -> bool:
 
 
 def run(recent: int = RECENT, backfill: bool = True):
-    """Recount the last `recent` days and, with backfill, every older day that still has raw logs but no summary. Raises when a day could not be counted."""
+    """Recount the last `recent` days and, with backfill, every older day that still has raw logs but no summary. Days that logroll has not counted yet are left for the next time. Raises when a day could not be counted."""
     with _lock:
         tz = tz_hours()
         now, errors = today(tz), []
         last = max(1, int(settings.get("siem_retention_days") or 30)) + 1 if backfill else 0
         have = {(r["day"], r["kind"]) for r in db.q("SELECT DISTINCT day, kind FROM log_daily WHERE day >= %s", (now - dt.timedelta(days=last),))}
-        for kind, (_, table, extra) in KINDS.items():
+        for kind, (_, stream) in KINDS.items():
+            counted = logroll.covered(stream)
             for n in range(max(recent, last + 1)):
                 day = now - dt.timedelta(days=n)
-                if n >= recent and ((day, kind) in have or not db.q1(f"SELECT 1 FROM {table} WHERE ts >= %s AND ts < %s {extra} LIMIT 1", bounds(day, tz))):
+                if (n >= recent and (day, kind) in have) or bounds(day, tz)[0] < counted:
                     continue
                 try:
                     summarise(day, kind, tz)

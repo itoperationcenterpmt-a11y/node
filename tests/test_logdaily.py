@@ -35,6 +35,8 @@ def test_logs_are_summarised_before_they_are_deleted(monkeypatch, fails, days):
         if fails:
             raise RuntimeError("count failed")
     monkeypatch.setattr(logdaily, "run", run)
+    monkeypatch.setattr(siem.logroll, "wait", lambda s: done.clear())
+    monkeypatch.setattr(siem.logroll, "purge", lambda: None)
     monkeypatch.setattr(logdaily, "purge", lambda: None)
     monkeypatch.setattr(siem.settings, "get", lambda k, d=None: {"siem_retention_days": 30}.get(k, 0))
     monkeypatch.setattr(db, "purge_batched", lambda t, w, a: done.append(a[0]) or 0)

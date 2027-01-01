@@ -4,7 +4,7 @@
 Set up under Administration, Integrations. NODE never isolates an endpoint or changes a policy."""
 import base64, datetime as dt, hashlib, hmac, json, re, time, urllib.parse, uuid
 from fastapi import APIRouter, Depends
-from . import db, oui, siem
+from . import cache, db, oui, siem
 from .security import need, site_of
 
 router = APIRouter()
@@ -205,7 +205,7 @@ def summary(site: str = "") -> dict:
 def epp_summary(site: str = "", u=R):
     src = db.q("SELECT id,name,kind,enabled,last_ok,last_at FROM integrations WHERE kind = ANY(%s) ORDER BY id", (list(KINDS),))
     w, a = _w(u, site)
-    seen = unprotected(site_of(u) or site) if src else []
+    seen = missing(site_of(u) or site) if src else []
     return {**summary(site_of(u) or site), "sources": src, "found": {k: sum(r["class"] == k for r in seen) for k in ("computer", "unknown", "other")}, "sites": db.q(f"SELECT site, count(*) n, count(*) FILTER (WHERE {STATE} IN ('off','none','old')) bad FROM ep_agents WHERE true{w} GROUP BY 1 ORDER BY 3 DESC, 2 DESC", a)}
 
 
@@ -247,9 +247,14 @@ def unprotected(site: str = "") -> list[dict]:
     return sorted(out, key=lambda r: (r["site"], r["name"] or "~", r["ip"]))
 
 
+def missing(site: str = "") -> list[dict]:
+    """unprotected(), worked out once a minute: it compares every address in the network with every agent."""
+    return cache.swr(("epp.missing", site or ""), 60, lambda: unprotected(site), max_stale=900)
+
+
 @router.get("/epp/unprotected")
 def epp_unprotected(site: str = "", show: str = "computer", u=R):
-    return [r for r in unprotected(site_of(u) or site) if show == "all" or r["class"] == show][:3000]
+    return [r for r in missing(site_of(u) or site) if show == "all" or r["class"] == show][:3000]
 
 
 @router.get("/epp/agents")

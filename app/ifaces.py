@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from cryptography.fernet import InvalidToken
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
-from . import config, configure, db, mine, security, settings, snmp, ssh
+from . import cache, config, configure, db, mine, security, settings, snmp, ssh
 from .security import audit, need
 
 router = APIRouter()
@@ -333,6 +333,16 @@ def limit_of(r) -> float:
     return float(r.get("bw_bps") or r.get("speed_bps") or 0)
 
 
+def port_stats(hours: int, site: str = "") -> dict:
+    """Average, highest and 95th percentile of every watched port. The longer the time, the less one minute changes it."""
+    def compute():
+        with db.slow(60):
+            return {(r["device_id"], r["key"]): r for r in db.q(f"""SELECT m.device_id, m.key, avg(m.value) a, max(m.value) mx, percentile_cont(0.95) WITHIN GROUP (ORDER BY m.value) p95, (array_agg(m.value ORDER BY m.ts DESC))[1] last
+                FROM interfaces i JOIN devices d ON d.id=i.device_id JOIN metrics m ON m.device_id=i.device_id AND m.key = ANY(ARRAY['if:'||i.name||':in', 'if:'||i.name||':out'])
+                WHERE i.flagged AND m.ts > now() - (%s * interval '1 hour') {"AND d.site=%s" if site else ""} GROUP BY 1,2""", [hours] + ([site] if site else []))}
+    return cache.swr(("ports", hours, site), 15 if hours <= 1 else 60, compute, max_stale=600)
+
+
 @router.get("/interfaces")
 def flagged(hours: int = 24, u=R):
     hours, s = max(1, min(hours, 24 * 30)), own(u)
@@ -342,12 +352,13 @@ def flagged(hours: int = 24, u=R):
         return []
     for site in {r["site"] for r in rows}:
         with_vlan_names([r for r in rows if r["site"] == site], site)
-    st = {(r["device_id"], r["key"]): r for r in db.q("""SELECT device_id, key, avg(value) a, max(value) mx, percentile_cont(0.95) WITHIN GROUP (ORDER BY value) p95, (array_agg(value ORDER BY ts DESC))[1] last
-        FROM metrics WHERE ts > now() - (%s * interval '1 hour') AND key LIKE 'if:%%' AND device_id = ANY(%s) GROUP BY 1,2""", (hours, list({r["device_id"] for r in rows})))}
+    st, now = port_stats(hours, s), {(r["device_id"], r["key"]): r["value"] for r in db.q("""SELECT DISTINCT ON (device_id, key) device_id, key, value FROM metrics
+        WHERE ts > now() - interval '10 minutes' AND key LIKE 'if:%%' AND device_id = ANY(%s) ORDER BY device_id, key, ts DESC""", (list({r["device_id"] for r in rows}),))}
     for r in rows:
         for k in ("in", "out"):
-            m = st.get((r["device_id"], f"if:{r['name']}:{k}")) or {}
-            r[k + "_now"], r[k + "_avg"], r[k + "_max"], r[k + "_p95"] = m.get("last"), m.get("a"), m.get("mx"), m.get("p95")
+            key = (r["device_id"], f"if:{r['name']}:{k}")
+            m = st.get(key) or {}
+            r[k + "_now"], r[k + "_avg"], r[k + "_max"], r[k + "_p95"] = now.get(key, m.get("last")), m.get("a"), m.get("mx"), m.get("p95")
         lim = r["limit_bps"] = limit_of(r)
         pct = lambda a, b: max(a or 0, b or 0) / lim * 100 if lim else None
         r["util_now"], r["util_max"], r["util_p95"] = pct(r["in_now"], r["out_now"]), pct(r["in_max"], r["out_max"]), pct(r["in_p95"], r["out_p95"])
@@ -429,7 +440,12 @@ def series(site: str = "", hours: int = 24, u=R):
     hours = max(1, min(hours, 24 * 30))
     step = 60 if hours <= 3 else 300 if hours <= 24 else 1800 if hours <= 168 else 7200
     site = own(u) or site
-    rows = db.q(f"""SELECT t, dir, sum(v) v FROM (SELECT m.device_id, m.key, CASE WHEN m.key LIKE '%%:in' THEN 'in' ELSE 'out' END dir,
+    return cache.swr(("ports.series", hours, site), 15 if step == 60 else 60, lambda: _series(hours, step, site), max_stale=600)
+
+
+def _series(hours, step, site):
+    with db.slow(60):
+        rows = db.q(f"""SELECT t, dir, sum(v) v FROM (SELECT m.device_id, m.key, CASE WHEN m.key LIKE '%%:in' THEN 'in' ELSE 'out' END dir,
                      date_bin(%s * interval '1 second', m.ts, TIMESTAMPTZ '2000-01-01') t, avg(m.value) v FROM metrics m
                      JOIN interfaces i ON i.device_id=m.device_id AND i.flagged AND m.key IN ('if:'||i.name||':in', 'if:'||i.name||':out') JOIN devices d ON d.id=i.device_id
                      WHERE m.ts > now() - (%s * interval '1 hour') {"AND d.site=%s" if site else ""} GROUP BY 1,2,3,4) x GROUP BY t, dir ORDER BY t""", [step, hours] + ([site] if site else []))

@@ -6,7 +6,7 @@ from collections import defaultdict, deque
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel
-from . import alerting, cache, config, db, logdaily, netutil, security, settings, soc
+from . import alerting, cache, config, db, logdaily, logroll, netutil, security, settings, soc
 from .security import audit, need
 
 log = config.log
@@ -322,6 +322,7 @@ def start():
 def purge():
     """Summarise first, delete after. When a day cannot be summarised its logs get a few days of grace, but the disk must not fill up for ever."""
     grace = 0
+    logroll.wait(7200)  # after an update the stored logs are counted first
     try:
         logdaily.run()
         logdaily.purge()
@@ -333,6 +334,7 @@ def purge():
     if pan > 0:  # the SOC tables hold the same firewall logs in full, so this copy may be kept shorter; 0 = like the rest
         db.purge_batched("events", "source='panorama' AND ts < now() - (%s * interval '1 day')", (pan + grace,))
     soc.purge(grace)
+    logroll.purge()
 
 
 # ---------- API ----------
@@ -528,25 +530,32 @@ def summary_of(hours, s):
 
 
 def _summary(hours, s):
-    j, w, a = "LEFT JOIN devices d ON d.id=e.device_id", "e.ts > now() - (%s * interval '1 hour')" + (" AND d.site=%s" if s else ""), [hours] + ([s] if s else [])
-    step = "1 minute" if hours <= 1 else "10 minutes" if hours <= 6 else "1 hour" if hours <= 72 else "1 day"
-    # one scan: the four figures below are sums over this small table
-    base = db.q(f"""SELECT date_bin(%s::interval, e.ts, TIMESTAMPTZ '2000-01-01') t, e.severity sv, e.src_ip, e.device_id, d.name, max(e.host) host, count(*) n
-                    FROM events e {j} WHERE {w} GROUP BY 1, 2, 3, 4, 5""", [step] + a)
+    slot = "1 minute" if hours <= 1 else "10 minutes" if hours <= 6 else "1 hour" if hours <= 72 else "1 day"
+    if hours <= 1:  # minute by minute: short enough to read the rows themselves
+        a = None
+        src, p = "(SELECT ts t, severity, src_ip, device_id, host, 1 n, ts last_ts FROM events WHERE ts > now() - (%(hours)s * interval '1 hour')) e", {"hours": hours}
+    else:
+        step, a, _ = logroll.window("log_roll", hours)
+        src, p = "(SELECT bucket t, severity, src_ip, device_id, host, n, last_ts FROM log_roll WHERE step=%(step)s AND bucket >= %(a)s) e", {"step": step, "a": a}
+    # one read: the figures below are sums over this small table
+    base = db.q(f"""SELECT date_bin(%(slot)s::interval, e.t, TIMESTAMPTZ '2000-01-01') t, e.severity sv, e.src_ip, d.id device_id, d.name, max(e.host) host, sum(e.n)::bigint n, max(e.last_ts) last
+                    FROM {src} LEFT JOIN devices d ON d.id=e.device_id {"WHERE d.site=%(site)s" if s else ""} GROUP BY 1, 2, 3, 4, 5""", p | {"slot": slot, "site": s})
     sev, series, srcs = {}, {}, {}
     for r in base:
         sev[r["sv"]] = sev.get(r["sv"], 0) + r["n"]
         b = series.setdefault(r["t"], {"t": r["t"], "n": 0, "bad": 0})
         b["n"] += r["n"]
         b["bad"] += r["n"] if r["sv"] <= 3 else 0
-        x = srcs.setdefault((r["src_ip"], r["device_id"]), {"src_ip": r["src_ip"], "device_id": r["device_id"], "device": r["name"] or "", "n": 0, "worst": 7})
-        x["device"], x["n"], x["worst"] = r["name"] or max(x["device"], r["host"] or ""), x["n"] + r["n"], min(x["worst"], r["sv"])
+        x = srcs.setdefault((r["src_ip"], r["device_id"]), {"src_ip": r["src_ip"], "device_id": r["device_id"], "device": r["name"] or "", "n": 0, "worst": 7, "last": r["last"]})
+        x["device"], x["n"], x["worst"], x["last"] = r["name"] or max(x["device"], r["host"] or ""), x["n"] + r["n"], min(x["worst"], r["sv"]), max(x["last"], r["last"])
     al = " AND device_id IN (SELECT id FROM devices WHERE site=%s)" if s else ""
-    return {"hours": hours, "total": sum(sev.values()),
+    top = sorted(srcs.values(), key=lambda x: -x["n"])
+    since = logroll.covered("log")
+    return {"hours": hours, "total": sum(sev.values()), "counting_from": since if hours > 1 and since > a else None,
             "by_severity": [{"severity": k, "n": sev[k]} for k in sorted(sev)],
             "series": [series[k] for k in sorted(series)],
-            "top_sources": sorted(srcs.values(), key=lambda x: -x["n"])[:10],
-            "unregistered": [] if s else db.q("SELECT src_ip, count(*) n, max(ts) last, (array_agg(host ORDER BY ts DESC))[1] host FROM events e WHERE device_id IS NULL AND ts > now() - (%s * interval '1 hour') GROUP BY 1 ORDER BY n DESC LIMIT 15", (hours,)),
+            "top_sources": top[:10],
+            "unregistered": [] if s else [{"src_ip": x["src_ip"], "n": x["n"], "last": x["last"], "host": x["device"]} for x in top if x["device_id"] is None][:15],
             "rules": db.q("SELECT id,name,hits,last_hit,enabled,alert_sev FROM siem_rules ORDER BY hits DESC LIMIT 8"),
             "latest": db.q1("SELECT max(ts) t FROM events WHERE ts > now() - interval '30 days'" + al, (s,) if s else None)["t"],
             "open_alerts": db.q1("SELECT count(*) n FROM alerts WHERE kind='siem' AND state<>'resolved'" + al, (s,) if s else None)["n"]}

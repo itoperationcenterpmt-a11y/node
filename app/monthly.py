@@ -1,7 +1,7 @@
 """The monthly report for management: how available the sites were, what went wrong, how full the links are, and the state of protection and backups. Figures only; the page that prints it is monthly.js."""
 import calendar, datetime as dt, re
 from fastapi import APIRouter, Depends, HTTPException, Request
-from . import db, ifaces, logdaily, reports, rollup, settings, trendmicro
+from . import cache, db, ifaces, logdaily, reports, rollup, settings, trendmicro
 from .security import audit, need
 
 router = APIRouter()
@@ -110,7 +110,11 @@ def monthly(request: Request, month: str = "", site: str = "", u=Depends(need("v
     if not month:
         month = rollup.today().strftime("%Y-%m")
     s = ifaces.own(u) or site
-    out = build(month, s)
+    def compute():
+        with db.slow(60):
+            return build(month, s)
+    bounds(month)  # a wrong month is refused before anything is kept under its name
+    out = cache.swr(("monthly", month, s or ""), 120, compute, max_stale=3600)
     audit(request, "report.run", "monthly", f"{month} site={s or '-'}")
     return out
 

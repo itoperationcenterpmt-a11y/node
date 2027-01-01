@@ -1,6 +1,6 @@
 """More insights, all computed from what is already stored: security events, flagged links, site health, clients, alerts nobody picked up, configuration churn, Wi-Fi.
 Each returns the same dicts as insight.py (fp, kind, dev, sev, code, p, detail)."""
-from . import db, topology
+from . import db, logroll, topology
 from .i18n import item
 
 
@@ -15,8 +15,9 @@ def txt(s):
 
 def security(devs):
     out = []
-    for r in db.q("""SELECT device_id, count(*) FILTER (WHERE ts > now() - interval '1 hour') cur, count(*) FILTER (WHERE ts <= now() - interval '1 hour') / 23.0 base
-                     FROM events WHERE device_id IS NOT NULL AND severity <= 2 AND ts > now() - interval '24 hours' GROUP BY 1"""):
+    (fine, hour, _), (slot, day, _) = logroll.window("log_roll", 1), logroll.window("log_roll", 24)
+    for r in db.q("""SELECT device_id, coalesce(sum(n) FILTER (WHERE step=%(fine)s), 0)::int cur, greatest(0, coalesce(sum(n) FILTER (WHERE step=%(slot)s), 0) - coalesce(sum(n) FILTER (WHERE step=%(fine)s), 0)) / 23.0 base
+                     FROM log_roll WHERE device_id > 0 AND severity <= 2 AND ((step=%(fine)s AND bucket >= %(hour)s) OR (step=%(slot)s AND bucket >= %(day)s)) GROUP BY 1""", {"fine": fine, "hour": hour, "slot": slot, "day": day}):
         d = devs.get(r["device_id"])
         if d and r["cur"] >= 50 and r["cur"] > 3 * max(float(r["base"]), 1):
             x = r["cur"] / max(float(r["base"]), 1)
@@ -33,11 +34,10 @@ def security(devs):
         d = next((x for x in devs.values() if x["name"].lower() == (r["host"] or "").lower()), None)
         out.append(mk(f"sec_change:{r['host']}", "change", d["id"] if d else None, "info", "ins.sec_change", {"dev": r["host"] or "Panorama", "n": r["n"], "who": r["who"] or "?"},
                       [txt(f"Pulled from the Panorama configuration log: {r['n']} changes by {r['who'] or '?'}")], [item("act.review_change")], 0.95, [r["host"]] if r["host"] else [], [d["site"]] if d else []))
-    r = db.q1("SELECT count(DISTINCT src_ip) n, count(*) m FROM events WHERE device_id IS NULL AND source IN ('syslog','trap') AND ts > now() - interval '24 hours'")
+    r = db.q1("SELECT count(DISTINCT src_ip) n, coalesce(sum(n), 0)::bigint m FROM log_roll WHERE step=%s AND device_id=0 AND source IN ('syslog','trap') AND bucket >= %s", (slot, day))
     if r and r["m"] >= 100:
         out.append(mk("sec_unreg", "security", None, "info", "ins.sec_unreg", {"n": r["n"], "m": r["m"]}, [], [item("act.review_sources")], 0.9))
-    for r in db.q("""SELECT substring(message from '(\\d+\\.\\d+\\.\\d+\\.\\d+) ->') src, count(*) n FROM events WHERE app='panorama-threat' AND ts > now() - interval '24 hours'
-                     GROUP BY 1 HAVING substring(message from '(\\d+\\.\\d+\\.\\d+\\.\\d+) ->') IS NOT NULL AND count(*) >= 20 ORDER BY 2 DESC LIMIT 3"""):
+    for r in db.q("SELECT src_ip src, sum(n)::bigint n FROM soc_src WHERE kind='t' AND bucket >= %s AND NOT sample GROUP BY 1 HAVING sum(n) >= 20 ORDER BY 2 DESC LIMIT 3", (day,)):
         out.append(mk(f"sec_threat:{r['src']}", "security", None, "warning" if r["n"] >= 200 else "info", "ins.sec_threat", {"src": r["src"], "n": r["n"]}, [], [item("act.block_threat")], 0.8))
     return out
 
