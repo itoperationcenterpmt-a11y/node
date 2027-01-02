@@ -455,3 +455,13 @@ CREATE TABLE IF NOT EXISTS log_roll (
   step smallint NOT NULL, bucket timestamptz NOT NULL, device_id int NOT NULL, source text NOT NULL, severity smallint NOT NULL, app text NOT NULL, src_ip text NOT NULL, host text NOT NULL, n int NOT NULL, last_ts timestamptz NOT NULL,
   PRIMARY KEY (step, bucket, device_id, source, severity, app, src_ip, host)
 ) WITH (fillfactor = 80, autovacuum_vacuum_scale_factor = 0.02, autovacuum_analyze_scale_factor = 0.02);
+
+-- last configuration backup outcome per device (manual and scheduled), so failures stay visible in Configure > Backups
+CREATE TABLE IF NOT EXISTS config_backup_status (
+  device_id int PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
+  ok boolean NOT NULL,
+  error text NOT NULL DEFAULT '',
+  source text NOT NULL DEFAULT 'manual',
+  taken_by text NOT NULL DEFAULT 'system',
+  at timestamptz NOT NULL DEFAULT now()
+);

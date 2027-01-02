@@ -2662,6 +2662,42 @@ body.ov-slide-open{overflow:hidden}
   position:sticky;left:0;z-index:2;background:var(--bg2);border-right:1px solid var(--line);
 }
 
+.cfg-bk-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:10px}
+.cfg-bk-card{
+  display:flex;flex-direction:column;gap:6px;padding:10px 12px;border-radius:10px;
+  background:var(--bg3);border:1px solid var(--line);border-left:3px solid var(--amber);min-width:0;
+}
+.cfg-bk-card.is-fail{border-left-color:var(--red);background:color-mix(in srgb,var(--red) 6%,var(--bg3))}
+.cfg-bk-top{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;min-width:0}
+.cfg-bk-dev{
+  flex:1;min-width:0;border:0;background:none;padding:0;text-align:left;cursor:pointer;color:inherit;
+}
+.cfg-bk-dev b,.cfg-bk-dev small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cfg-bk-dev b{font-weight:600;font-size:13px}
+.cfg-bk-dev:hover b{color:var(--teal)}
+.cfg-bk-dev small{color:var(--mute);font-size:11.5px;margin-top:2px}
+.cfg-bk-btn{flex:none;white-space:nowrap}
+.cfg-bk-err{
+  font-size:12px;line-height:1.4;color:var(--bad);
+  background:color-mix(in srgb,var(--red) 10%,var(--bg2));
+  border:1px solid color-mix(in srgb,var(--red) 28%,transparent);
+  border-radius:6px;padding:6px 8px;
+  white-space:pre-wrap;word-break:break-word;max-height:74px;overflow:auto;
+}
+.cfg-bk-meta{font-size:11px;color:var(--mute)}
+.cfg-bk-res-list{display:flex;flex-direction:column;gap:8px;max-height:52vh;overflow:auto;margin-top:10px}
+.cfg-bk-res-row{
+  padding:10px 12px;border-radius:8px;border:1px solid var(--line);background:var(--bg3);
+}
+.cfg-bk-res-row.is-fail{border-left:3px solid var(--red);background:color-mix(in srgb,var(--red) 6%,var(--bg3))}
+.cfg-bk-res-row.is-ok{border-left:3px solid var(--green)}
+.cfg-bk-errbox{
+  margin-top:6px;padding:7px 9px;border-radius:6px;font-size:12px;line-height:1.45;color:var(--bad);
+  background:color-mix(in srgb,var(--red) 10%,var(--bg2));
+  border:1px solid color-mix(in srgb,var(--red) 26%,transparent);
+  white-space:pre-wrap;word-break:break-word;font-family:var(--f-mono);
+}
+
 @media (max-width:1100px){
   .cfg-kpis{grid-template-columns:repeat(2,minmax(0,1fr))!important}
 }

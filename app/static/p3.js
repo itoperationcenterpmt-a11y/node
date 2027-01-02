@@ -116,7 +116,7 @@ NODE.pages.configure = async (v, r) => {
 
   const T = {
     async backups(el) {
-      let dev = "", q = "", searchMode = "table", goldenOnly = false;
+      let dev = "", q = "", searchMode = "table", goldenOnly = false, showAllMiss = false;
       const openCompare = async (a, b, approveInfo = null) => {
         try {
           const d = await api(`/config/diff?a=${a}&b=${b}`);
@@ -133,24 +133,133 @@ NODE.pages.configure = async (v, r) => {
         } catch (e) { fail(e) }
       };
       const devIp = Object.fromEntries(devs.map(d => [d.name, (d.ip || "").toLowerCase()]));
+      const openBackupResultModal = (initialRes, onRefresh) => {
+        let items = (initialRes || []).map(x => ({ ...x }));
+        const m = modal(html`<div id="bkResWrap"></div>`);
+        const renderModal = () => {
+          const bad = items.filter(x => !x.ok), ok = items.filter(x => x.ok);
+          const wrap = $("#bkResWrap", m);
+          wrap.innerHTML = html`
+            <div class="row" style="gap:8px;align-items:center;margin-bottom:6px">
+              <h3 style="margin:0">${t("Backup Results")}</h3>
+              <span class="chip c-up">${ok.length} OK</span>
+              ${bad.length ? html`<span class="chip c-down">${bad.length} ${t("failed")}</span>` : ""}
+              <button type="button" class="btn sm right" data-act="closeModal">${ic("close")}</button>
+            </div>
+            <p class="mute sm" style="margin:0 0 8px">${bad.length ? t("Review the failure details for each device below. You can retry individual devices or open the device panel to fix SSH/OS profile settings.") : t("All selected devices were backed up successfully.")}</p>
+            <div class="cfg-bk-res-list">
+              ${bad.map((x, idx) => html`
+                <div class="cfg-bk-res-row is-fail">
+                  <div class="row" style="justify-content:space-between;gap:8px;align-items:flex-start">
+                    <div style="min-width:0">
+                      ${x.device_id ? html`<button type="button" class="cfg-bk-dev" data-mdp="${x.device_id}"><b>${x.device}</b><small>${[x.site, x.ip, prMap[x.os_profile] || x.os_profile].filter(Boolean).join(" · ")}</small></button>` : html`<b>${x.device}</b>`}
+                    </div>
+                    ${op && x.device_id ? html`<button type="button" class="btn sm" data-mretry="${x.device_id}" data-midx="${idx}">${t("Retry")}</button>` : ""}
+                  </div>
+                  <div class="cfg-bk-errbox">${x.error || t("Backup failed")}</div>
+                </div>
+              `)}
+              ${ok.length ? html`
+                <details ${bad.length ? "" : "open"} style="margin-top:4px">
+                  <summary class="sm mute" style="cursor:pointer;padding:4px 0">${t("Succeeded")} (${ok.length})</summary>
+                  <div style="display:flex;flex-direction:column;gap:6px;margin-top:6px">
+                    ${ok.map(x => html`
+                      <div class="cfg-bk-res-row is-ok row" style="justify-content:space-between;gap:8px">
+                        <span><b>${x.device}</b> <span class="mute sm">${[x.site, x.ip].filter(Boolean).join(" · ")}</span></span>
+                        <span class="chip c-up">${x.changed ? `${t("Saved")}${x.lines ? ` (${x.lines} ${t("lines")})` : ""}` : t("No changes")}</span>
+                      </div>
+                    `)}
+                  </div>
+                </details>
+              ` : ""}
+            </div>
+            <div class="row" style="justify-content:flex-end;gap:8px;margin-top:12px">
+              ${op && bad.length > 1 && bad.every(x => x.device_id) ? html`<button type="button" class="btn pri" id="bkRetryAll">${t("Retry all failed")} (${bad.length})</button>` : ""}
+              <button type="button" class="btn" data-act="closeModal">${t("Close")}</button>
+            </div>
+          `.s;
+          $$("[data-mdp]", wrap).forEach(b => b.onclick = () => { m.remove(); NODE.devPanel(b.dataset.mdp) });
+          $$("[data-mretry]", wrap).forEach(b => b.onclick = async () => {
+            const did = +b.dataset.mretry;
+            b.disabled = true; b.textContent = "…";
+            try {
+              const r = await post("/config/backup", { device_ids: [did] });
+              if (r && r[0]) {
+                const pos = items.findIndex(it => it.device_id === did);
+                if (pos >= 0) items[pos] = r[0];
+                toast(r[0].ok ? `${r[0].device}: OK` : `${r[0].device}: ${t("failed")}`, !r[0].ok);
+              }
+              renderModal();
+              onRefresh();
+            } catch (er) { fail(er); b.disabled = false; b.textContent = t("Retry") }
+          });
+          $("#bkRetryAll", wrap)?.addEventListener("click", async e => {
+            const ids = bad.map(x => x.device_id).filter(Boolean);
+            if (!ids.length) return;
+            e.target.disabled = true; e.target.textContent = "…";
+            try {
+              const r = await post("/config/backup", { device_ids: ids });
+              for (const row of r || []) {
+                const pos = items.findIndex(it => it.device_id === row.device_id);
+                if (pos >= 0) items[pos] = row;
+              }
+              const okN = (r || []).filter(x => x.ok).length, failN = (r || []).filter(x => !x.ok).length;
+              toast(`${okN} OK, ${failN} ${t("failed")}`, failN > 0);
+              renderModal();
+              onRefresh();
+            } catch (er) { fail(er); e.target.disabled = false; e.target.textContent = `${t("Retry all failed")} (${bad.length})` }
+          });
+        };
+        renderModal();
+      };
+
       const draw = async () => {
-        const [rows, allSnaps, drift] = await Promise.all([
+        const [rows, allSnaps, drift, bkStatuses] = await Promise.all([
           api("/config/snapshots" + (dev ? "?device_id=" + dev : "")),
           dev ? api("/config/snapshots") : Promise.resolve(null),
           api("/config/drift").catch(() => []),
+          api("/config/backup-status").catch(() => []),
         ]);
         const covRows = allSnaps || rows;
         const backedIds = new Set(covRows.map(x => x.device_id));
         const goldenIds = new Set(covRows.filter(x => x.is_golden).map(x => x.device_id));
+        const statusById = Object.fromEntries((bkStatuses || []).map(s => [s.device_id, s]));
         const missingDevs = sshDevs.filter(d => !backedIds.has(d.id));
+        const staleFailedDevs = sshDevs.filter(d => backedIds.has(d.id) && statusById[d.id] && !statusById[d.id].ok);
         const changed = drift.filter(x => x.drifted && devs.some(d => d.id === x.device_id));
         const picked = new Set();
+        const renderBkCard = d => {
+          const st = statusById[d.id];
+          const hasFail = st && !st.ok;
+          return html`<div class="cfg-bk-card ${hasFail ? "is-fail" : ""}">
+            <div class="cfg-bk-top">
+              <button type="button" class="cfg-bk-dev" data-dp="${d.id}">
+                <b>${d.name}</b>
+                <small>${[d.site, d.ip, prMap[d.os_profile] || d.os_profile].filter(Boolean).join(" · ")}</small>
+              </button>
+              ${op ? html`<button type="button" class="btn sm cfg-bk-btn" data-bk1="${d.id}" title="${t("Back up this device now")}">${hasFail ? t("Retry") : t("Back up")}</button>` : ""}
+            </div>
+            ${hasFail
+              ? html`<div class="cfg-bk-err">${st.error || t("Backup failed")}</div><div class="cfg-bk-meta">${t("Last attempt")}: ${ago(st.at)} · ${st.source}</div>`
+              : html`<div class="cfg-bk-meta">${t("Not attempted yet")}</div>`}
+          </div>`;
+        };
+        const visibleMiss = showAllMiss ? missingDevs : missingDevs.slice(0, 24);
+        const sumHead = missingDevs.length
+          ? `${missingDevs.length} ${t(missingDevs.length === 1 ? "device has no backup" : "devices have no backup")}`
+          : staleFailedDevs.length
+            ? `${staleFailedDevs.length} ${t(staleFailedDevs.length === 1 ? "device failed its last backup" : "devices failed their last backup")}`
+            : changed.length
+              ? `${changed.length} ${t(changed.length === 1 ? "device changed since its approved configuration" : "devices changed since their approved configuration")}`
+              : sshDevs.length ? t("Every device is backed up") : t("No device has an SSH credential yet");
+
         el.innerHTML = html`
-          <section class="card cfgsum"><div class="ovs-h ${missingDevs.length || changed.length ? "warn" : "good"}">${ic(missingDevs.length || changed.length ? "bell" : "admin")}<h2>${missingDevs.length ? `${missingDevs.length} ${t(missingDevs.length === 1 ? "device has no backup" : "devices have no backup")}` : changed.length ? `${changed.length} ${t(changed.length === 1 ? "device changed since its approved configuration" : "devices changed since their approved configuration")}` : sshDevs.length ? t("Every device is backed up") : t("No device has an SSH credential yet")}</h2>
+          <section class="card cfgsum"><div class="ovs-h ${missingDevs.length || staleFailedDevs.length || changed.length ? "warn" : "good"}">${ic(missingDevs.length || staleFailedDevs.length || changed.length ? "bell" : "admin")}<h2>${sumHead}</h2>
               ${op && missingDevs.length ? html`<button class="btn pri right" id="bkRunMiss">${t("Back up these now")} (${missingDevs.length})</button>` : ""}</div>
             <p class="mute">${sshDevs.length - missingDevs.length} ${t("of")} ${sshDevs.length} ${t("devices backed up")} · ${goldenIds.size} ${t("with an approved configuration")} · ${covRows.length} ${t("snapshots stored, encrypted")}</p>
             ${changed.length ? html`<h3>${t("Changed since approved")}</h3>${changed.slice(0, 8).map(d => html`<div class="lrow"><i class="sevd warning"></i><span class="lt"><b>${d.device}</b><small>${d.site} · ${d.drift_lines} ${t("lines differ")} · ${ago(d.latest_at)}</small></span><span class="row nowrap" style="gap:6px"><button class="btn sm" data-dcmp="${d.golden_id}|${d.latest_id}" data-dname="${d.device}">${t("Compare")}</button>${op ? html`<button class="btn sm pri" data-dgold="${d.latest_id}" data-dname="${d.device}" title="${t("Set latest snapshot as Golden baseline")}">★ ${t("Approve as Golden")}</button>` : ""}</span></div>`)}${changed.length > 8 ? html`<p class="mute sm">+${changed.length - 8}</p>` : ""}` : ""}
-            ${missingDevs.length ? html`<h3>${t("Without a backup")}</h3><div class="brs">${missingDevs.slice(0, 24).map(d => html`<button class="br warn" data-dp="${d.id}"><b>${d.name}</b><small>${d.site || d.ip}</small></button>`)}</div>${missingDevs.length > 24 ? html`<p class="mute sm">+${missingDevs.length - 24}</p>` : ""}` : ""}</section>
+            ${missingDevs.length ? html`<h3>${t("Without a backup")} (${missingDevs.length})</h3><div class="cfg-bk-grid">${visibleMiss.map(renderBkCard)}</div>${missingDevs.length > 24 ? html`<div style="margin-top:6px"><button type="button" class="btn sm" id="bkMissToggle">${showAllMiss ? t("Show fewer") : `${t("Show all")} (${missingDevs.length})`}</button></div>` : ""}` : ""}
+            ${staleFailedDevs.length ? html`<h3>${t("Last backup failed")} (${staleFailedDevs.length})</h3><div class="cfg-bk-grid">${staleFailedDevs.map(renderBkCard)}</div>` : ""}</section>
 
           <div class="cfg-toolbar">
             <form id="cfgUniForm" class="cfg-search-group">
@@ -180,18 +289,34 @@ NODE.pages.configure = async (v, r) => {
           <div id="cfgSRes"></div>
           <div class="tw"><table><thead><tr><th style="width:32px"></th><th>${t("Device")}</th><th>${t("Taken")}</th><th>${t("Source")}</th><th>${t("By")}</th><th>SHA</th><th style="text-align:right"></th></tr></thead><tbody id="bkTb"></tbody></table></div><div class="empty" id="bkEmpty" hidden>${t("No backups yet")}</div>`.s;
 
+        const runBackup = async (deviceIds, btn) => {
+          const origTxt = btn ? btn.textContent : "";
+          if (btn) { btn.disabled = true; btn.textContent = "…" }
+          try {
+            const res = await post("/config/backup", { device_ids: deviceIds });
+            const okN = (res || []).filter(x => x.ok).length, bad = (res || []).filter(x => !x.ok);
+            if (!res || !res.length) {
+              toast(t("No eligible devices to back up"), true);
+            } else if (bad.length) {
+              toast(`${okN} OK, ${bad.length} ${t("failed")}`, true);
+              openBackupResultModal(res, draw);
+            } else {
+              const label = res.length === 1 ? `${res[0].device}: OK` : `${okN} OK, 0 ${t("failed")}`;
+              toast(label);
+            }
+            draw();
+          } catch (er) {
+            fail(er);
+            if (btn) { btn.disabled = false; btn.textContent = origTxt }
+          }
+        };
+
         $$("[data-dp]", el).forEach(b => b.onclick = () => NODE.devPanel(b.dataset.dp));
+        $$("[data-bk1]", el).forEach(b => b.onclick = () => runBackup([+b.dataset.bk1], b));
         $$("[data-dcmp]", el).forEach(b => b.onclick = () => { const [a, c] = b.dataset.dcmp.split("|"); openCompare(a, c, { latestId: c, device: b.dataset.dname }) });
         $$("[data-dgold]", el).forEach(b => b.onclick = () => approveGolden(b.dataset.dgold, b.dataset.dname, draw));
-        $("#bkRunMiss", el)?.addEventListener("click", async e => {
-          e.target.disabled = true;
-          try {
-            const res = await post("/config/backup", { device_ids: missingDevs.map(x => x.id) });
-            const okN = res.filter(x => x.ok).length, bad = res.filter(x => !x.ok);
-            toast(bad.length ? `${okN} OK, ${bad.length} ${t("failed")}: ${bad[0].device}, ${bad[0].error || ""}` : `${okN} OK`, !!bad.length);
-            draw();
-          } catch (er) { fail(er); e.target.disabled = false }
-        });
+        $("#bkMissToggle", el)?.addEventListener("click", () => { showAllMiss = !showAllMiss; draw() });
+        $("#bkRunMiss", el)?.addEventListener("click", e => runBackup(missingDevs.map(x => x.id), e.currentTarget));
 
         const syncCmpBar = () => {
           const bar = $("#bkCmpBar", el), txt = $("#bkCmpTxt", el), btn = $("#cmp", el);
@@ -245,20 +370,7 @@ NODE.pages.configure = async (v, r) => {
         $("#dv", el).onchange = e => { dev = e.target.value; draw() };
         $("#bkGoldOnly", el).onclick = () => { goldenOnly = !goldenOnly; $("#bkGoldOnly", el).classList.toggle("pri", goldenOnly); renderFiltered() };
         $("#bkCmpClr", el).onclick = () => { picked.clear(); $$(".pk", el).forEach(c => { c.checked = false }); syncCmpBar() };
-        $("#bk", el)?.addEventListener("click", async e => {
-          e.target.disabled = true;
-          try {
-            const r = await post("/config/backup", { device_ids: dev ? [+dev] : [] });
-            const okN = r.filter(x => x.ok).length, bad = r.filter(x => !x.ok);
-            if (bad.length) {
-              const sample = bad.slice(0, 2).map(x => `${x.device}: ${x.error || "failed"}`).join(" | ");
-              toast(`${okN} OK, ${bad.length} ${t("skipped or failed")} — ${sample}`, true);
-            } else {
-              toast(`${okN} OK, 0 ${t("skipped or failed")}`);
-            }
-            draw();
-          } catch (er) { fail(er); e.target.disabled = false }
-        });
+        $("#bk", el)?.addEventListener("click", e => runBackup(dev ? [+dev] : [], e.currentTarget));
         $("#cmp", el).onclick = () => openCompare(...[...picked].sort((x, y) => x - y));
       }; await draw();
     },
@@ -880,4 +992,23 @@ Object.assign(NODE.ID, { "device has no backup": "perangkat belum punya cadangan
   "Changed since approved": "Berubah sejak disetujui", "lines differ": "baris berbeda", "Without a backup": "Tanpa cadangan", "Compare": "Bandingkan", "failed": "gagal",
   "Approve as Golden": "Setujui sebagai Golden", "Set latest snapshot as Golden baseline": "Jadikan snapshot terbaru sebagai Golden baseline",
   "Approve the latest configuration as the new Golden baseline for": "Setujui konfigurasi terbaru sebagai Golden baseline baru untuk",
-  "Golden baseline updated": "Golden baseline diperbarui" });
+  "Golden baseline updated": "Golden baseline diperbarui",
+  "Backup Results": "Hasil Backup",
+  "Review the failure details for each device below. You can retry individual devices or open the device panel to fix SSH/OS profile settings.": "Periksa detail kegagalan masing-masing perangkat di bawah ini. Anda dapat mencoba ulang per perangkat atau membuka panel perangkat untuk memperbaiki SSH/OS profile.",
+  "All selected devices were backed up successfully.": "Semua perangkat yang dipilih berhasil di-backup.",
+  "Retry": "Coba lagi",
+  "Retry all failed": "Coba lagi semua yang gagal",
+  "Succeeded": "Berhasil",
+  "Saved": "Tersimpan",
+  "lines": "baris",
+  "No changes": "Tidak ada perubahan",
+  "Backup failed": "Backup gagal",
+  "Last attempt": "Percobaan terakhir",
+  "Not attempted yet": "Belum pernah dicoba",
+  "Back up this device now": "Backup perangkat ini sekarang",
+  "Last backup failed": "Backup terakhir gagal",
+  "device failed its last backup": "perangkat gagal pada backup terakhir",
+  "devices failed their last backup": "perangkat gagal pada backup terakhir",
+  "Show all": "Tampilkan semua",
+  "Show fewer": "Tampilkan lebih sedikit",
+  "No eligible devices to back up": "Tidak ada perangkat yang dapat di-backup" });

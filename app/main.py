@@ -1218,6 +1218,11 @@ def config_drift(u=R):
     return configure.drift_report(site=scoped(u))
 
 
+@api.get("/config/backup-status")
+def config_backup_status(u=R):
+    return configure.backup_statuses(site=scoped(u))
+
+
 def config_text(sealed: str, u) -> str:
     """A stored configuration, with passwords, keys and communities masked for read-only roles."""
     try:

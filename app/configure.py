@@ -54,6 +54,35 @@ def fetch(dev) -> str:
     return out[0][1]
 
 
+def _record_backup_status(device_id: int, ok: bool, error: str = "", user: str = "system", source: str = "manual"):
+    """Persist the latest backup attempt outcome per device so failures remain visible."""
+    try:
+        db.ex(
+            """INSERT INTO config_backup_status(device_id, ok, error, source, taken_by, at)
+               VALUES (%s, %s, %s, %s, %s, now())
+               ON CONFLICT (device_id) DO UPDATE SET
+                 ok = EXCLUDED.ok,
+                 error = EXCLUDED.error,
+                 source = EXCLUDED.source,
+                 taken_by = EXCLUDED.taken_by,
+                 at = now()""",
+            (device_id, ok, (error or "")[:500], source or "manual", user or "system"),
+        )
+    except Exception:
+        log.warning("could not store backup status for device %s: %s", device_id, traceback.format_exc())
+
+
+def backup_statuses(site: str = ""):
+    """Latest configuration backup status per device (failures first)."""
+    sql = (
+        "SELECT s.device_id, d.name AS device, d.ip, d.site, d.os_profile, s.ok, s.error, s.source, s.taken_by, s.at "
+        "FROM config_backup_status s JOIN devices d ON d.id = s.device_id"
+        + (" WHERE d.site=%s" if site else "")
+        + " ORDER BY s.ok ASC, s.at DESC"
+    )
+    return db.q(sql, (site,) if site else None)
+
+
 def take(dev, user="system", source="manual"):
     """Store a snapshot when the content changed. Returns {changed, id, lines}."""
     text = fetch(dev)
@@ -63,6 +92,7 @@ def take(dev, user="system", source="manual"):
     sha = hashlib.sha256(body.encode()).hexdigest()[:16]
     last = db.q1("SELECT id,sha,content FROM config_snapshots WHERE device_id=%s ORDER BY taken_at DESC LIMIT 1", (dev["id"],))
     if last and last["sha"] == sha:
+        _record_backup_status(dev["id"], True, "", user, source)
         return {"changed": False, "id": last["id"], "lines": 0}
     r = db.q1("INSERT INTO config_snapshots(device_id,taken_by,source,sha,size,content) VALUES (%s,%s,%s,%s,%s,%s) RETURNING id", (dev["id"], user, source, sha, len(body), security.enc_text(body)))
     n = 0
@@ -70,17 +100,38 @@ def take(dev, user="system", source="manual"):
         n = sum(1 for l in difflib.unified_diff((readable(last["content"]) or "").splitlines(), body.splitlines(), lineterm="", n=0) if l[:1] in "+-" and l[:3] not in ("+++", "---"))
         if source not in ("pre-push",):
             db.ex("INSERT INTO device_events(device_id,kind,detail,data) VALUES (%s,'config_changed',%s,%s)", (dev["id"], f"Running configuration changed ({n} lines)", db.J({"lines": n, "snapshot": r["id"]})))
+    _record_backup_status(dev["id"], True, "", user, source)
     return {"changed": True, "id": r["id"], "lines": n}
 
 
 def backup_all(user="system", source="scheduled", ids=None):
-    devs = db.q("SELECT * FROM devices WHERE enabled AND ssh_cred IS NOT NULL" + (" AND id = ANY(%s)" if ids else ""), (ids,) if ids else None)
+    if ids:
+        devs = db.q("SELECT * FROM devices WHERE id = ANY(%s) ORDER BY name", (ids,))
+    else:
+        devs = db.q("SELECT * FROM devices WHERE enabled AND ssh_cred IS NOT NULL ORDER BY name")
 
     def one(d):
+        base = {
+            "device_id": d["id"],
+            "device": d["name"],
+            "ip": d.get("ip") or "",
+            "site": d.get("site") or "",
+            "os_profile": d.get("os_profile") or "",
+        }
+        if not d.get("enabled", True):
+            err = "Device is disabled"
+            _record_backup_status(d["id"], False, err, user, source)
+            return {**base, "ok": False, "error": err}
+        if not d.get("ssh_cred"):
+            err = "No SSH credential is set on this device"
+            _record_backup_status(d["id"], False, err, user, source)
+            return {**base, "ok": False, "error": err}
         try:
-            return {"device": d["name"], "ok": True, **take(d, user, source)}
+            return {**base, "ok": True, **take(d, user, source)}
         except Exception as e:
-            return {"device": d["name"], "ok": False, "error": str(e)[:300]}
+            err = str(e).strip()[:500] or type(e).__name__
+            _record_backup_status(d["id"], False, err, user, source)
+            return {**base, "ok": False, "error": err}
     with ThreadPoolExecutor(max_workers=8) as ex:
         return list(ex.map(one, devs))
 
